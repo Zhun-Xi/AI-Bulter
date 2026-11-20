@@ -154,13 +154,8 @@ export const model_config_command_handlers: Record<string, MockHandler> = {
     return undefined;
   },
   set_default_model_config: (args) => setDefaultModelConfig(readString(args, "configId")),
-  get_effective_model_config: () => {
-    const configs = listModelConfigs();
-    return (
-      configs.find((config) => config.isDefault) ??
-      [...configs].sort((left, right) => right.updatedAt - left.updatedAt)[0] ??
-      null
-    );
-  },
+  // 与桌面端一致：只有默认项生效，没有默认项即视为未配置。
+  get_effective_model_config: () =>
+    listModelConfigs().find((config) => config.isDefault) ?? null,
   test_model_config: (args) => testModelConfig(readString(args, "configId")),
 };

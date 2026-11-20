@@ -85,9 +85,15 @@ export function ChatPage() {
   }, [conversationId, loadConversation, clearConversation, navigate]);
 
   // 首条消息由后端创建会话，收到 started 回填 id 后再同步路由。
+  // 必须读取执行时的 store 值：进入空白新会话页时，上一个 effect 刚清空会话，
+  // 若沿用本次渲染闭包里的旧 id，会把刚打开的新会话页又推回旧会话。
   useEffect(() => {
-    if (!conversationId && chat_conversation_id) {
-      navigate(`/chat/${chat_conversation_id}`, { replace: true });
+    if (conversationId) {
+      return;
+    }
+    const current_id = useChatStore.getState().conversation_id;
+    if (current_id) {
+      navigate(`/chat/${current_id}`, { replace: true });
     }
   }, [conversationId, chat_conversation_id, navigate]);
 

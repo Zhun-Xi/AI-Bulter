@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS conversation_nodes (
     parent_id           TEXT REFERENCES conversation_nodes(id) ON DELETE CASCADE,
     role                TEXT NOT NULL,
     content             TEXT NOT NULL DEFAULT '',
-    status              TEXT NOT NULL CHECK (status IN ('complete', 'streaming', 'interrupted', 'error')),
+    status              TEXT NOT NULL,
     origin              TEXT NOT NULL DEFAULT 'generated',
     copied_from_node_id TEXT,
     tool_calls          TEXT NOT NULL DEFAULT '[]',

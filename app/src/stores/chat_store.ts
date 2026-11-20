@@ -315,6 +315,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
         last_error_code: null,
       });
       let succeeded = true;
+      /** 本次请求是否收到过 started；收不到就拿不到后端创建的会话 id。 */
+      let received_started = false;
       try {
         await sendMessageApi({
           conversationId: conversation_id,
@@ -323,7 +325,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
           isTemp: options?.isTemp ?? false,
           demoToolCall: options?.demoToolCall ?? null,
           modelConfigId: options?.modelConfigId ?? null,
-          onEvent: (event) => handleStreamEvent(event),
+          onEvent: (event) => {
+            if (event.type === "started") {
+              received_started = true;
+            }
+            handleStreamEvent(event);
+          },
         });
       } catch (error) {
         succeeded = false;
@@ -332,6 +339,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         set({ is_generating: false, request_id: null, assistant_node_id: null });
         if (get().conversation_id) {
           await reloadSnapshot();
+        } else if (succeeded && !received_started) {
+          // started 事件丢失：后端可能已落库，但前端拿不到会话 id，
+          // 不能停在空白页且草稿已清，提示用户从侧栏打开刚创建的会话。
+          useAppStore
+            .getState()
+            .pushToast("未收到会话信息，请从左侧会话列表打开刚创建的会话", "error");
         }
         void useSessionStore.getState().refresh();
       }

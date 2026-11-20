@@ -178,17 +178,12 @@ pub fn delete_model_config(state: State<'_, AppState>, config_id: String) -> App
     Ok(())
 }
 
-/// 返回当前实际生效的模型配置：默认项优先，否则取最近更新的一条。
+/// 返回当前实际生效的模型配置：只有默认项生效，没有默认项即视为未配置。
+/// 与发送时 `resolve_active_model`（无默认直接 `NotConfigured`）保持同一语义。
 #[tauri::command]
 pub fn get_effective_model_config(state: State<'_, AppState>) -> AppResult<Option<ModelConfigView>> {
     state.db.with_conn(|conn| {
-        if let Some(row) = model_config_store::find_default_model_config_row(conn)? {
-            return Ok(Some(row.to_view()));
-        }
-        Ok(model_config_store::list_model_config_rows(conn)?
-            .into_iter()
-            .max_by_key(|row| row.updated_at)
-            .map(|row| row.to_view()))
+        Ok(model_config_store::find_default_model_config_row(conn)?.map(|row| row.to_view()))
     })
 }
 
