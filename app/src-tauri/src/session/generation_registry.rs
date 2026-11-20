@@ -41,6 +41,13 @@ impl GenerationRegistry {
                 "请求 {request_id} 已存在进行中的生成"
             )));
         }
+        // 同一会话只允许一个生成任务：校验与注册在同一把锁内完成。
+        if tasks
+            .values()
+            .any(|task| task.conversation_id == conversation_id)
+        {
+            return Err(AppError::GenerationInProgress);
+        }
         let stop_flag = Arc::new(AtomicBool::new(false));
         tasks.insert(
             request_id.to_string(),
@@ -110,5 +117,14 @@ mod tests {
         assert!(!registry.is_running("req-1"));
         assert!(!registry.is_conversation_running("conv-1"));
         assert!(registry.register("req-1", "conv-1").is_ok());
+    }
+
+    #[test]
+    fn rejects_second_task_for_same_conversation() {
+        let registry = GenerationRegistry::new();
+        registry.register("req-1", "conv-1").expect("首次注册失败");
+        let rejected = registry.register("req-2", "conv-1");
+        assert!(matches!(rejected, Err(AppError::GenerationInProgress)));
+        assert!(registry.register("req-2", "conv-2").is_ok());
     }
 }

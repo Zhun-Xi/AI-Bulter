@@ -32,6 +32,8 @@ export interface SendMessageOptions {
   demoToolCall?: ToolCallPreview | null;
   /** 本次请求使用的模型配置；为空时使用默认配置。 */
   modelConfigId?: string | null;
+  /** 当前没有会话时，首条消息是否创建临时会话。 */
+  isTemp?: boolean;
 }
 
 export interface ChatState {
@@ -78,6 +80,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
   let snapshot_token = 0;
   /** 只允许最后一次会话加载落地，避免快速切换时慢响应覆盖当前会话。 */
   let load_token = 0;
+  /** 本次生成对应的会话；首条消息由后端创建，started 事件回填。 */
+  let stream_target_id: string | null = null;
 
   function reportError(error: unknown, fallback: string): string {
     const message = readErrorMessage(error, fallback);
@@ -151,19 +155,30 @@ export const useChatStore = create<ChatState>()((set, get) => {
     }
   }
 
-  function handleStreamEvent(event: ChatStreamEvent, target_conversation_id: string): void {
-    if (get().conversation_id !== target_conversation_id) {
+  function handleStreamEvent(event: ChatStreamEvent): void {
+    if (event.type === "started") {
+      if (stream_target_id !== null) {
+        if (get().conversation_id !== stream_target_id) {
+          return;
+        }
+      } else {
+        if (get().conversation_id !== null) {
+          return;
+        }
+        stream_target_id = event.conversationId;
+        set({ conversation_id: event.conversationId });
+      }
+      stream_buffer = "";
+      set({ assistant_node_id: event.assistantNodeId, request_id: event.requestId });
+      void reloadSnapshot();
+      // 首条用户消息已落库，立即刷新列表，避免要等整段生成结束才出现在侧栏。
+      void useSessionStore.getState().refresh();
+      return;
+    }
+    if (!stream_target_id || get().conversation_id !== stream_target_id) {
       return;
     }
     switch (event.type) {
-      case "started": {
-        stream_buffer = "";
-        set({ assistant_node_id: event.assistantNodeId, request_id: event.requestId });
-        void reloadSnapshot();
-        // 首条用户消息已落库，立即刷新列表，避免要等整段生成结束才出现在侧栏。
-        void useSessionStore.getState().refresh();
-        break;
-      }
       case "delta": {
         const assistant_node_id = get().assistant_node_id;
         if (!assistant_node_id || !get().node_index[assistant_node_id]) {
@@ -224,6 +239,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       const token = (load_token += 1);
       stream_buffer = "";
+      stream_target_id = null;
       set({
         conversation_id,
         conversation: null,
@@ -266,6 +282,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       load_token += 1;
       stream_buffer = "";
+      stream_target_id = null;
       set({
         conversation_id: null,
         conversation: null,
@@ -284,11 +301,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
     sendMessage: async (content, options) => {
       const conversation_id = get().conversation_id;
       const trimmed = content.trim();
-      if (!conversation_id || !trimmed || get().is_generating) {
+      if (!trimmed || get().is_generating) {
         return false;
       }
       const request_id = generateId();
       stream_buffer = "";
+      stream_target_id = conversation_id;
       set({
         is_generating: true,
         request_id,
@@ -302,16 +320,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
           conversationId: conversation_id,
           content: trimmed,
           requestId: request_id,
+          isTemp: options?.isTemp ?? false,
           demoToolCall: options?.demoToolCall ?? null,
           modelConfigId: options?.modelConfigId ?? null,
-          onEvent: (event) => handleStreamEvent(event, conversation_id),
+          onEvent: (event) => handleStreamEvent(event),
         });
       } catch (error) {
         succeeded = false;
         reportError(error, "发送消息失败");
       } finally {
         set({ is_generating: false, request_id: null, assistant_node_id: null });
-        if (get().conversation_id === conversation_id) {
+        if (get().conversation_id) {
           await reloadSnapshot();
         }
         void useSessionStore.getState().refresh();
@@ -338,6 +357,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       const request_id = generateId();
       stream_buffer = "";
+      stream_target_id = conversation_id;
       set({
         is_generating: true,
         request_id,
@@ -352,7 +372,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           requestId: request_id,
           demoToolCall: options?.demoToolCall ?? null,
           modelConfigId: options?.modelConfigId ?? null,
-          onEvent: (event) => handleStreamEvent(event, conversation_id),
+          onEvent: (event) => handleStreamEvent(event),
         });
       } catch (error) {
         reportError(error, "重新生成失败");

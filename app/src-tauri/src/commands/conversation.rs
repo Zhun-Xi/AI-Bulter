@@ -14,24 +14,6 @@ use crate::AppState;
 
 use super::with_conversation_repo;
 
-fn resolve_title(title: Option<String>) -> String {
-    title
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_CONVERSATION_TITLE.to_string())
-}
-
-#[tauri::command]
-pub fn create_conversation(
-    state: State<'_, AppState>,
-    title: Option<String>,
-) -> AppResult<ConversationSummary> {
-    let title = resolve_title(title);
-    state
-        .db
-        .with_conn(|conn| conversation_store::create_conversation_in_db(conn, &title))
-}
-
 #[tauri::command]
 pub fn list_conversations(
     state: State<'_, AppState>,
@@ -42,6 +24,13 @@ pub fn list_conversations(
         .db
         .with_conn(|conn| conversation_store::list_conversation_summaries(conn, keyword))?;
     summaries.extend(state.temp_sessions.list_summaries(keyword)?);
+    summaries.sort_by(|left, right| {
+        right
+            .is_pinned
+            .cmp(&left.is_pinned)
+            .then(right.last_message_at.cmp(&left.last_message_at))
+            .then(right.updated_at.cmp(&left.updated_at))
+    });
     Ok(summaries)
 }
 
@@ -95,6 +84,19 @@ pub fn set_conversation_pinned(
 }
 
 #[tauri::command]
+pub fn toggle_conversation_pinned(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> AppResult<ConversationSummary> {
+    if SessionRegistry::is_temp_id(&conversation_id) {
+        return state.temp_sessions.toggle_pinned(&conversation_id);
+    }
+    state.db.with_conn(|conn| {
+        conversation_store::toggle_conversation_pinned_in_db(conn, &conversation_id)
+    })
+}
+
+#[tauri::command]
 pub fn get_conversation(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -118,6 +120,7 @@ pub fn activate_node(
     node_id: String,
 ) -> AppResult<ConversationSnapshot> {
     with_conversation_repo(state.inner(), &conversation_id, |repo| {
+        conversation_tree::ensure_conversation_not_streaming(repo, &conversation_id)?;
         let leaf = conversation_tree::latest_leaf_of_branch(repo, &conversation_id, &node_id)?;
         repo.set_active_node(&conversation_id, Some(&leaf.id))?;
         repo.load_snapshot(&conversation_id)
@@ -148,14 +151,6 @@ pub fn delete_node(
     with_conversation_repo(state.inner(), &conversation_id, |repo| {
         conversation_tree::delete_node_subtree(repo, &conversation_id, &node_id)
     })
-}
-
-#[tauri::command]
-pub fn create_temp_session(
-    state: State<'_, AppState>,
-    title: Option<String>,
-) -> AppResult<ConversationSnapshot> {
-    state.temp_sessions.create_session(title.as_deref())
 }
 
 #[tauri::command]

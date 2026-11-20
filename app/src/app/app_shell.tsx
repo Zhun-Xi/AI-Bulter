@@ -40,6 +40,19 @@ export function AppShell() {
   const closeOverlay =
     breakpoint === "medium" ? closeMediumOverlay : closeMobileDrawer;
 
+  useEffect(() => {
+    if (!is_overlay_open) {
+      return;
+    }
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        closeOverlay();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [is_overlay_open, closeOverlay]);
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-canvas text-fg">
       {breakpoint !== "narrow" ? (

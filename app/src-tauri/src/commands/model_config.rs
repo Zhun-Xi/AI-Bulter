@@ -73,6 +73,12 @@ pub fn save_model_config(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    // 先记住旧 Key，钥匙串写入后若数据库失败可以原样回滚。
+    let previous_key = if api_key.is_some() {
+        state.secrets.get_api_key(&config_id)?
+    } else {
+        None
+    };
     if let Some(api_key) = api_key {
         state.secrets.set_api_key(&config_id, api_key)?;
     }
@@ -110,14 +116,32 @@ pub fn save_model_config(
         }
     };
 
-    if existing.is_some() {
+    let persisted = if existing.is_some() {
         state
             .db
-            .with_conn(|conn| model_config_store::update_model_config(conn, &row, make_default))?;
+            .with_conn(|conn| model_config_store::update_model_config(conn, &row, make_default))
     } else {
         state
             .db
-            .with_conn(|conn| model_config_store::insert_model_config(conn, &row, make_default))?;
+            .with_conn(|conn| model_config_store::insert_model_config(conn, &row, make_default))
+    };
+    if let Err(err) = persisted {
+        // 数据库失败时补偿钥匙串，避免留下孤儿 secret。
+        if api_key.is_some() {
+            match &previous_key {
+                Some(old_key) => {
+                    if let Err(restore_err) = state.secrets.set_api_key(&config_id, old_key) {
+                        tracing::warn!(config_id = %config_id, error = %restore_err, "回滚钥匙串旧 Key 失败");
+                    }
+                }
+                None => {
+                    if let Err(remove_err) = state.secrets.delete_api_key(&config_id) {
+                        tracing::warn!(config_id = %config_id, error = %remove_err, "清理钥匙串新 Key 失败");
+                    }
+                }
+            }
+        }
+        return Err(err);
     }
 
     state
@@ -129,16 +153,43 @@ pub fn save_model_config(
 
 #[tauri::command]
 pub fn delete_model_config(state: State<'_, AppState>, config_id: String) -> AppResult<()> {
-    let secret_ref =
-        state
-            .db
-            .with_conn(|conn| model_config_store::delete_model_config_row(conn, &config_id))?;
-    if secret_ref.is_some()
-        && let Err(err) = state.secrets.delete_api_key(&config_id)
-    {
-        tracing::warn!(config_id = %config_id, error = %err, "删除钥匙串条目失败");
+    let row = state
+        .db
+        .with_conn(|conn| model_config_store::find_model_config_row(conn, &config_id))?
+        .ok_or_else(|| AppError::NotFound(format!("模型配置 {config_id} 不存在")))?;
+    // 先删钥匙串、再删数据库；数据库失败时把 Key 放回去。
+    let previous_key = if row.secret_ref.is_some() {
+        let key = state.secrets.get_api_key(&config_id)?;
+        state.secrets.delete_api_key(&config_id)?;
+        key
+    } else {
+        None
+    };
+    if let Err(err) = state.db.with_conn(|conn| {
+        model_config_store::delete_model_config_row(conn, &config_id)
+    }) {
+        if let Some(old_key) = previous_key
+            && let Err(restore_err) = state.secrets.set_api_key(&config_id, &old_key)
+        {
+            tracing::warn!(config_id = %config_id, error = %restore_err, "删除失败后回滚钥匙串 Key 失败");
+        }
+        return Err(err);
     }
     Ok(())
+}
+
+/// 返回当前实际生效的模型配置：默认项优先，否则取最近更新的一条。
+#[tauri::command]
+pub fn get_effective_model_config(state: State<'_, AppState>) -> AppResult<Option<ModelConfigView>> {
+    state.db.with_conn(|conn| {
+        if let Some(row) = model_config_store::find_default_model_config_row(conn)? {
+            return Ok(Some(row.to_view()));
+        }
+        Ok(model_config_store::list_model_config_rows(conn)?
+            .into_iter()
+            .max_by_key(|row| row.updated_at)
+            .map(|row| row.to_view()))
+    })
 }
 
 #[tauri::command]

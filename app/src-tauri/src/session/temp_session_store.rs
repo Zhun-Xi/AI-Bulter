@@ -49,6 +49,7 @@ impl TempSessionStore {
                 is_pinned: false,
                 is_temp: true,
                 preview: String::new(),
+                has_messages: false,
                 last_message_at: now,
                 created_at: now,
                 updated_at: now,
@@ -56,6 +57,47 @@ impl TempSessionStore {
             nodes: Vec::new(),
             active_node_id: None,
         };
+        let snapshot = to_snapshot(&session);
+        self.lock()?.insert(id, session);
+        Ok(snapshot)
+    }
+
+    /// 首条消息到达时创建临时会话：会话与节点在同一把锁内落地。
+    pub fn create_session_with_nodes(
+        &self,
+        conversation_id: &str,
+        title: &str,
+        nodes: &[ConversationNode],
+        active_node_id: Option<&str>,
+    ) -> AppResult<ConversationSnapshot> {
+        let now = now_millis();
+        let id = conversation_id.to_string();
+        let title = title.trim();
+        let title = if title.is_empty() {
+            DEFAULT_CONVERSATION_TITLE
+        } else {
+            title
+        };
+        let mut stored_nodes = nodes.to_vec();
+        for node in &mut stored_nodes {
+            node.conversation_id = id.clone();
+        }
+        let mut session = TempConversation {
+            summary: ConversationSummary {
+                id: id.clone(),
+                title: title.to_string(),
+                is_pinned: false,
+                is_temp: true,
+                preview: String::new(),
+                has_messages: !stored_nodes.is_empty(),
+                last_message_at: now,
+                created_at: now,
+                updated_at: now,
+            },
+            nodes: stored_nodes,
+            active_node_id: active_node_id.map(str::to_string),
+        };
+        refresh_summary(&mut session);
         let snapshot = to_snapshot(&session);
         self.lock()?.insert(id, session);
         Ok(snapshot)
@@ -126,6 +168,17 @@ impl TempSessionStore {
             .get_mut(conversation_id)
             .ok_or_else(|| AppError::NotFound(format!("临时会话 {conversation_id} 不存在")))?;
         session.summary.is_pinned = pinned;
+        session.summary.updated_at = now_millis();
+        Ok(session.summary.clone())
+    }
+
+    /// 置顶状态由后端取反，前端不再计算目标值。
+    pub fn toggle_pinned(&self, conversation_id: &str) -> AppResult<ConversationSummary> {
+        let mut sessions = self.lock()?;
+        let session = sessions
+            .get_mut(conversation_id)
+            .ok_or_else(|| AppError::NotFound(format!("临时会话 {conversation_id} 不存在")))?;
+        session.summary.is_pinned = !session.summary.is_pinned;
         session.summary.updated_at = now_millis();
         Ok(session.summary.clone())
     }
@@ -259,4 +312,5 @@ fn refresh_summary(session: &mut TempConversation) {
     session.summary.preview = latest
         .map(|node| shorten_preview(&node.content))
         .unwrap_or_default();
+    session.summary.has_messages = !session.nodes.is_empty();
 }

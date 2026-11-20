@@ -1,13 +1,11 @@
 import { create } from "zustand";
 import {
   convertTempSession,
-  createConversation,
-  createTempSession,
   deleteConversation,
   discardTempSession,
   listConversations,
   renameConversation,
-  setConversationPinned,
+  toggleConversationPinned,
 } from "@/api/conversation_api";
 import type { ConversationSummary } from "@/types/domain";
 import { useAppStore, readErrorMessage } from "@/stores/app_store";
@@ -20,8 +18,6 @@ interface SessionState {
   last_error: string | null;
   setQuery: (query: string) => void;
   refresh: (query?: string) => Promise<void>;
-  create: (title?: string) => Promise<ConversationSummary | null>;
-  createTemp: (title?: string) => Promise<ConversationSummary | null>;
   /** 以下操作返回是否成功，调用方据此决定是否提示成功或跳转。 */
   rename: (conversation_id: string, title: string) => Promise<boolean>;
   remove: (conversation_id: string) => Promise<boolean>;
@@ -32,6 +28,8 @@ interface SessionState {
 }
 
 export const useSessionStore = create<SessionState>()((set, get) => {
+  let refresh_token = 0;
+
   function reportError(error: unknown, fallback: string): void {
     const message = readErrorMessage(error, fallback);
     set({ last_error: message });
@@ -48,37 +46,22 @@ export const useSessionStore = create<SessionState>()((set, get) => {
       set({ query });
     },
     refresh: async (query) => {
+      const token = (refresh_token += 1);
       const next_query = query ?? get().query;
       set({ is_loading: true, last_error: null, query: next_query });
       try {
         const keyword = next_query.trim();
         const conversations = await listConversations(keyword || undefined);
+        if (token !== refresh_token) {
+          return;
+        }
         set({ conversations, is_loading: false });
       } catch (error) {
+        if (token !== refresh_token) {
+          return;
+        }
         set({ is_loading: false });
         reportError(error, "加载会话列表失败");
-      }
-    },
-    create: async (title) => {
-      try {
-        const summary = await createConversation(title);
-        set({ current_conversation_id: summary.id });
-        await get().refresh();
-        return summary;
-      } catch (error) {
-        reportError(error, "新建会话失败");
-        return null;
-      }
-    },
-    createTemp: async (title) => {
-      try {
-        const snapshot = await createTempSession(title);
-        set({ current_conversation_id: snapshot.conversation.id });
-        await get().refresh();
-        return snapshot.conversation;
-      } catch (error) {
-        reportError(error, "新建临时会话失败");
-        return null;
       }
     },
     rename: async (conversation_id, title) => {
@@ -105,14 +88,8 @@ export const useSessionStore = create<SessionState>()((set, get) => {
       }
     },
     togglePin: async (conversation_id) => {
-      const current = get().conversations.find(
-        (conversation) => conversation.id === conversation_id,
-      );
-      if (!current) {
-        return false;
-      }
       try {
-        await setConversationPinned(conversation_id, !current.isPinned);
+        await toggleConversationPinned(conversation_id);
         await get().refresh();
         return true;
       } catch (error) {

@@ -1,3 +1,4 @@
+import { generateId } from "@/shared/lib/id";
 import type { NodeStatus, ToolCallPreview } from "@/types/domain";
 import {
   appendMessageRecord,
@@ -7,25 +8,31 @@ import {
   renameDefaultTitle,
 } from "./conversation_mock";
 import {
+  DEFAULT_CONVERSATION_TITLE,
   createMockError,
   emitEvent,
   findConversationRecord,
+  generateTempId,
   loadMockDatabase,
   persistConversationRecord,
   readEventChannel,
   readOptionalString,
   readString,
   refreshConversationSummary,
+  registerMockGeneration,
+  registerTempSession,
+  removeMockGeneration,
+  requestStopMockGeneration,
 } from "./mock_state";
-import type { MockArgs, MockConversationRecord, MockEventChannel, MockHandler } from "./mock_state";
+import type {
+  MockArgs,
+  MockConversationRecord,
+  MockEventChannel,
+  MockGenerationHandle,
+  MockHandler,
+} from "./mock_state";
 
 const CHUNK_SIZE_CYCLE = [24, 32, 28, 36, 22];
-
-interface ActiveGeneration {
-  is_stopped: boolean;
-}
-
-const generation_registry = new Map<string, ActiveGeneration>();
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -97,7 +104,7 @@ async function streamReply(
   record: MockConversationRecord,
   assistant_node_id: string,
   reply: string,
-  generation: ActiveGeneration,
+  generation: MockGenerationHandle,
   channel: MockEventChannel,
 ): Promise<{ status: NodeStatus; content: string }> {
   const chars = Array.from(reply);
@@ -106,7 +113,7 @@ async function streamReply(
   let content = "";
 
   while (cursor < chars.length) {
-    if (generation.is_stopped) {
+    if (generation.isStopped) {
       break;
     }
     const size = CHUNK_SIZE_CYCLE[turn % CHUNK_SIZE_CYCLE.length];
@@ -122,7 +129,7 @@ async function streamReply(
     turn += 1;
   }
 
-  const status: NodeStatus = generation.is_stopped ? "interrupted" : "complete";
+  const status: NodeStatus = generation.isStopped ? "interrupted" : "complete";
   patchNode(record, assistant_node_id, { content, status, updatedAt: Date.now() });
   refreshConversationSummary(record);
   return { status, content };
@@ -145,33 +152,63 @@ function finishGeneration(
   emitEvent(channel, { type: "done", status, content });
 }
 
+function createEmptyRecord(conversation_id: string, is_temp: boolean): MockConversationRecord {
+  const now = Date.now();
+  return {
+    summary: {
+      id: conversation_id,
+      title: DEFAULT_CONVERSATION_TITLE,
+      isPinned: false,
+      isTemp: is_temp,
+      preview: "",
+      hasMessages: false,
+      lastMessageAt: now,
+      createdAt: now,
+      updatedAt: now,
+    },
+    nodes: [],
+    activeNodeId: null,
+  };
+}
+
 async function handleSendMessage(args: MockArgs): Promise<void> {
-  const conversation_id = readString(args, "conversationId");
+  const existing_id = readOptionalString(args, "conversationId");
   const content = readString(args, "content").trim();
   const request_id = readString(args, "requestId");
+  const is_temp = Boolean(args.isTemp);
   const channel = readEventChannel(args);
   const demo_tool_call = readDemoToolCall(args);
 
-  const record = findConversationRecord(conversation_id);
-  ensureNotStreaming(record);
+  // 校验顺序与桌面端一致：内容 → 会话存在 → 模型可用 → 非生成中。
+  const target_id = existing_id ?? (is_temp ? generateTempId() : generateId());
+  const record = existing_id
+    ? findConversationRecord(existing_id)
+    : createEmptyRecord(target_id, is_temp);
   ensureActiveModelConfigured(args);
 
-  const user_node = appendMessageRecord(record, "user", content, "complete");
-  const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
-  renameDefaultTitle(record, content);
-  refreshConversationSummary(record);
-  persistConversationRecord(record);
-
-  emitEvent(channel, {
-    type: "started",
-    requestId: request_id,
-    userNodeId: user_node.id,
-    assistantNodeId: assistant_node.id,
-  });
-
-  const generation: ActiveGeneration = { is_stopped: false };
-  generation_registry.set(request_id, generation);
+  const generation = registerMockGeneration(request_id, target_id);
   try {
+    ensureNotStreaming(record);
+    const user_node = appendMessageRecord(record, "user", content, "complete");
+    const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
+    renameDefaultTitle(record, content);
+    refreshConversationSummary(record);
+    if (existing_id) {
+      persistConversationRecord(record);
+    } else if (is_temp) {
+      registerTempSession(record);
+    } else {
+      persistConversationRecord(record);
+    }
+
+    emitEvent(channel, {
+      type: "started",
+      requestId: request_id,
+      conversationId: target_id,
+      userNodeId: user_node.id,
+      assistantNodeId: assistant_node.id,
+    });
+
     const result = await streamReply(
       record,
       assistant_node.id,
@@ -181,7 +218,7 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
     );
     finishGeneration(record, assistant_node.id, result.status, result.content, demo_tool_call, channel);
   } finally {
-    generation_registry.delete(request_id);
+    removeMockGeneration(request_id);
   }
 }
 
@@ -193,31 +230,31 @@ async function handleRegenerateMessage(args: MockArgs): Promise<void> {
   const demo_tool_call = readDemoToolCall(args);
 
   const record = findConversationRecord(conversation_id);
-  ensureNotStreaming(record);
   ensureActiveModelConfigured(args);
 
-  const original = findNodeInRecord(record, assistant_node_id);
-  if (original.role !== "assistant") {
-    throw createMockError("invalidInput", "只有助手消息可以重新生成");
-  }
-  const parent_content = original.parentId
-    ? findNodeInRecord(record, original.parentId).content
-    : "";
-
-  const sibling = createAssistantSibling(record, original);
-  refreshConversationSummary(record);
-  persistConversationRecord(record);
-
-  emitEvent(channel, {
-    type: "started",
-    requestId: request_id,
-    userNodeId: original.parentId ?? "",
-    assistantNodeId: sibling.id,
-  });
-
-  const generation: ActiveGeneration = { is_stopped: false };
-  generation_registry.set(request_id, generation);
+  const generation = registerMockGeneration(request_id, conversation_id);
   try {
+    ensureNotStreaming(record);
+    const original = findNodeInRecord(record, assistant_node_id);
+    if (original.role !== "assistant") {
+      throw createMockError("invalidInput", "只有助手消息可以重新生成");
+    }
+    const parent_content = original.parentId
+      ? findNodeInRecord(record, original.parentId).content
+      : "";
+
+    const sibling = createAssistantSibling(record, original);
+    refreshConversationSummary(record);
+    persistConversationRecord(record);
+
+    emitEvent(channel, {
+      type: "started",
+      requestId: request_id,
+      conversationId: conversation_id,
+      userNodeId: original.parentId ?? "",
+      assistantNodeId: sibling.id,
+    });
+
     const result = await streamReply(
       record,
       sibling.id,
@@ -227,16 +264,13 @@ async function handleRegenerateMessage(args: MockArgs): Promise<void> {
     );
     finishGeneration(record, sibling.id, result.status, result.content, demo_tool_call, channel);
   } finally {
-    generation_registry.delete(request_id);
+    removeMockGeneration(request_id);
   }
 }
 
 function handleStopGeneration(args: MockArgs): void {
   const request_id = readString(args, "requestId");
-  const generation = generation_registry.get(request_id);
-  if (generation) {
-    generation.is_stopped = true;
-  }
+  requestStopMockGeneration(request_id);
 }
 
 export const chat_command_handlers: Record<string, MockHandler> = {

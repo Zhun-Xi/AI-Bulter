@@ -18,7 +18,7 @@ use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::conversation_tree;
 use crate::session::now_millis;
 use crate::store::model_config_store;
-use crate::store::models::{ChatRole, ConversationNode, NodeStatus, ToolCallPreview};
+use crate::store::models::{ConversationNode, NodeStatus, ToolCallPreview};
 use crate::AppState;
 
 use super::conversation::rename_default_conversation_title;
@@ -73,9 +73,10 @@ struct StreamingTask<'a> {
 #[tauri::command]
 pub async fn send_message(
     state: State<'_, AppState>,
-    conversation_id: String,
+    conversation_id: Option<String>,
     content: String,
     request_id: String,
+    is_temp: Option<bool>,
     demo_tool_call: Option<ToolCallPreview>,
     on_event: Channel<ChatStreamEvent>,
     model_config_id: Option<String>,
@@ -85,42 +86,51 @@ pub async fn send_message(
         return Err(AppError::InvalidInput("消息内容不能为空".into()));
     }
     let app_state = state.inner();
+    let is_temp = is_temp.unwrap_or(false);
+    let existing_id = conversation_id.clone();
+
+    // 用户可见校验顺序：会话存在 → 模型可用；之后才注册与落库。
+    if let Some(existing_id) = existing_id.as_deref() {
+        with_conversation_repo(app_state, existing_id, |repo| {
+            repo.load_summary(existing_id).map(|_| ())
+        })?;
+    }
     let model = resolve_active_model(app_state, model_config_id.as_deref())?;
     let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
 
-    let stop_flag = app_state.generation.register(&request_id, &conversation_id)?;
-    let prepared = with_conversation_repo(app_state, &conversation_id, |repo| {
-        conversation_tree::ensure_conversation_not_streaming(repo, &conversation_id)?;
-        let user_node = conversation_tree::append_message(
-            repo,
-            &conversation_id,
-            ChatRole::User,
-            &content,
-            NodeStatus::Complete,
-        )?;
-        let assistant_node = conversation_tree::append_message(
-            repo,
-            &conversation_id,
-            ChatRole::Assistant,
-            "",
-            NodeStatus::Streaming,
-        )?;
-        let context = conversation_tree::load_context_path(repo, &conversation_id)?;
-        Ok((user_node, assistant_node, context))
+    let target_id = conversation_id.clone().unwrap_or_else(|| {
+        if is_temp {
+            crate::session::new_temp_conversation_id()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        }
     });
-    let (user_node, assistant_node, context) = match prepared {
+    // 按会话互斥：同一会话的校验、注册与首个节点写入串行化。
+    let stop_flag = app_state.generation.register(&request_id, &target_id)?;
+
+    let prepared = prepare_send_exchange(
+        app_state,
+        existing_id.as_deref(),
+        &target_id,
+        is_temp,
+        &content,
+    );
+    let (conversation_id, user_node, assistant_node, context) = match prepared {
         Ok(value) => value,
         Err(err) => {
             app_state.generation.remove(&request_id);
             return Err(err);
         }
     };
-    if let Err(err) = rename_default_conversation_title(app_state, &conversation_id, &content) {
+    if existing_id.is_some()
+        && let Err(err) = rename_default_conversation_title(app_state, &conversation_id, &content)
+    {
         tracing::warn!(conversation_id = %conversation_id, error = %err, "更新会话标题失败");
     }
 
     let _ = on_event.send(ChatStreamEvent::Started {
         request_id: request_id.clone(),
+        conversation_id: conversation_id.clone(),
         user_node_id: user_node.id.clone(),
         assistant_node_id: assistant_node.id.clone(),
     });
@@ -144,6 +154,51 @@ pub async fn send_message(
     let result = run_streaming(task).await;
     app_state.generation.remove(&request_id);
     result
+}
+
+/// 会话不存在时由后端创建：持久化会话与临时会话都只在此处落库。
+fn prepare_send_exchange(
+    state: &AppState,
+    existing_id: Option<&str>,
+    target_id: &str,
+    is_temp: bool,
+    content: &str,
+) -> AppResult<(String, ConversationNode, ConversationNode, Vec<ConversationNode>)> {
+    if let Some(conversation_id) = existing_id {
+        return with_conversation_repo(state, conversation_id, |repo| {
+            let (user, assistant, context) =
+                conversation_tree::append_exchange(repo, conversation_id, content)?;
+            Ok((conversation_id.to_string(), user, assistant, context))
+        });
+    }
+
+    let (user, assistant) = conversation_tree::prepare_exchange(target_id, content);
+    let nodes = vec![user.clone(), assistant.clone()];
+    let derived_title = crate::session::derive_title_from_content(content);
+    let title = if derived_title.is_empty() {
+        crate::session::DEFAULT_CONVERSATION_TITLE.to_string()
+    } else {
+        derived_title
+    };
+    if is_temp {
+        state.temp_sessions.create_session_with_nodes(
+            target_id,
+            &title,
+            &nodes,
+            Some(&assistant.id),
+        )?;
+        return Ok((target_id.to_string(), user, assistant, nodes));
+    }
+    state.db.with_conn(|conn| {
+        crate::store::conversation_store::create_conversation_with_nodes_in_db(
+            conn,
+            target_id,
+            &title,
+            &nodes,
+            Some(&assistant.id),
+        )
+    })?;
+    Ok((target_id.to_string(), user, assistant, nodes))
 }
 
 #[tauri::command]
@@ -177,6 +232,7 @@ pub async fn regenerate_message(
 
     let _ = on_event.send(ChatStreamEvent::Started {
         request_id: request_id.clone(),
+        conversation_id: conversation_id.clone(),
         user_node_id: assistant_node.parent_id.clone().unwrap_or_default(),
         assistant_node_id: assistant_node.id.clone(),
     });

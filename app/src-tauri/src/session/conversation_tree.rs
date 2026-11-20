@@ -56,6 +56,110 @@ pub fn append_message(
     Ok(node)
 }
 
+/// 为「首条消息创建会话」准备用户节点与流式助手节点，不落库。
+pub fn prepare_exchange(
+    conversation_id: &str,
+    content: &str,
+) -> (ConversationNode, ConversationNode) {
+    let now = now_millis();
+    let user = ConversationNode {
+        id: new_node_id(),
+        conversation_id: conversation_id.to_string(),
+        parent_id: None,
+        role: ChatRole::User,
+        content: content.to_string(),
+        status: NodeStatus::Complete,
+        origin: NodeOrigin::Generated,
+        copied_from_node_id: None,
+        tool_calls: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now,
+        updated_at: now,
+        seq: 1,
+    };
+    let assistant = ConversationNode {
+        id: new_node_id(),
+        conversation_id: conversation_id.to_string(),
+        parent_id: Some(user.id.clone()),
+        role: ChatRole::Assistant,
+        content: String::new(),
+        status: NodeStatus::Streaming,
+        origin: NodeOrigin::Generated,
+        copied_from_node_id: None,
+        tool_calls: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now,
+        updated_at: now,
+        seq: 1,
+    };
+    (user, assistant)
+}
+
+/// 在现有会话追加一问一答：校验、用户节点、流式助手节点一次事务写入。
+pub fn append_exchange(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    content: &str,
+) -> AppResult<(ConversationNode, ConversationNode, Vec<ConversationNode>)> {
+    let nodes = repo.load_nodes(conversation_id)?;
+    let active_node_id = repo.get_active_node_id(conversation_id)?;
+    if let Some(active_id) = &active_node_id
+        && !nodes.iter().any(|node| &node.id == active_id)
+    {
+        return Err(AppError::Internal(format!(
+            "活跃节点 {active_id} 不在会话 {conversation_id} 中"
+        )));
+    }
+    if nodes
+        .iter()
+        .any(|node| node.status == NodeStatus::Streaming)
+    {
+        return Err(AppError::GenerationInProgress);
+    }
+    let now = now_millis();
+    let user = ConversationNode {
+        id: new_node_id(),
+        conversation_id: conversation_id.to_string(),
+        parent_id: active_node_id.clone(),
+        role: ChatRole::User,
+        content: content.to_string(),
+        status: NodeStatus::Complete,
+        origin: NodeOrigin::Generated,
+        copied_from_node_id: None,
+        tool_calls: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now,
+        updated_at: now,
+        seq: sibling_max_seq(&nodes, active_node_id.as_deref()) + 1,
+    };
+    let assistant = ConversationNode {
+        id: new_node_id(),
+        conversation_id: conversation_id.to_string(),
+        parent_id: Some(user.id.clone()),
+        role: ChatRole::Assistant,
+        content: String::new(),
+        status: NodeStatus::Streaming,
+        origin: NodeOrigin::Generated,
+        copied_from_node_id: None,
+        tool_calls: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now,
+        updated_at: now,
+        seq: 1,
+    };
+    repo.persist_nodes_and_active(
+        conversation_id,
+        &[user.clone(), assistant.clone()],
+        Some(&assistant.id),
+    )?;
+    let context = load_context_path(repo, conversation_id)?;
+    Ok((user, assistant, context))
+}
+
 /// 编辑任意节点：新建同父节点作为新根，递归复制原子树挂到新根下，活跃节点停在新根。
 pub fn edit_node_copy_subtree(
     repo: &dyn ConversationRepo,

@@ -3,6 +3,7 @@
 pub mod conversation_tree;
 pub mod conversion;
 pub mod generation_registry;
+pub mod node_status;
 pub mod repository;
 pub mod session_registry;
 pub mod temp_session_store;
@@ -22,6 +23,11 @@ pub fn now_millis() -> i64 {
 
 pub fn new_node_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+/// 临时会话 id 由后端统一生成，保证注册表与实际会话 id 一致。
+pub fn new_temp_conversation_id() -> String {
+    format!("{TEMP_ID_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
 #[cfg(test)]

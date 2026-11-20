@@ -22,3 +22,8 @@ export function setDefaultModelConfig(config_id: string): Promise<ModelConfigVie
 export function testModelConfig(config_id: string): Promise<TestModelResult> {
   return invokeCommand<TestModelResult>("test_model_config", { configId: config_id });
 }
+
+/** 由后端解析当前实际生效的配置，前端不再自行回退。 */
+export function getEffectiveModelConfig(): Promise<ModelConfigView | null> {
+  return invokeCommand<ModelConfigView | null>("get_effective_model_config");
+}

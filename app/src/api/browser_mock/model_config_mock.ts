@@ -4,6 +4,7 @@ import {
   createMockError,
   loadMockDatabase,
   readString,
+  saveMockDatabaseNow,
 } from "./mock_state";
 import type { MockArgs, MockHandler } from "./mock_state";
 
@@ -88,6 +89,7 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
   } else {
     database.model_configs.push(view);
   }
+  saveMockDatabaseNow();
   return { ...view };
 }
 
@@ -100,6 +102,14 @@ function deleteModelConfig(config_id: string): void {
   database.model_configs = database.model_configs.filter(
     (config) => config.id !== config_id,
   );
+  // 与后端一致：默认项被删后，把最近更新的一条重新设为默认。
+  if (database.model_configs.length > 0 && !database.model_configs.some((config) => config.isDefault)) {
+    const fallback = [...database.model_configs].sort((left, right) => right.updatedAt - left.updatedAt)[0];
+    database.model_configs = database.model_configs.map((config) =>
+      config.id === fallback.id ? { ...config, isDefault: true } : config,
+    );
+  }
+  saveMockDatabaseNow();
 }
 
 function setDefaultModelConfig(config_id: string): ModelConfigView[] {
@@ -113,6 +123,7 @@ function setDefaultModelConfig(config_id: string): ModelConfigView[] {
     isDefault: config.id === config_id,
     updatedAt: config.id === config_id ? Date.now() : config.updatedAt,
   }));
+  saveMockDatabaseNow();
   return listModelConfigs();
 }
 
@@ -143,5 +154,13 @@ export const model_config_command_handlers: Record<string, MockHandler> = {
     return undefined;
   },
   set_default_model_config: (args) => setDefaultModelConfig(readString(args, "configId")),
+  get_effective_model_config: () => {
+    const configs = listModelConfigs();
+    return (
+      configs.find((config) => config.isDefault) ??
+      [...configs].sort((left, right) => right.updatedAt - left.updatedAt)[0] ??
+      null
+    );
+  },
   test_model_config: (args) => testModelConfig(readString(args, "configId")),
 };

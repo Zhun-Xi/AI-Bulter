@@ -131,6 +131,11 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
     fn save_node(&self, conversation_id: &str, node: &ConversationNode) -> AppResult<()> {
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
+            let current = node_store::find_node_by_id(&tx, conversation_id, &node.id)?
+                .ok_or_else(|| {
+                    crate::error::AppError::NotFound(format!("节点 {} 不存在", node.id))
+                })?;
+            super::node_status::ensure_transition(Some(current.status), node.status)?;
             node_store::update_node_after_stream(&tx, node)?;
             conversation_store::touch_conversation_in_tx(&tx, conversation_id)?;
             tx.commit()?;
@@ -196,6 +201,13 @@ impl ConversationRepo for TempConversationRepo<'_> {
     }
 
     fn save_node(&self, conversation_id: &str, node: &ConversationNode) -> AppResult<()> {
+        let current = self
+            .store
+            .find_session(conversation_id)?
+            .nodes
+            .into_iter()
+            .find(|existing| existing.id == node.id);
+        super::node_status::ensure_transition(current.map(|existing| existing.status), node.status)?;
         self.store.save_node(conversation_id, node)
     }
 

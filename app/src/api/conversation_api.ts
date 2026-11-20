@@ -8,13 +8,6 @@ export function listConversations(query?: string): Promise<ConversationSummary[]
   );
 }
 
-export function createConversation(title?: string): Promise<ConversationSummary> {
-  return invokeCommand<ConversationSummary>(
-    "create_conversation",
-    title ? { title } : {},
-  );
-}
-
 export function renameConversation(
   conversation_id: string,
   title: string,
@@ -29,13 +22,12 @@ export function deleteConversation(conversation_id: string): Promise<void> {
   return invokeCommand<void>("delete_conversation", { conversationId: conversation_id });
 }
 
-export function setConversationPinned(
+/** 置顶状态由后端取反，前端只提交会话 id。 */
+export function toggleConversationPinned(
   conversation_id: string,
-  pinned: boolean,
 ): Promise<ConversationSummary> {
-  return invokeCommand<ConversationSummary>("set_conversation_pinned", {
+  return invokeCommand<ConversationSummary>("toggle_conversation_pinned", {
     conversationId: conversation_id,
-    pinned,
   });
 }
 
@@ -75,13 +67,6 @@ export function deleteNode(
     conversationId: conversation_id,
     nodeId: node_id,
   });
-}
-
-export function createTempSession(title?: string): Promise<ConversationSnapshot> {
-  return invokeCommand<ConversationSnapshot>(
-    "create_temp_session",
-    title ? { title } : {},
-  );
 }
 
 export function convertTempSession(

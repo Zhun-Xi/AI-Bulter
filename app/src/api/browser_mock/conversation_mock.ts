@@ -13,14 +13,13 @@ import {
   deletePersistentConversation,
   findConversationRecord,
   findTempSession,
+  isMockConversationGenerating,
   listAllSummaries,
   persistConversationRecord,
   readOptionalString,
   refreshConversationSummary,
-  registerTempSession,
   removeTempSession,
   saveMockDatabaseNow,
-  TEMP_ID_PREFIX,
 } from "./mock_state";
 import type { MockConversationRecord, MockHandler } from "./mock_state";
 
@@ -165,23 +164,6 @@ function listSummaries(query?: string): ConversationSummary[] {
   return listAllSummaries(query);
 }
 
-function createConversation(title?: string): ConversationSummary {
-  const now = Date.now();
-  const resolved_title = title?.trim() || DEFAULT_CONVERSATION_TITLE;
-  const summary: ConversationSummary = {
-    id: generateId(),
-    title: resolved_title,
-    isPinned: false,
-    isTemp: false,
-    preview: "",
-    lastMessageAt: now,
-    createdAt: now,
-    updatedAt: now,
-  };
-  persistConversationRecord({ summary, nodes: [], activeNodeId: null });
-  return summary;
-}
-
 function renameConversation(conversation_id: string, title: string): ConversationSummary {
   const record = findConversationRecord(conversation_id);
   const resolved_title = title.trim();
@@ -210,12 +192,36 @@ function setConversationPinned(conversation_id: string, pinned: boolean): Conver
   return record.summary;
 }
 
+function toggleConversationPinned(conversation_id: string): ConversationSummary {
+  const record = findConversationRecord(conversation_id);
+  record.summary = {
+    ...record.summary,
+    isPinned: !record.summary.isPinned,
+    updatedAt: Date.now(),
+  };
+  persistConversationRecord(record);
+  return record.summary;
+}
+
 function getConversation(conversation_id: string): ConversationSnapshot {
-  return createSnapshot(findConversationRecord(conversation_id));
+  const record = findConversationRecord(conversation_id);
+  // 与桌面端一致：已没有进行中的生成时，残留流式节点标记为中断。
+  if (
+    !isMockConversationGenerating(conversation_id) &&
+    record.nodes.some((node) => node.status === "streaming")
+  ) {
+    record.nodes = record.nodes.map((node) =>
+      node.status === "streaming" ? { ...node, status: "interrupted" } : node,
+    );
+    refreshConversationSummary(record);
+    persistConversationRecord(record);
+  }
+  return createSnapshot(record);
 }
 
 function activateNode(conversation_id: string, node_id: string): ConversationSnapshot {
   const record = findConversationRecord(conversation_id);
+  ensureNotStreaming(record);
   findNodeInRecord(record, node_id);
   const leaf = findLatestLeaf(record.nodes, node_id);
   if (!leaf) {
@@ -277,23 +283,6 @@ function deleteNode(conversation_id: string, node_id: string): ConversationSnaps
   return createSnapshot(record);
 }
 
-function createTempSession(title?: string): ConversationSnapshot {
-  const now = Date.now();
-  const summary: ConversationSummary = {
-    id: `${TEMP_ID_PREFIX}${generateId()}`,
-    title: title?.trim() || DEFAULT_CONVERSATION_TITLE,
-    isPinned: false,
-    isTemp: true,
-    preview: "",
-    lastMessageAt: now,
-    createdAt: now,
-    updatedAt: now,
-  };
-  const record: MockConversationRecord = { summary, nodes: [], activeNodeId: null };
-  registerTempSession(record);
-  return createSnapshot(record);
-}
-
 function convertTempSession(
   temp_conversation_id: string,
   title?: string,
@@ -337,7 +326,6 @@ function discardTempSession(temp_conversation_id: string): void {
 
 export const conversation_command_handlers: Record<string, MockHandler> = {
   list_conversations: (args) => listSummaries(readOptionalString(args, "query")),
-  create_conversation: (args) => createConversation(readOptionalString(args, "title")),
   rename_conversation: (args) =>
     renameConversation(String(args.conversationId), String(args.title)),
   delete_conversation: (args) => {
@@ -346,12 +334,13 @@ export const conversation_command_handlers: Record<string, MockHandler> = {
   },
   set_conversation_pinned: (args) =>
     setConversationPinned(String(args.conversationId), Boolean(args.pinned)),
+  toggle_conversation_pinned: (args) =>
+    toggleConversationPinned(String(args.conversationId)),
   get_conversation: (args) => getConversation(String(args.conversationId)),
   activate_node: (args) => activateNode(String(args.conversationId), String(args.nodeId)),
   edit_node: (args) =>
     editNode(String(args.conversationId), String(args.nodeId), String(args.content)),
   delete_node: (args) => deleteNode(String(args.conversationId), String(args.nodeId)),
-  create_temp_session: (args) => createTempSession(readOptionalString(args, "title")),
   convert_temp_session: (args) =>
     convertTempSession(
       String(args.tempConversationId),

@@ -39,6 +39,8 @@ export interface ConversationSummary {
   isPinned: boolean;
   isTemp: boolean;
   preview: string;
+  /** 是否已有消息，由后端统一计算。 */
+  hasMessages: boolean;
   lastMessageAt: number;
   createdAt: number;
   updatedAt: number;
@@ -87,7 +89,13 @@ export interface AppMeta {
 }
 
 export type ChatStreamEvent =
-  | { type: "started"; requestId: string; userNodeId: string; assistantNodeId: string }
+  | {
+      type: "started";
+      requestId: string;
+      conversationId: string;
+      userNodeId: string;
+      assistantNodeId: string;
+    }
   | { type: "delta"; text: string }
   | { type: "done"; status: NodeStatus; content: string }
   | { type: "error"; message: string };

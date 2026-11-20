@@ -131,6 +131,8 @@ pub struct ConversationSummary {
     pub is_pinned: bool,
     pub is_temp: bool,
     pub preview: String,
+    /// 会话是否已有消息，由后端统一判定，前端不再自行推导。
+    pub has_messages: bool,
     pub last_message_at: i64,
     pub created_at: i64,
     pub updated_at: i64,

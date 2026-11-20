@@ -34,7 +34,7 @@ export function ChatPage() {
   const navigate = useNavigate();
 
   const conversation = useChatStore((state) => state.conversation);
-  const active_node_id = useChatStore((state) => state.active_node_id);
+  const chat_conversation_id = useChatStore((state) => state.conversation_id);
   const is_loading = useChatStore((state) => state.is_loading);
   const is_generating = useChatStore((state) => state.is_generating);
   const last_error = useChatStore((state) => state.last_error);
@@ -45,10 +45,8 @@ export function ChatPage() {
   const stopGeneration = useChatStore((state) => state.stopGeneration);
 
   const configs = useModelConfigStore((state) => state.configs);
+  const effective_config_id = useModelConfigStore((state) => state.effective_config_id);
   const refreshModelConfigs = useModelConfigStore((state) => state.refresh);
-  const createConversation = useSessionStore((state) => state.create);
-  const createTempConversation = useSessionStore((state) => state.createTemp);
-  const removeConversation = useSessionStore((state) => state.remove);
   const draft_text = useComposeDraftStore((state) => state.draft_text);
   const setDraftText = useComposeDraftStore((state) => state.setDraftText);
   const draft_mode = useComposeDraftStore((state) => state.draft_mode);
@@ -86,8 +84,15 @@ export function ChatPage() {
     })();
   }, [conversationId, loadConversation, clearConversation, navigate]);
 
+  // 首条消息由后端创建会话，收到 started 回填 id 后再同步路由。
   useEffect(() => {
-    if (configs.length === 0) {
+    if (!conversationId && chat_conversation_id) {
+      navigate(`/chat/${chat_conversation_id}`, { replace: true });
+    }
+  }, [conversationId, chat_conversation_id, navigate]);
+
+  useEffect(() => {
+    if (!effective_config_id) {
       setSelectedConfigId(null);
       return;
     }
@@ -97,9 +102,8 @@ export function ChatPage() {
     ) {
       return;
     }
-    const fallback = configs.find((config) => config.isDefault) ?? configs[0];
-    setSelectedConfigId(fallback.id);
-  }, [configs, selected_config_id]);
+    setSelectedConfigId(effective_config_id);
+  }, [configs, effective_config_id, selected_config_id]);
 
   const selected_config =
     configs.find((config) => config.id === selected_config_id) ?? null;
@@ -108,7 +112,8 @@ export function ChatPage() {
     : configs.some((config) => config.hasApiKey);
   const is_not_configured =
     last_error_code === "notConfigured" && !is_model_available;
-  const has_messages = Boolean(active_node_id);
+  // 是否已有消息由后端摘要统一判定，前端不再用 active_node_id 推导。
+  const has_messages = Boolean(conversation?.hasMessages);
 
   // 有消息后退出新会话页的临时模式，下一次新建默认回到普通会话。
   useEffect(() => {
@@ -152,27 +157,11 @@ export function ChatPage() {
   }
 
   async function handleStartConversation(content: string): Promise<boolean> {
-    const should_create_temp = draft_mode === "temp";
-    const summary = should_create_temp
-      ? await createTempConversation()
-      : await createConversation();
-    if (!summary) {
-      setDraftText(content);
-      return false;
-    }
-    await loadConversation(summary.id);
-    navigate(`/chat/${summary.id}`, { replace: true });
-    const sent = await useChatStore.getState().sendMessage(content, {
+    return useChatStore.getState().sendMessage(content, {
+      isTemp: draft_mode === "temp",
       modelConfigId: selected_config_id,
       demoToolCall: is_demo_tool_enabled ? createDemoToolCall() : null,
     });
-    // 首条消息没落库时（例如未配置模型），不留下空会话，回到新会话页并还原草稿。
-    if (!sent && useChatStore.getState().nodes.length === 0) {
-      await removeConversation(summary.id);
-      setDraftText(content);
-      navigate("/chat", { replace: true });
-    }
-    return sent;
   }
 
   if (!conversationId) {
@@ -198,7 +187,7 @@ export function ChatPage() {
         <ChatHeader
           conversation={conversation}
           is_loading={is_loading}
-          is_generating={is_generating}
+          has_streaming_node={has_streaming_node}
           on_open_branch_tree={() => setBranchTreeOpen(true)}
           is_branch_tree_available={Boolean(conversation) && !is_loading}
         />
@@ -289,7 +278,7 @@ function HeroTopBar() {
 
   return (
     <div className="flex h-[52px] shrink-0 items-center px-3 md:hidden">
-      <IconButton label="打开侧边栏" onClick={openMobileDrawer}>
+      <IconButton label="打开侧边栏" className="max-md:size-11" onClick={openMobileDrawer}>
         <Menu size={18} />
       </IconButton>
     </div>

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   deleteModelConfig,
+  getEffectiveModelConfig,
   listModelConfigs,
   saveModelConfig,
   setDefaultModelConfig,
@@ -11,6 +12,8 @@ import { readErrorMessage, useAppStore } from "@/stores/app_store";
 
 interface ModelConfigState {
   configs: ModelConfigView[];
+  /** 后端解析后的有效配置 id，默认项缺失时也已回退。 */
+  effective_config_id: string | null;
   is_loading: boolean;
   is_saving: boolean;
   last_error: string | null;
@@ -31,6 +34,7 @@ export const useModelConfigStore = create<ModelConfigState>()((set, get) => {
 
   return {
     configs: [],
+    effective_config_id: null,
     is_loading: false,
     is_saving: false,
     last_error: null,
@@ -38,8 +42,15 @@ export const useModelConfigStore = create<ModelConfigState>()((set, get) => {
     refresh: async () => {
       set({ is_loading: true, last_error: null });
       try {
-        const configs = await listModelConfigs();
-        set({ configs, is_loading: false });
+        const [configs, effective] = await Promise.all([
+          listModelConfigs(),
+          getEffectiveModelConfig(),
+        ]);
+        set({
+          configs,
+          effective_config_id: effective?.id ?? null,
+          is_loading: false,
+        });
       } catch (error) {
         set({ is_loading: false });
         reportError(error, "加载模型配置失败");
@@ -74,7 +85,7 @@ export const useModelConfigStore = create<ModelConfigState>()((set, get) => {
     setDefault: async (config_id) => {
       try {
         const configs = await setDefaultModelConfig(config_id);
-        set({ configs });
+        set({ configs, effective_config_id: config_id });
         return true;
       } catch (error) {
         reportError(error, "设置默认模型失败");

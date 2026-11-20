@@ -126,6 +126,7 @@ function buildSeedDatabase(): MockDatabase {
       isPinned: true,
       isTemp: false,
       preview: "",
+      hasMessages: true,
       lastMessageAt: answer_node.updatedAt,
       createdAt: first_created_at,
       updatedAt: answer_node.updatedAt,
@@ -209,6 +210,7 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
       changed = true;
       return { ...node, status: "interrupted" };
     });
+    record.summary = { ...record.summary, hasMessages: record.nodes.length > 0 };
   }
   if (changed) {
     const repaired: MockDatabase = { ...database, conversations };
@@ -297,9 +299,63 @@ export function refreshConversationSummary(record: MockConversationRecord): void
   record.summary = {
     ...record.summary,
     preview: last_content_node ? shortenPreview(last_content_node.content) : "",
+    hasMessages: record.nodes.length > 0,
     lastMessageAt: last_message_at,
     updatedAt: Math.max(record.summary.updatedAt, last_message_at),
   };
+}
+
+/** mock 侧的生成任务登记：与后端 registry 一样按会话互斥。 */
+const active_generations = new Map<
+  string,
+  { conversationId: string; isStopped: boolean }
+>();
+
+export interface MockGenerationHandle {
+  isStopped: boolean;
+}
+
+export function registerMockGeneration(
+  request_id: string,
+  conversation_id: string,
+): MockGenerationHandle {
+  if (active_generations.has(request_id)) {
+    throw createMockError("invalidInput", `请求 ${request_id} 已存在进行中的生成`);
+  }
+  for (const task of active_generations.values()) {
+    if (task.conversationId === conversation_id) {
+      throw createMockError("generationInProgress", "当前会话正在生成回复，无法执行该操作");
+    }
+  }
+  const task = { conversationId: conversation_id, isStopped: false };
+  active_generations.set(request_id, task);
+  return task;
+}
+
+export function removeMockGeneration(request_id: string): void {
+  active_generations.delete(request_id);
+}
+
+export function requestStopMockGeneration(request_id: string): boolean {
+  const task = active_generations.get(request_id);
+  if (!task) {
+    return false;
+  }
+  task.isStopped = true;
+  return true;
+}
+
+export function isMockConversationGenerating(conversation_id: string): boolean {
+  for (const task of active_generations.values()) {
+    if (task.conversationId === conversation_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function generateTempId(): string {
+  return `${TEMP_ID_PREFIX}${generateId()}`;
 }
 
 export function saveMockDatabaseNow(): void {

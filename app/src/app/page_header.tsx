@@ -17,7 +17,7 @@ export function PageHeader({ title, subtitle, actions }: PageHeaderProps) {
       <IconButton
         label="打开侧边栏"
         onClick={openMobileDrawer}
-        className="md:hidden"
+        className="max-md:size-11 md:hidden"
       >
         <Menu size={18} />
       </IconButton>
