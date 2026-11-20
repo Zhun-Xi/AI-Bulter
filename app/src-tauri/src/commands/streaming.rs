@@ -16,6 +16,7 @@ use crate::llm::prompt_builder;
 use crate::llm::provider::{ChatProvider, ChatRequest};
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::conversation_tree;
+use crate::session::generation_registry::GenerationRegistry;
 use crate::session::now_millis;
 use crate::store::model_config_store;
 use crate::store::models::{ConversationNode, NodeStatus, ToolCallPreview};
@@ -63,6 +64,7 @@ struct StreamingTask<'a> {
     state: &'a AppState,
     provider: &'a OpenAiCompatibleProvider,
     conversation_id: &'a str,
+    request_id: &'a str,
     request: ChatRequest,
     node: ConversationNode,
     stop_flag: Arc<AtomicBool>,
@@ -139,6 +141,7 @@ pub async fn send_message(
         state: app_state,
         provider: &provider,
         conversation_id: &conversation_id,
+        request_id: &request_id,
         request: ChatRequest {
             model: model.model,
             messages: prompt_builder::build_chat_messages(&context),
@@ -152,6 +155,7 @@ pub async fn send_message(
         demo_tool_call,
     };
     let result = run_streaming(task).await;
+    // 终态事件发送前已释放占用；这里兜底落库失败等提前返回的路径。
     app_state.generation.remove(&request_id);
     result
 }
@@ -241,6 +245,7 @@ pub async fn regenerate_message(
         state: app_state,
         provider: &provider,
         conversation_id: &conversation_id,
+        request_id: &request_id,
         request: ChatRequest {
             model: model.model,
             messages: prompt_builder::build_chat_messages(&context),
@@ -254,6 +259,7 @@ pub async fn regenerate_message(
         demo_tool_call,
     };
     let result = run_streaming(task).await;
+    // 终态事件发送前已释放占用；这里兜底落库失败等提前返回的路径。
     app_state.generation.remove(&request_id);
     result
 }
@@ -329,16 +335,36 @@ async fn run_streaming(mut task: StreamingTask<'_>) -> AppResult<()> {
         "生成结束"
     );
 
+    emit_terminal_event(
+        &task.state.generation,
+        task.request_id,
+        status,
+        content,
+        failure,
+        |event| {
+            let _ = task.on_event.send(event);
+        },
+    );
+    Ok(())
+}
+
+/// 先释放会话占用，再发终态事件：保证「收到 Done/Error 后即可发起新请求」。
+fn emit_terminal_event(
+    generation: &GenerationRegistry,
+    request_id: &str,
+    status: NodeStatus,
+    content: String,
+    failure: Option<String>,
+    send_event: impl FnOnce(ChatStreamEvent),
+) {
+    generation.remove(request_id);
     match status {
         NodeStatus::Error => {
             let message = failure.unwrap_or_else(|| "生成失败".to_string());
-            let _ = task.on_event.send(ChatStreamEvent::Error { message });
+            send_event(ChatStreamEvent::Error { message });
         }
-        _ => {
-            let _ = task.on_event.send(ChatStreamEvent::Done { status, content });
-        }
+        _ => send_event(ChatStreamEvent::Done { status, content }),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -383,5 +409,50 @@ mod tests {
             resolve_active_model(&state, Some("missing-config")),
             Err(AppError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn terminal_event_is_sent_after_generation_slot_released() {
+        let registry = GenerationRegistry::new();
+        registry.register("req-1", "conv-1").expect("注册失败");
+
+        let slot_free_when_done = std::cell::Cell::new(false);
+        let new_request_accepted = std::cell::Cell::new(false);
+        emit_terminal_event(
+            &registry,
+            "req-1",
+            NodeStatus::Complete,
+            "回复".to_string(),
+            None,
+            |event| {
+                slot_free_when_done.set(!registry.is_running("req-1"));
+                new_request_accepted.set(
+                    matches!(event, ChatStreamEvent::Done { .. })
+                        && registry.register("req-2", "conv-1").is_ok(),
+                );
+            },
+        );
+        assert!(slot_free_when_done.get(), "Done 发出时应已释放会话占用");
+        assert!(
+            new_request_accepted.get(),
+            "Done 之后应能立即接受同一会话的新请求"
+        );
+
+        // 错误终态同样先释放占用，再发 Error。
+        registry.register("req-3", "conv-2").expect("注册失败");
+        let released_on_error = std::cell::Cell::new(false);
+        emit_terminal_event(
+            &registry,
+            "req-3",
+            NodeStatus::Error,
+            String::new(),
+            Some("生成失败".to_string()),
+            |event| {
+                released_on_error.set(
+                    matches!(event, ChatStreamEvent::Error { .. }) && !registry.is_running("req-3"),
+                );
+            },
+        );
+        assert!(released_on_error.get(), "Error 发出时应已释放会话占用");
     }
 }

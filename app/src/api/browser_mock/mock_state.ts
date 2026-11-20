@@ -105,7 +105,7 @@ function buildSeedDatabase(): MockDatabase {
     parentId: question_node.id,
     role: "assistant",
     content:
-      "AI-Bulter 是一个以对话为核心的个人助手原型：会话以节点树保存，任意一条消息都能编辑、重新生成或分叉；后续阶段会逐步接入记忆库、日程与外部渠道。当前阶段先打磨界面和节点级会话内核。",
+      "AI-Bulter 是一个以对话为核心的个人助手原型：会话以节点树保存，任意一条消息都能编辑或重新生成；后续阶段会逐步接入记忆库、日程与外部渠道。当前阶段先打磨界面和节点级会话内核。",
     status: "complete",
     errorMessage: null,
     origin: "generated",

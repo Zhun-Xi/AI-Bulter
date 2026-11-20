@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import {
   Copy,
   Ellipsis,
-  GitBranch,
   Pencil,
   RefreshCw,
   Trash,
@@ -30,7 +29,7 @@ export interface MessageActionsProps {
   is_demo_tool_enabled: boolean;
 }
 
-/** 消息悬浮操作区：复制、编辑、重新生成、分叉与删除。 */
+/** 消息悬浮操作区：复制、编辑、重新生成与删除。 */
 export function MessageActions({
   node,
   is_generating,
@@ -40,7 +39,6 @@ export function MessageActions({
   const nodes = useChatStore((state) => state.nodes);
   const editNode = useChatStore((state) => state.editNode);
   const deleteNode = useChatStore((state) => state.deleteNode);
-  const activateNode = useChatStore((state) => state.activateNode);
   const regenerateMessage = useChatStore((state) => state.regenerateMessage);
   const pushToast = useAppStore((state) => state.pushToast);
 
@@ -98,14 +96,6 @@ export function MessageActions({
     pushToast("已删除该消息及其后续内容");
   }
 
-  async function handleFork(): Promise<void> {
-    const succeeded = await activateNode(node.id);
-    if (!succeeded) {
-      return;
-    }
-    pushToast("已切换到此节点，发送新消息将形成新支线");
-  }
-
   function handleRegenerate(): void {
     void regenerateMessage(node.id, {
       demoToolCall: is_demo_tool_enabled ? createDemoToolCall() : null,
@@ -150,10 +140,6 @@ export function MessageActions({
               重新生成
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem disabled={is_locked} onSelect={() => void handleFork()}>
-            <GitBranch size={14} />
-            从此处分叉
-          </DropdownMenuItem>
           <DropdownMenuSeparator className="my-1 h-px bg-line" />
           <DropdownMenuItem
             tone="danger"
@@ -165,7 +151,7 @@ export function MessageActions({
           </DropdownMenuItem>
           {is_locked ? (
             <DropdownMenuLabel>
-              生成中，编辑、重新生成、分叉与删除暂不可用
+              生成中，编辑、重新生成与删除暂不可用
             </DropdownMenuLabel>
           ) : null}
         </DropdownMenuContent>
