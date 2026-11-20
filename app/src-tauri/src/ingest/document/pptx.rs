@@ -52,7 +52,7 @@ pub(crate) fn extract(path: &Path, format: DocumentFormat) -> AppResult<Document
         let rels_name = format!("{SLIDE_BASE_DIR}/_rels/slide{slide_number}.xml.rels");
         match reader.read_entry(&rels_name)? {
             Some(rels_bytes) => {
-                let relationships = parse_rels(&rels_bytes)?;
+                let relationships = parse_rels(&rels_bytes, &rels_name)?;
                 for embed_id in &embed_ids {
                     let Some(target) = relationships.get(embed_id) else {
                         continue;
@@ -153,6 +153,12 @@ fn parse_slide_xml(xml: &[u8], part_name: &str) -> AppResult<(String, Vec<String
             Ok(Event::CData(cdata)) => {
                 if in_text_run {
                     raw_text.push_str(cdata.as_ref());
+                }
+            }
+            // quick-xml 0.42 把 `&amp;` 等实体作为独立事件发出，必须还原后并入文本。
+            Ok(Event::GeneralRef(reference)) => {
+                if in_text_run {
+                    ooxml::push_reference(&mut raw_text, &reference);
                 }
             }
             Ok(Event::Eof) => {
@@ -392,6 +398,24 @@ mod tests {
         assert!(
             material.texts[0].text.contains("CDATA 正文"),
             "CDATA 文本丢失: {}",
+            material.texts[0].text
+        );
+    }
+
+    #[test]
+    fn entity_references_are_restored() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        let slide = slide_xml_with_text("A&amp;B &lt;标签&gt; &#x4E2D;");
+        let path = create_zip(
+            &dir,
+            "entities.pptx",
+            &[("ppt/slides/slide1.xml", slide.as_bytes())],
+        );
+
+        let material = extract_material(&path);
+        assert!(
+            material.texts[0].text.contains("A&B <标签> 中"),
+            "实体引用丢失: {}",
             material.texts[0].text
         );
     }

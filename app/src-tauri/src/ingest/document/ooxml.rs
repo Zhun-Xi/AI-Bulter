@@ -12,7 +12,8 @@ use std::io::Read;
 use std::path::Path;
 
 use quick_xml::XmlVersion;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesRef, BytesStart, Event};
 
 use super::{DocumentImage, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES};
 use crate::error::{AppError, AppResult};
@@ -145,6 +146,9 @@ pub(crate) fn local_name(event: &Event<'_>) -> Option<String> {
 /// 2. EOF 时所有元素都已闭合。
 ///
 /// 合法的空正文（根元素存在但没有任何文本节点）仍视为完整。
+///
+/// 有意取舍：这里只校验结构闭合，不校验标签名与命名空间前缀是否合法。
+/// quick-xml 本身不做命名空间校验，自研 Name 校验成本高、收益低。
 pub(crate) fn ensure_xml_complete(
     started_element_count: usize,
     open_element_count: usize,
@@ -183,8 +187,28 @@ pub(crate) fn attr_value(start: &BytesStart<'_>, local_attr_name: &str) -> Optio
     })
 }
 
+/// 还原实体引用：先解析字符引用，再查预定义实体，未知实体原样保留。
+///
+/// quick-xml 0.42 把 `&amp;` 这类实体作为独立的 `Event::GeneralRef` 发出，
+/// 所有收集文本的解析器都必须处理该事件，否则会出现「实体整体丢失」。
+pub(crate) fn push_reference(text: &mut String, reference: &BytesRef<'_>) {
+    if let Ok(Some(ch)) = reference.resolve_char_ref() {
+        text.push(ch);
+        return;
+    }
+    let name: &str = reference.as_ref();
+    match resolve_predefined_entity(name) {
+        Some(value) => text.push_str(value),
+        None => {
+            text.push('&');
+            text.push_str(name);
+            text.push(';');
+        }
+    }
+}
+
 /// 解析 `.rels`：返回 `Id -> Target` 映射（Target 保持原始相对路径）。
-pub(crate) fn parse_rels(xml: &[u8]) -> AppResult<HashMap<String, String>> {
+pub(crate) fn parse_rels(xml: &[u8], part_name: &str) -> AppResult<HashMap<String, String>> {
     let mut reader = quick_xml::Reader::from_reader(xml);
     let mut relationships = HashMap::new();
     loop {
@@ -203,7 +227,7 @@ pub(crate) fn parse_rels(xml: &[u8]) -> AppResult<HashMap<String, String>> {
             Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(err) => {
-                return Err(xml_parse_error("rels", err));
+                return Err(xml_parse_error(part_name, err));
             }
         }
     }
@@ -390,10 +414,25 @@ mod tests {
   <Relationship Id="rId2" Type="image" Target="../media/image2.jpeg"/>
 </Relationships>"#;
 
-        let relationships = parse_rels(xml).expect("解析 rels 失败");
+        let relationships =
+            parse_rels(xml, "ppt/slides/_rels/slide1.xml.rels").expect("解析 rels 失败");
         assert_eq!(relationships.len(), 2);
         assert_eq!(relationships["rId1"], "media/image1.png");
         assert_eq!(relationships["rId2"], "../media/image2.jpeg");
+    }
+
+    #[test]
+    fn parse_rels_error_contains_part_path() {
+        // 结束标签不匹配，quick-xml 会返回错误。
+        let xml = b"<Relationships><Relationship></Relationships>";
+        let error =
+            parse_rels(xml, "ppt/slides/_rels/slide1.xml.rels").expect_err("非法 rels 应当报错");
+        assert!(
+            error
+                .to_string()
+                .contains("ppt/slides/_rels/slide1.xml.rels"),
+            "{error}"
+        );
     }
 
     #[test]

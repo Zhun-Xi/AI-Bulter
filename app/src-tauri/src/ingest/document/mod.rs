@@ -91,14 +91,20 @@ pub async fn extract_document(path: &Path) -> AppResult<DocumentMaterial> {
 
 /// 同步实现，只在阻塞线程池内部与单元测试中使用，不得从异步上下文直接调用。
 pub(crate) fn extract_document_blocking(path: &Path) -> AppResult<DocumentMaterial> {
-    // 先探测文件是否存在，让「文件不存在」优先于格式判断；再做格式分派，
-    // 最后校验文件类型、空文件与体积。已存在的空 .txt 仍会报格式错误。
+    // 先探测文件是否存在、是否为普通文件，让「不存在 / 目录」优先于格式判断；
+    // 再做格式分派，最后校验空文件与体积。已存在的空 .txt 仍会报格式错误。
     let metadata = std::fs::metadata(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => {
             AppError::Document(format!("文件不存在: {}", path.display()))
         }
         _ => AppError::Document(format!("无法读取文件信息（{}）: {err}", path.display())),
     })?;
+    if !metadata.is_file() {
+        return Err(AppError::Document(format!(
+            "不是普通文件: {}",
+            path.display()
+        )));
+    }
 
     let format = match get_file_extension(path).as_str() {
         "docx" => DocumentFormat::Docx,
@@ -119,12 +125,6 @@ pub(crate) fn extract_document_blocking(path: &Path) -> AppResult<DocumentMateri
         other => return Err(AppError::Document(format!("不支持的文档格式: .{other}"))),
     };
 
-    if !metadata.is_file() {
-        return Err(AppError::Document(format!(
-            "不是普通文件: {}",
-            path.display()
-        )));
-    }
     if metadata.len() == 0 {
         return Err(AppError::Document(format!("文件为空: {}", path.display())));
     }
@@ -227,6 +227,17 @@ mod tests {
         let message = error_message(&write_file(&dir, "empty.txt", b""));
         assert!(message.contains("不支持的文档格式: .txt"), "{message}");
         assert!(!message.contains("文件为空"), "{message}");
+    }
+
+    #[test]
+    fn directory_without_extension_reports_not_regular_file() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        let path = dir.path().join("folder");
+        std::fs::create_dir(&path).expect("创建子目录失败");
+
+        let message = error_message(&path);
+        assert!(message.contains("不是普通文件"), "{message}");
+        assert!(!message.contains("不支持的文档格式"), "{message}");
     }
 
     #[test]

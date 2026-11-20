@@ -3,8 +3,7 @@
 
 use std::path::Path;
 
-use quick_xml::escape::resolve_predefined_entity;
-use quick_xml::events::{BytesRef, Event};
+use quick_xml::events::Event;
 
 use super::ooxml::{self, ZipReader};
 use super::{DocumentFormat, DocumentMaterial, DocumentTextSection};
@@ -104,7 +103,7 @@ fn extract_body_text(xml: &[u8]) -> AppResult<String> {
             }
             Event::GeneralRef(reference) => {
                 if text_depth > 0 && deleted_depth == 0 {
-                    push_reference(&mut text, &reference);
+                    ooxml::push_reference(&mut text, &reference);
                 }
             }
             Event::Eof => {
@@ -131,23 +130,6 @@ fn push_visible(text: &mut String, value: &str, deleted_depth: usize) {
 fn trim_trailing_newlines(text: &mut String) {
     let len = text.trim_end_matches('\n').len();
     text.truncate(len);
-}
-
-/// 还原实体引用：先解析字符引用，再查预定义实体，未知实体原样保留。
-fn push_reference(text: &mut String, reference: &BytesRef<'_>) {
-    if let Ok(Some(ch)) = reference.resolve_char_ref() {
-        text.push(ch);
-        return;
-    }
-    let name: &str = reference.as_ref();
-    match resolve_predefined_entity(name) {
-        Some(value) => text.push_str(value),
-        None => {
-            text.push('&');
-            text.push_str(name);
-            text.push(';');
-        }
-    }
 }
 
 /// 清理文本：逐行去尾部空白，压缩 3 个以上连续换行为 2 个，整体 trim。
