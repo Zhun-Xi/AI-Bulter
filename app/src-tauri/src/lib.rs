@@ -1,0 +1,92 @@
+//! AI-Bulter 后端入口：应用状态、启动初始化与命令注册。
+
+pub mod commands;
+pub mod error;
+pub mod ingest;
+pub mod llm;
+pub mod paths;
+pub mod schedule;
+pub mod session;
+pub mod store;
+
+use std::path::PathBuf;
+
+use tauri::Manager;
+
+use crate::llm::secret_store::SecretStore;
+use crate::session::generation_registry::GenerationRegistry;
+use crate::session::temp_session_store::TempSessionStore;
+use crate::store::db::Database;
+
+pub struct AppState {
+    pub db: Database,
+    pub temp_sessions: TempSessionStore,
+    pub generation: GenerationRegistry,
+    pub secrets: SecretStore,
+    pub data_dir: PathBuf,
+}
+
+fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .try_init();
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    init_tracing();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = paths::resolve_app_data_dir(app.handle());
+            paths::ensure_data_dir(&data_dir)?;
+            paths::ensure_raw_dir(&data_dir)?;
+
+            let db = Database::open(&paths::db_path(&data_dir))?;
+            db.with_conn(|conn| {
+                store::migration::run_migrations(conn)?;
+                let repaired = store::conversation_store::reset_streaming_nodes_to_interrupted(conn)?;
+                if repaired > 0 {
+                    tracing::info!(count = repaired, "已把残留的流式节点标记为中断");
+                }
+                Ok(())
+            })?;
+
+            app.manage(AppState {
+                db,
+                temp_sessions: TempSessionStore::new(),
+                generation: GenerationRegistry::new(),
+                secrets: SecretStore::new(),
+                data_dir,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app::get_app_meta,
+            commands::conversation::create_conversation,
+            commands::conversation::list_conversations,
+            commands::conversation::rename_conversation,
+            commands::conversation::delete_conversation,
+            commands::conversation::set_conversation_pinned,
+            commands::conversation::get_conversation,
+            commands::conversation::activate_node,
+            commands::conversation::edit_node,
+            commands::conversation::delete_node,
+            commands::conversation::create_temp_session,
+            commands::conversation::convert_temp_session,
+            commands::conversation::discard_temp_session,
+            commands::streaming::send_message,
+            commands::streaming::regenerate_message,
+            commands::streaming::stop_generation,
+            commands::model_config::list_model_configs,
+            commands::model_config::save_model_config,
+            commands::model_config::delete_model_config,
+            commands::model_config::set_default_model_config,
+            commands::model_config::test_model_config,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

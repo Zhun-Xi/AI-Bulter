@@ -1,0 +1,313 @@
+//! 模型配置仓储：默认项唯一性由事务保证；API Key 只以 `secret_ref` 的形式记录。
+
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+
+use crate::error::{AppError, AppResult};
+
+use super::models::ModelConfigView;
+
+#[derive(Debug, Clone)]
+pub struct ModelConfigRow {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub secret_ref: Option<String>,
+    pub temperature: f64,
+    pub max_tokens: Option<i64>,
+    pub is_default: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl ModelConfigRow {
+    pub fn to_view(&self) -> ModelConfigView {
+        ModelConfigView {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            temperature: self.temperature,
+            max_tokens: self.max_tokens,
+            is_default: self.is_default,
+            has_api_key: self.secret_ref.is_some(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+const CONFIG_COLUMNS: &str = "id, name, base_url, model, secret_ref, temperature, max_tokens, \
+     is_default, created_at, updated_at";
+
+fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
+    Ok(ModelConfigRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        base_url: row.get(2)?,
+        model: row.get(3)?,
+        secret_ref: row.get(4)?,
+        temperature: row.get(5)?,
+        max_tokens: row.get(6)?,
+        is_default: row.get::<_, i64>(7)? != 0,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+    })
+}
+
+pub fn list_model_config_rows(conn: &Connection) -> AppResult<Vec<ModelConfigRow>> {
+    let sql = format!(
+        "SELECT {CONFIG_COLUMNS} FROM model_configs ORDER BY is_default DESC, updated_at DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], map_row)?;
+    let mut configs = Vec::new();
+    for row in rows {
+        configs.push(row?);
+    }
+    Ok(configs)
+}
+
+pub fn find_model_config_row(
+    conn: &Connection,
+    config_id: &str,
+) -> AppResult<Option<ModelConfigRow>> {
+    let sql = format!("SELECT {CONFIG_COLUMNS} FROM model_configs WHERE id = ?1");
+    Ok(conn.query_row(&sql, [config_id], map_row).optional()?)
+}
+
+pub fn find_default_model_config_row(conn: &Connection) -> AppResult<Option<ModelConfigRow>> {
+    let sql = format!(
+        "SELECT {CONFIG_COLUMNS} FROM model_configs WHERE is_default = 1 ORDER BY updated_at DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, [], map_row).optional()?)
+}
+
+pub fn has_default_model_config(conn: &Connection) -> AppResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM model_configs WHERE is_default = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+pub fn insert_model_config(
+    conn: &mut Connection,
+    row: &ModelConfigRow,
+    make_default: bool,
+) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    // 至少要有一套默认配置：没有默认项时，新配置自动成为默认。
+    let has_default: bool = tx.query_row(
+        "SELECT COUNT(*) FROM model_configs WHERE is_default = 1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? > 0;
+    let is_default = make_default || !has_default;
+    if is_default {
+        clear_default_flag(&tx)?;
+    }
+    tx.execute(
+        "INSERT INTO model_configs \
+         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            row.id,
+            row.name,
+            row.base_url,
+            row.model,
+            row.secret_ref,
+            row.temperature,
+            row.max_tokens,
+            if is_default { 1_i64 } else { 0_i64 },
+            row.created_at,
+            row.updated_at
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn update_model_config(
+    conn: &mut Connection,
+    row: &ModelConfigRow,
+    make_default: bool,
+) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    let exists = tx
+        .query_row("SELECT 1 FROM model_configs WHERE id = ?1", [&row.id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if !exists {
+        return Err(AppError::NotFound(format!("模型配置 {} 不存在", row.id)));
+    }
+    tx.execute(
+        "UPDATE model_configs \
+         SET name = ?2, base_url = ?3, model = ?4, secret_ref = COALESCE(?5, secret_ref), \
+             temperature = ?6, max_tokens = ?7, updated_at = ?8 \
+         WHERE id = ?1",
+        params![
+            row.id,
+            row.name,
+            row.base_url,
+            row.model,
+            row.secret_ref,
+            row.temperature,
+            row.max_tokens,
+            row.updated_at
+        ],
+    )?;
+    if make_default {
+        clear_default_flag(&tx)?;
+        tx.execute(
+            "UPDATE model_configs SET is_default = 1 WHERE id = ?1",
+            [&row.id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn set_default_model_config(conn: &mut Connection, config_id: &str) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    let exists = tx
+        .query_row("SELECT 1 FROM model_configs WHERE id = ?1", [config_id], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some();
+    if !exists {
+        return Err(AppError::NotFound(format!("模型配置 {config_id} 不存在")));
+    }
+    clear_default_flag(&tx)?;
+    tx.execute(
+        "UPDATE model_configs SET is_default = 1, updated_at = ?2 WHERE id = ?1",
+        params![config_id, crate::session::now_millis()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 删除配置，返回其 `secret_ref`，供调用方清理钥匙串条目。
+/// 若删除的是默认项，剩余配置中最新的一条自动成为默认。
+pub fn delete_model_config_row(
+    conn: &mut Connection,
+    config_id: &str,
+) -> AppResult<Option<String>> {
+    let tx = conn.transaction()?;
+    let row = tx
+        .query_row(
+            "SELECT secret_ref, is_default FROM model_configs WHERE id = ?1",
+            [config_id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)? != 0)),
+        )
+        .optional()?;
+    let Some((secret_ref, was_default)) = row else {
+        return Err(AppError::NotFound(format!("模型配置 {config_id} 不存在")));
+    };
+    tx.execute("DELETE FROM model_configs WHERE id = ?1", [config_id])?;
+    if was_default {
+        let fallback_id = tx
+            .query_row(
+                "SELECT id FROM model_configs ORDER BY updated_at DESC, created_at DESC LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(fallback_id) = fallback_id {
+            tx.execute(
+                "UPDATE model_configs SET is_default = 1, updated_at = ?2 WHERE id = ?1",
+                params![fallback_id, crate::session::now_millis()],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(secret_ref)
+}
+
+fn clear_default_flag(tx: &Transaction<'_>) -> AppResult<()> {
+    tx.execute("UPDATE model_configs SET is_default = 0 WHERE is_default = 1", [])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::db::Database;
+    use crate::store::migration;
+
+    fn setup() -> Database {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                migration::run_migrations(conn)?;
+                Ok(())
+            })
+            .expect("迁移失败");
+        database
+    }
+
+    fn sample_row(id: &str, updated_at: i64) -> ModelConfigRow {
+        ModelConfigRow {
+            id: id.to_string(),
+            name: format!("配置-{id}"),
+            base_url: "https://api.example.com/v1".into(),
+            model: "test-model".into(),
+            secret_ref: Some(format!("model_config:{id}")),
+            temperature: 0.7,
+            max_tokens: None,
+            is_default: false,
+            created_at: updated_at,
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn default_config_is_unique_and_delete_reassigns() {
+        let database = setup();
+        database
+            .with_conn(|conn| {
+                insert_model_config(conn, &sample_row("a", 1), true)?;
+                insert_model_config(conn, &sample_row("b", 2), false)?;
+                let default_row = find_default_model_config_row(conn)?.expect("应有默认配置");
+                assert_eq!(default_row.id, "a");
+
+                set_default_model_config(conn, "b")?;
+                let default_row = find_default_model_config_row(conn)?.expect("应有默认配置");
+                assert_eq!(default_row.id, "b");
+                let default_count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM model_configs WHERE is_default = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(default_count, 1);
+
+                let secret_ref = delete_model_config_row(conn, "b")?.expect("应返回 secret_ref");
+                assert_eq!(secret_ref, "model_config:b");
+                let fallback = find_default_model_config_row(conn)?.expect("应重新指定默认项");
+                assert_eq!(fallback.id, "a");
+                Ok(())
+            })
+            .expect("默认项事务失败");
+    }
+
+    #[test]
+    fn update_keeps_existing_secret_ref_when_none() {
+        let database = setup();
+        database
+            .with_conn(|conn| {
+                insert_model_config(conn, &sample_row("a", 1), true)?;
+                let mut row = sample_row("a", 2);
+                row.secret_ref = None;
+                row.name = "改名".into();
+                update_model_config(conn, &row, false)?;
+                let stored = find_model_config_row(conn, "a")?.expect("配置应存在");
+                assert_eq!(stored.name, "改名");
+                assert_eq!(stored.secret_ref.as_deref(), Some("model_config:a"));
+                assert!(stored.is_default);
+                Ok(())
+            })
+            .expect("更新配置失败");
+    }
+}

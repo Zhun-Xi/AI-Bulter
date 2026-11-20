@@ -1,0 +1,147 @@
+import { generateId } from "@/shared/lib/id";
+import type { ModelConfigInput, ModelConfigView, TestModelResult } from "@/types/domain";
+import {
+  createMockError,
+  loadMockDatabase,
+  readString,
+} from "./mock_state";
+import type { MockArgs, MockHandler } from "./mock_state";
+
+function listModelConfigs(): ModelConfigView[] {
+  return loadMockDatabase().model_configs.map((config) => ({ ...config }));
+}
+
+function parseInput(args: MockArgs): ModelConfigInput {
+  const value = args.input;
+  if (!value || typeof value !== "object") {
+    throw createMockError("invalidInput", "缺少模型配置参数");
+  }
+  return value as ModelConfigInput;
+}
+
+function saveModelConfig(input: ModelConfigInput): ModelConfigView {
+  const name = (input.name ?? "").trim();
+  const base_url = (input.baseUrl ?? "").trim();
+  const model = (input.model ?? "").trim();
+  if (!name || !base_url || !model) {
+    throw createMockError("invalidInput", "名称、base_url 与模型名都不能为空");
+  }
+  const temperature = input.temperature ?? 0.7;
+  if (temperature < 0 || temperature > 2) {
+    throw createMockError("invalidInput", "temperature 需在 0 到 2 之间");
+  }
+  if (input.maxTokens != null && input.maxTokens <= 0) {
+    throw createMockError("invalidInput", "max_tokens 必须为正整数");
+  }
+
+  const database = loadMockDatabase();
+  const requested_id = input.id?.trim() || null;
+  const existing = requested_id
+    ? database.model_configs.find((config) => config.id === requested_id)
+    : undefined;
+  if (requested_id && !existing) {
+    throw createMockError("notFound", `模型配置 ${requested_id} 不存在`);
+  }
+
+  const config_id = existing?.id ?? generateId();
+  const api_key = (input.apiKey ?? "").trim();
+  const has_api_key = api_key.length > 0 ? true : (existing?.hasApiKey ?? false);
+  const now = Date.now();
+
+  let is_default = existing?.isDefault ?? false;
+  if (input.isDefault === true) {
+    is_default = true;
+  } else if (input.isDefault === false) {
+    is_default = false;
+  } else if (!existing && database.model_configs.length === 0) {
+    is_default = true;
+  }
+  // 至少要有一套默认配置：没有其他默认项时，当前配置自动成为默认。
+  const has_other_default = database.model_configs.some(
+    (config) => config.isDefault && config.id !== config_id,
+  );
+  if (!has_other_default) {
+    is_default = true;
+  }
+
+  const view: ModelConfigView = {
+    id: config_id,
+    name,
+    baseUrl: base_url,
+    model,
+    temperature,
+    maxTokens: input.maxTokens ?? existing?.maxTokens ?? null,
+    isDefault: is_default,
+    hasApiKey: has_api_key,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+
+  if (is_default) {
+    database.model_configs = database.model_configs.map((config) =>
+      config.id === config_id ? config : { ...config, isDefault: false },
+    );
+  }
+  const index = database.model_configs.findIndex((config) => config.id === config_id);
+  if (index >= 0) {
+    database.model_configs[index] = view;
+  } else {
+    database.model_configs.push(view);
+  }
+  return { ...view };
+}
+
+function deleteModelConfig(config_id: string): void {
+  const database = loadMockDatabase();
+  const exists = database.model_configs.some((config) => config.id === config_id);
+  if (!exists) {
+    throw createMockError("notFound", `模型配置 ${config_id} 不存在`);
+  }
+  database.model_configs = database.model_configs.filter(
+    (config) => config.id !== config_id,
+  );
+}
+
+function setDefaultModelConfig(config_id: string): ModelConfigView[] {
+  const database = loadMockDatabase();
+  const exists = database.model_configs.some((config) => config.id === config_id);
+  if (!exists) {
+    throw createMockError("notFound", `模型配置 ${config_id} 不存在`);
+  }
+  database.model_configs = database.model_configs.map((config) => ({
+    ...config,
+    isDefault: config.id === config_id,
+    updatedAt: config.id === config_id ? Date.now() : config.updatedAt,
+  }));
+  return listModelConfigs();
+}
+
+async function testModelConfig(config_id: string): Promise<TestModelResult> {
+  const config = loadMockDatabase().model_configs.find((item) => item.id === config_id);
+  if (!config) {
+    throw createMockError("notFound", `模型配置 ${config_id} 不存在`);
+  }
+  if (!config.hasApiKey) {
+    return { ok: false, message: "尚未保存 API Key", latencyMs: 0 };
+  }
+  const started_at = Date.now();
+  await new Promise((resolve) => {
+    window.setTimeout(resolve, 120);
+  });
+  return {
+    ok: true,
+    message: "连接成功（浏览器预览模拟）",
+    latencyMs: Date.now() - started_at,
+  };
+}
+
+export const model_config_command_handlers: Record<string, MockHandler> = {
+  list_model_configs: () => listModelConfigs(),
+  save_model_config: (args) => saveModelConfig(parseInput(args)),
+  delete_model_config: (args) => {
+    deleteModelConfig(readString(args, "configId"));
+    return undefined;
+  },
+  set_default_model_config: (args) => setDefaultModelConfig(readString(args, "configId")),
+  test_model_config: (args) => testModelConfig(readString(args, "configId")),
+};

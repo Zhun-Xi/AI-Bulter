@@ -1,0 +1,607 @@
+//! 会话树内核。所有语义只在这里实现一次，由 `ConversationRepo` 的两种实现共用。
+//!
+//! 语义要点：
+//! - 编辑 = 复制子树 + 改根，原支线一行不改；
+//! - 重新生成 = 在同一父节点下新建兄弟助手节点；
+//! - 删除子树时活跃节点回退到被删节点的父节点；
+//! - 上下文只取活跃节点回溯到根的路径。
+
+use crate::error::{AppError, AppResult};
+use crate::store::models::{
+    ChatRole, ConversationNode, ConversationSnapshot, NodeOrigin, NodeStatus,
+};
+
+use super::repository::ConversationRepo;
+use super::{new_node_id, now_millis};
+
+/// 在活跃节点下追加子节点；活跃节点为空时作为根节点。
+pub fn append_message(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    role: ChatRole,
+    content: &str,
+    status: NodeStatus,
+) -> AppResult<ConversationNode> {
+    let nodes = repo.load_nodes(conversation_id)?;
+    let active_node_id = repo.get_active_node_id(conversation_id)?;
+    if let Some(active_id) = &active_node_id
+        && !nodes.iter().any(|node| &node.id == active_id)
+    {
+        return Err(AppError::Internal(format!(
+            "活跃节点 {active_id} 不在会话 {conversation_id} 中"
+        )));
+    }
+    let now = now_millis();
+    let node = ConversationNode {
+        id: new_node_id(),
+        conversation_id: conversation_id.to_string(),
+        parent_id: active_node_id.clone(),
+        role,
+        content: content.to_string(),
+        status,
+        origin: NodeOrigin::Generated,
+        copied_from_node_id: None,
+        tool_calls: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now,
+        updated_at: now,
+        seq: sibling_max_seq(&nodes, active_node_id.as_deref()) + 1,
+    };
+    repo.persist_nodes_and_active(
+        conversation_id,
+        std::slice::from_ref(&node),
+        Some(&node.id),
+    )?;
+    Ok(node)
+}
+
+/// 编辑任意节点：新建同父节点作为新根，递归复制原子树挂到新根下，活跃节点停在新根。
+pub fn edit_node_copy_subtree(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    node_id: &str,
+    new_content: &str,
+) -> AppResult<ConversationSnapshot> {
+    ensure_conversation_not_streaming(repo, conversation_id)?;
+    let nodes = repo.load_nodes(conversation_id)?;
+    let original = find_node(&nodes, node_id)?.clone();
+    let now = now_millis();
+    let root_id = new_node_id();
+    let parent_id = original.parent_id.clone();
+    let new_root = ConversationNode {
+        id: root_id.clone(),
+        conversation_id: conversation_id.to_string(),
+        parent_id: parent_id.clone(),
+        role: original.role,
+        content: new_content.to_string(),
+        status: NodeStatus::Complete,
+        origin: NodeOrigin::EditedCopy,
+        copied_from_node_id: Some(original.id.clone()),
+        tool_calls: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now,
+        updated_at: now,
+        seq: sibling_max_seq(&nodes, parent_id.as_deref()) + 1,
+    };
+    let mut created = vec![new_root];
+    copy_descendants(&nodes, &original.id, &root_id, &mut created, now, 0)?;
+    repo.persist_nodes_and_active(conversation_id, &created, Some(&root_id))?;
+    repo.load_snapshot(conversation_id)
+}
+
+/// 为指定助手节点在同一父节点下新建兄弟助手节点，旧节点原样保留。
+pub fn regenerate_sibling(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    assistant_node_id: &str,
+) -> AppResult<ConversationNode> {
+    ensure_conversation_not_streaming(repo, conversation_id)?;
+    let nodes = repo.load_nodes(conversation_id)?;
+    let original = find_node(&nodes, assistant_node_id)?.clone();
+    if original.role != ChatRole::Assistant {
+        return Err(AppError::InvalidInput("只有助手消息可以重新生成".into()));
+    }
+    let now = now_millis();
+    let node = ConversationNode {
+        id: new_node_id(),
+        conversation_id: conversation_id.to_string(),
+        parent_id: original.parent_id.clone(),
+        role: ChatRole::Assistant,
+        content: String::new(),
+        status: NodeStatus::Streaming,
+        origin: NodeOrigin::Regenerated,
+        copied_from_node_id: None,
+        tool_calls: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now,
+        updated_at: now,
+        seq: sibling_max_seq(&nodes, original.parent_id.as_deref()) + 1,
+    };
+    repo.persist_nodes_and_active(
+        conversation_id,
+        std::slice::from_ref(&node),
+        Some(&node.id),
+    )?;
+    Ok(node)
+}
+
+/// 删除节点及其整棵子树；若活跃节点在子树内，回退到被删节点的父节点。
+pub fn delete_node_subtree(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    node_id: &str,
+) -> AppResult<ConversationSnapshot> {
+    ensure_conversation_not_streaming(repo, conversation_id)?;
+    let nodes = repo.load_nodes(conversation_id)?;
+    let target = find_node(&nodes, node_id)?.clone();
+    let removed_ids = collect_subtree_ids(&nodes, node_id);
+    let active_node_id = repo.get_active_node_id(conversation_id)?;
+    let next_active = match &active_node_id {
+        Some(active) if removed_ids.iter().any(|id| id == active) => target.parent_id.clone(),
+        _ => active_node_id,
+    };
+    repo.remove_nodes_and_set_active(conversation_id, &removed_ids, next_active.as_deref())?;
+    repo.load_snapshot(conversation_id)
+}
+
+/// 从某个节点出发，取该分支下 `updated_at` 最新的叶子节点。
+pub fn latest_leaf_of_branch(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    node_id: &str,
+) -> AppResult<ConversationNode> {
+    let nodes = repo.load_nodes(conversation_id)?;
+    find_node(&nodes, node_id)?;
+    let subtree_ids = collect_subtree_ids(&nodes, node_id);
+    let leaf = nodes
+        .iter()
+        .filter(|node| subtree_ids.iter().any(|id| id == &node.id))
+        .filter(|node| {
+            !nodes
+                .iter()
+                .any(|candidate| candidate.parent_id.as_deref() == Some(node.id.as_str()))
+        })
+        .max_by_key(|node| (node.updated_at, node.seq))
+        .cloned()
+        .ok_or_else(|| AppError::Internal("会话树中没有叶子节点".into()))?;
+    Ok(leaf)
+}
+
+/// 请求上下文：从活跃节点回溯到根，只含活跃路径。
+pub fn load_context_path(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+) -> AppResult<Vec<ConversationNode>> {
+    let nodes = repo.load_nodes(conversation_id)?;
+    let Some(active_node_id) = repo.get_active_node_id(conversation_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut path = Vec::new();
+    let mut cursor = Some(active_node_id);
+    let mut hops = 0_usize;
+    while let Some(node_id) = cursor {
+        let node = nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .ok_or_else(|| AppError::Internal(format!("会话树断裂，节点 {node_id} 缺失")))?;
+        cursor = node.parent_id.clone();
+        path.push(node.clone());
+        hops += 1;
+        if hops > 10_000 {
+            return Err(AppError::Internal("会话树层级异常".into()));
+        }
+    }
+    path.reverse();
+    Ok(path)
+}
+
+/// 会话中存在流式节点时，编辑/删除/重生成/删除会话都应被拒绝。
+pub fn ensure_conversation_not_streaming(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+) -> AppResult<()> {
+    let nodes = repo.load_nodes(conversation_id)?;
+    if nodes
+        .iter()
+        .any(|node| node.status == NodeStatus::Streaming)
+    {
+        return Err(AppError::GenerationInProgress);
+    }
+    Ok(())
+}
+
+fn find_node<'a>(nodes: &'a [ConversationNode], node_id: &str) -> AppResult<&'a ConversationNode> {
+    nodes
+        .iter()
+        .find(|node| node.id == node_id)
+        .ok_or_else(|| AppError::NotFound(format!("节点 {node_id} 不存在")))
+}
+
+fn sibling_max_seq(nodes: &[ConversationNode], parent_id: Option<&str>) -> i64 {
+    nodes
+        .iter()
+        .filter(|node| node.parent_id.as_deref() == parent_id)
+        .map(|node| node.seq)
+        .max()
+        .unwrap_or(0)
+}
+
+fn collect_subtree_ids(nodes: &[ConversationNode], root_id: &str) -> Vec<String> {
+    let mut collected = vec![root_id.to_string()];
+    let mut index = 0;
+    while index < collected.len() {
+        let current_id = collected[index].clone();
+        index += 1;
+        for node in nodes {
+            if node.parent_id.as_deref() == Some(current_id.as_str()) {
+                collected.push(node.id.clone());
+            }
+        }
+    }
+    collected
+}
+
+fn copy_descendants(
+    nodes: &[ConversationNode],
+    original_parent_id: &str,
+    new_parent_id: &str,
+    created: &mut Vec<ConversationNode>,
+    now: i64,
+    depth: usize,
+) -> AppResult<()> {
+    if depth > 1_000 {
+        return Err(AppError::Internal("会话树层级过深，无法复制".into()));
+    }
+    for child in nodes
+        .iter()
+        .filter(|node| node.parent_id.as_deref() == Some(original_parent_id))
+    {
+        let new_id = new_node_id();
+        created.push(ConversationNode {
+            id: new_id.clone(),
+            conversation_id: child.conversation_id.clone(),
+            parent_id: Some(new_parent_id.to_string()),
+            role: child.role,
+            content: child.content.clone(),
+            status: child.status,
+            origin: NodeOrigin::Copied,
+            copied_from_node_id: Some(child.id.clone()),
+            tool_calls: child.tool_calls.clone(),
+            error_message: child.error_message.clone(),
+            generation_meta: child.generation_meta.clone(),
+            created_at: now,
+            updated_at: now,
+            seq: child.seq,
+        });
+        copy_descendants(nodes, &child.id, &new_id, created, now, depth + 1)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::db::Database;
+    use crate::store::migration;
+    use crate::store::{conversation_store, node_store};
+
+    use super::super::conversion;
+    use super::super::repository::{SqliteConversationRepo, TempConversationRepo};
+    use super::super::session_registry::SessionRegistry;
+    use super::super::temp_session_store::TempSessionStore;
+    use crate::error::AppResult;
+
+    fn setup_database() -> Database {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                migration::run_migrations(conn)?;
+                Ok(())
+            })
+            .expect("迁移失败");
+        database
+    }
+
+    fn create_persistent_conversation(database: &Database) -> String {
+        database
+            .with_conn(|conn| conversation_store::create_conversation_in_db(conn, "测试会话"))
+            .expect("创建会话失败")
+            .id
+    }
+
+    fn node_ids(nodes: &[ConversationNode]) -> Vec<String> {
+        nodes.iter().map(|node| node.id.clone()).collect()
+    }
+
+    #[test]
+    fn append_message_links_parents_and_seq() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let user = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "第一条",
+            NodeStatus::Complete,
+        )
+        .expect("追加根节点失败");
+        assert_eq!(user.parent_id, None);
+        assert_eq!(user.seq, 1);
+        assert_eq!(user.origin, NodeOrigin::Generated);
+
+        let assistant = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "回复",
+            NodeStatus::Complete,
+        )
+        .expect("追加子节点失败");
+        assert_eq!(assistant.parent_id.as_deref(), Some(user.id.as_str()));
+        assert_eq!(assistant.seq, 1);
+
+        let path = load_context_path(&repo, &conversation_id).expect("上下文回溯失败");
+        assert_eq!(node_ids(&path), vec![user.id.clone(), assistant.id.clone()]);
+        assert_eq!(
+            repo.get_active_node_id(&conversation_id).expect("读取活跃节点失败"),
+            Some(assistant.id)
+        );
+
+        let stored = database
+            .with_conn(|conn| node_store::list_nodes_of_conversation(conn, &conversation_id))
+            .expect("读取节点失败");
+        assert_eq!(stored.len(), 2);
+    }
+
+    #[test]
+    fn edit_middle_node_copies_subtree_and_context_stops_at_new_root() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let user_one = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        let assistant_one = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        let user_two = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+        let assistant_two = append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+
+        let snapshot = edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过")
+            .expect("编辑节点失败");
+
+        let new_root_id = snapshot.active_node_id.clone().expect("活跃节点应停在新根");
+        let new_root = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == new_root_id)
+            .expect("找不到新根节点");
+        assert_eq!(new_root.content, "u2-改过");
+        assert_eq!(new_root.parent_id.as_deref(), Some(assistant_one.id.as_str()));
+        assert_eq!(new_root.origin, NodeOrigin::EditedCopy);
+        assert_eq!(new_root.copied_from_node_id.as_deref(), Some(user_two.id.as_str()));
+
+        let copied_assistant = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.copied_from_node_id.as_deref() == Some(assistant_two.id.as_str()))
+            .expect("子孙节点应被复制");
+        assert_eq!(copied_assistant.origin, NodeOrigin::Copied);
+        assert_eq!(copied_assistant.parent_id.as_deref(), Some(new_root_id.as_str()));
+        assert_eq!(copied_assistant.content, "a2");
+
+        // 原支线一行不改
+        assert!(snapshot.nodes.iter().any(|node| node.id == assistant_two.id));
+        assert_eq!(snapshot.nodes.len(), 6);
+
+        // 上下文边界：只到新根，不含复制来的子孙
+        let path = load_context_path(&repo, &conversation_id).expect("上下文回溯失败");
+        assert_eq!(
+            node_ids(&path),
+            vec![user_one.id, assistant_one.id, new_root_id]
+        );
+    }
+
+    #[test]
+    fn delete_subtree_falls_back_to_parent() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let user_one = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        let assistant_one = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+        append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+
+        let snapshot = delete_node_subtree(&repo, &conversation_id, &assistant_one.id)
+            .expect("删除子树失败");
+        assert_eq!(node_ids(&snapshot.nodes), vec![user_one.id.clone()]);
+        assert_eq!(snapshot.active_node_id, Some(user_one.id));
+    }
+
+    #[test]
+    fn delete_root_clears_active_node() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let root = append_message(&repo, &conversation_id, ChatRole::User, "root", NodeStatus::Complete).unwrap();
+        append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+
+        let snapshot = delete_node_subtree(&repo, &conversation_id, &root.id).unwrap();
+        assert!(snapshot.nodes.is_empty());
+        assert_eq!(snapshot.active_node_id, None);
+    }
+
+    #[test]
+    fn delete_outside_active_branch_keeps_active() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        let user_two = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+        let assistant_two = append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+
+        let edited = edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过").unwrap();
+        let edited_root = edited.active_node_id.clone().expect("编辑后应有活跃节点");
+
+        let snapshot = delete_node_subtree(&repo, &conversation_id, &assistant_two.id)
+            .expect("删除旧支线失败");
+        assert_eq!(snapshot.active_node_id, Some(edited_root));
+    }
+
+    #[test]
+    fn regenerate_creates_sibling_and_keeps_old_reply() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let user = append_message(&repo, &conversation_id, ChatRole::User, "问", NodeStatus::Complete).unwrap();
+        let assistant = append_message(&repo, &conversation_id, ChatRole::Assistant, "旧回复", NodeStatus::Complete).unwrap();
+
+        let regenerated = regenerate_sibling(&repo, &conversation_id, &assistant.id)
+            .expect("重新生成失败");
+        assert_eq!(regenerated.parent_id.as_deref(), Some(user.id.as_str()));
+        assert_eq!(regenerated.origin, NodeOrigin::Regenerated);
+        assert_eq!(regenerated.status, NodeStatus::Streaming);
+        assert_eq!(regenerated.seq, assistant.seq + 1);
+
+        let nodes = repo.load_nodes(&conversation_id).unwrap();
+        assert!(nodes.iter().any(|node| node.id == assistant.id && node.content == "旧回复"));
+        assert_eq!(
+            repo.get_active_node_id(&conversation_id).unwrap(),
+            Some(regenerated.id)
+        );
+    }
+
+    #[test]
+    fn streaming_node_blocks_mutation() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let user = append_message(&repo, &conversation_id, ChatRole::User, "问", NodeStatus::Complete).unwrap();
+        let assistant = append_message(&repo, &conversation_id, ChatRole::Assistant, "", NodeStatus::Streaming).unwrap();
+
+        for result in [
+            edit_node_copy_subtree(&repo, &conversation_id, &user.id, "改").map(|_| ()),
+            delete_node_subtree(&repo, &conversation_id, &assistant.id).map(|_| ()),
+            regenerate_sibling(&repo, &conversation_id, &assistant.id).map(|_| ()),
+        ] {
+            assert!(matches!(result, Err(AppError::GenerationInProgress)));
+        }
+    }
+
+    #[test]
+    fn latest_leaf_of_branch_returns_newest_leaf() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let user = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        let branch_a = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        let leaf_a = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+
+        repo.set_active_node(&conversation_id, Some(&user.id)).unwrap();
+        let branch_b = append_message(&repo, &conversation_id, ChatRole::Assistant, "a3", NodeStatus::Complete).unwrap();
+        let leaf_b = append_message(&repo, &conversation_id, ChatRole::User, "u3", NodeStatus::Complete).unwrap();
+
+        assert_eq!(latest_leaf_of_branch(&repo, &conversation_id, &branch_a.id).unwrap().id, leaf_a.id);
+        assert_eq!(latest_leaf_of_branch(&repo, &conversation_id, &branch_b.id).unwrap().id, leaf_b.id);
+    }
+
+    #[test]
+    fn activating_branch_moves_active_to_leaf_and_changes_context() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        let user = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        let branch_a = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        let leaf_a = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+
+        repo.set_active_node(&conversation_id, Some(&user.id)).unwrap();
+        let branch_b = append_message(&repo, &conversation_id, ChatRole::Assistant, "a3", NodeStatus::Complete).unwrap();
+        let leaf_b = append_message(&repo, &conversation_id, ChatRole::User, "u3", NodeStatus::Complete).unwrap();
+
+        let target = latest_leaf_of_branch(&repo, &conversation_id, &branch_a.id).unwrap();
+        repo.set_active_node(&conversation_id, Some(&target.id)).unwrap();
+        let path = load_context_path(&repo, &conversation_id).unwrap();
+        assert_eq!(node_ids(&path), vec![user.id.clone(), branch_a.id.clone(), leaf_a.id.clone()]);
+
+        let target_b = latest_leaf_of_branch(&repo, &conversation_id, &branch_b.id).unwrap();
+        repo.set_active_node(&conversation_id, Some(&target_b.id)).unwrap();
+        let path = load_context_path(&repo, &conversation_id).unwrap();
+        assert_eq!(node_ids(&path), vec![user.id, branch_b.id, leaf_b.id]);
+    }
+
+    #[test]
+    fn temp_session_shares_tree_semantics_and_stays_out_of_database() {
+        let database = setup_database();
+        let store = TempSessionStore::new();
+        let snapshot = store.create_session(Some("临时会话")).unwrap();
+        let conversation_id = snapshot.conversation.id.clone();
+        assert!(SessionRegistry::is_temp_id(&conversation_id));
+        assert!(snapshot.conversation.is_temp);
+
+        let repo = TempConversationRepo::new(&store);
+        append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        let user_two = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+        append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+
+        let edited = edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过").unwrap();
+        assert_eq!(edited.nodes.len(), 6);
+        let new_root_id = edited.active_node_id.clone().unwrap();
+        let context = load_context_path(&repo, &conversation_id).unwrap();
+        assert_eq!(context.last().map(|node| node.id.clone()), Some(new_root_id));
+
+        let count = database
+            .with_conn(|conn| -> AppResult<i64> {
+                Ok(conn.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn convert_temp_session_persists_nodes_and_active_node() {
+        let database = setup_database();
+        let store = TempSessionStore::new();
+        let snapshot = store.create_session(Some("临时会话")).unwrap();
+        let temp_id = snapshot.conversation.id.clone();
+        let repo = TempConversationRepo::new(&store);
+
+        let user_one = append_message(&repo, &temp_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        let assistant_one = append_message(&repo, &temp_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        let user_two = append_message(&repo, &temp_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+
+        let temp = store.take_session(&temp_id).expect("取出临时会话失败");
+        let new_id = uuid::Uuid::new_v4().to_string();
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                let tx = conn.transaction()?;
+                conversion::write_temp_conversation_into_db(&tx, &temp, &new_id, "转正会话")?;
+                tx.commit()?;
+                Ok(())
+            })
+            .expect("转换临时会话失败");
+
+        let stored_repo = SqliteConversationRepo::new(&database);
+        let summary = stored_repo.load_summary(&new_id).unwrap();
+        assert_eq!(summary.title, "转正会话");
+        let nodes = stored_repo.load_nodes(&new_id).unwrap();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(
+            stored_repo.get_active_node_id(&new_id).unwrap(),
+            Some(user_two.id.clone())
+        );
+        let assistant_stored = nodes.iter().find(|node| node.id == assistant_one.id).expect("节点应保留");
+        assert_eq!(assistant_stored.parent_id.as_deref(), Some(user_one.id.as_str()));
+        assert!(!store.contains_session(&temp_id));
+    }
+}

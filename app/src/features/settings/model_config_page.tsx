@@ -1,0 +1,617 @@
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { Info, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import type { ModelConfigInput, ModelConfigView } from "@/types/domain";
+import { useModelConfigStore } from "@/stores/model_config_store";
+import { useAppStore } from "@/stores/app_store";
+import { SectionHeader } from "@/shared/ui/section_header";
+import { EmptyState } from "@/shared/ui/empty_state";
+import { Button } from "@/shared/ui/button";
+import { TextInput } from "@/shared/ui/text_input";
+import { Switch } from "@/shared/ui/switch";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@/shared/ui/dialog";
+
+const DEFAULT_TEMPERATURE = 0.7;
+
+interface ModelConfigFormState {
+  name: string;
+  base_url: string;
+  model: string;
+  api_key: string;
+  temperature: string;
+  max_tokens: string;
+  is_default: boolean;
+}
+
+type ModelConfigField = "name" | "base_url" | "model" | "api_key" | "temperature" | "max_tokens";
+
+type ModelConfigFieldErrors = Partial<Record<ModelConfigField, string>>;
+
+function createFormState(
+  config: ModelConfigView | null,
+  has_existing_configs = true,
+): ModelConfigFormState {
+  if (!config) {
+    return {
+      name: "",
+      base_url: "",
+      model: "",
+      api_key: "",
+      temperature: String(DEFAULT_TEMPERATURE),
+      max_tokens: "",
+      is_default: !has_existing_configs,
+    };
+  }
+  return {
+    name: config.name,
+    base_url: config.baseUrl,
+    model: config.model,
+    api_key: "",
+    temperature: String(config.temperature),
+    max_tokens: config.maxTokens != null ? String(config.maxTokens) : "",
+    is_default: config.isDefault,
+  };
+}
+
+function buildFormInput(
+  form: ModelConfigFormState,
+  config: ModelConfigView | null,
+): { errors: ModelConfigFieldErrors; input: ModelConfigInput | null } {
+  const errors: ModelConfigFieldErrors = {};
+  const name = form.name.trim();
+  const base_url = form.base_url.trim();
+  const model = form.model.trim();
+  const api_key = form.api_key.trim();
+
+  if (!name) {
+    errors.name = "请填写配置名称";
+  }
+  if (!base_url) {
+    errors.base_url = "请填写 Base URL";
+  } else if (!/^https?:\/\//i.test(base_url)) {
+    errors.base_url = "Base URL 需以 http:// 或 https:// 开头";
+  }
+  if (!model) {
+    errors.model = "请填写模型名";
+  }
+  if (!config && !api_key) {
+    errors.api_key = "请填写 API Key";
+  }
+
+  let temperature = DEFAULT_TEMPERATURE;
+  if (form.temperature.trim()) {
+    temperature = Number(form.temperature);
+    if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+      errors.temperature = "temperature 需在 0 到 2 之间";
+    }
+  }
+
+  let max_tokens: number | null = null;
+  if (form.max_tokens.trim()) {
+    max_tokens = Number(form.max_tokens);
+    if (!Number.isInteger(max_tokens) || max_tokens <= 0) {
+      errors.max_tokens = "max_tokens 需为正整数，或留空";
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { errors, input: null };
+  }
+
+  return {
+    errors,
+    input: {
+      id: config?.id ?? null,
+      name,
+      baseUrl: base_url,
+      model,
+      apiKey: api_key || null,
+      temperature,
+      maxTokens: max_tokens,
+      isDefault: form.is_default,
+    },
+  };
+}
+
+function sortConfigs(configs: ModelConfigView[]): ModelConfigView[] {
+  return [...configs].sort((left, right) => {
+    if (left.isDefault !== right.isDefault) {
+      return left.isDefault ? -1 : 1;
+    }
+    return left.createdAt - right.createdAt;
+  });
+}
+
+export function ModelConfigPage() {
+  const configs = useModelConfigStore((state) => state.configs);
+  const is_loading = useModelConfigStore((state) => state.is_loading);
+  const is_saving = useModelConfigStore((state) => state.is_saving);
+  const last_error = useModelConfigStore((state) => state.last_error);
+  const test_results = useModelConfigStore((state) => state.test_results);
+  const refresh = useModelConfigStore((state) => state.refresh);
+  const save = useModelConfigStore((state) => state.save);
+  const remove = useModelConfigStore((state) => state.remove);
+  const setDefault = useModelConfigStore((state) => state.setDefault);
+  const test = useModelConfigStore((state) => state.test);
+  const pushToast = useAppStore((state) => state.pushToast);
+
+  const [is_form_open, setFormOpen] = useState(false);
+  const [editing_config, setEditingConfig] = useState<ModelConfigView | null>(null);
+  const [deleting_config, setDeletingConfig] = useState<ModelConfigView | null>(null);
+  const [is_deleting, setDeleting] = useState(false);
+  const [is_first_load, setFirstLoad] = useState(true);
+  const [testing_ids, setTestingIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    void refresh().finally(() => setFirstLoad(false));
+  }, [refresh]);
+
+  const sorted_configs = sortConfigs(configs);
+  const is_initial_loading = is_first_load || (is_loading && sorted_configs.length === 0);
+
+  function openCreateForm(): void {
+    setEditingConfig(null);
+    setFormOpen(true);
+  }
+
+  function openEditForm(config: ModelConfigView): void {
+    setEditingConfig(config);
+    setFormOpen(true);
+  }
+
+  async function handleSubmit(input: ModelConfigInput): Promise<boolean> {
+    const saved = await save(input);
+    if (!saved) {
+      return false;
+    }
+    pushToast(`已保存模型配置「${saved.name}」`);
+    return true;
+  }
+
+  async function handleTest(config: ModelConfigView): Promise<void> {
+    if (!config.hasApiKey || testing_ids.includes(config.id)) {
+      return;
+    }
+    setTestingIds((previous) => [...previous, config.id]);
+    await test(config.id);
+    setTestingIds((previous) => previous.filter((id) => id !== config.id));
+  }
+
+  async function handleSetDefault(config: ModelConfigView): Promise<void> {
+    await setDefault(config.id);
+    pushToast(`已将「${config.name}」设为默认配置`);
+  }
+
+  async function handleDelete(): Promise<void> {
+    if (!deleting_config) {
+      return;
+    }
+    const target = deleting_config;
+    setDeleting(true);
+    await remove(target.id);
+    setDeleting(false);
+    setDeletingConfig(null);
+    const still_exists = useModelConfigStore
+      .getState()
+      .configs.some((config) => config.id === target.id);
+    if (!still_exists) {
+      pushToast(`已删除模型配置「${target.name}」`);
+    }
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-[880px] flex-col gap-4">
+      <SectionHeader
+        title="模型"
+        description="可保存多套 OpenAI 兼容配置，并指定对话默认使用的一套。"
+        action={
+          <Button
+            variant="primary"
+            size="sm"
+            className="max-md:h-11"
+            onClick={openCreateForm}
+          >
+            <Plus size={15} />
+            新增配置
+          </Button>
+        }
+      />
+
+      <div className="flex items-center gap-2.5 rounded-panel border border-accent/20 bg-accent-soft/50 p-4 text-[12.5px] text-accent-fg">
+        <Info size={15} className="shrink-0" />
+        <p className="min-w-0">
+          API Key 保存在系统钥匙串，不会写入数据库或界面。
+        </p>
+      </div>
+
+      {is_initial_loading ? (
+        <div className="rounded-panel border border-line bg-bg p-5 shadow-card md:p-6">
+          <p className="text-[13px] text-muted">正在加载模型配置…</p>
+        </div>
+      ) : null}
+
+      {!is_initial_loading && last_error && sorted_configs.length === 0 ? (
+        <div className="flex flex-col items-start gap-3 rounded-panel border border-line bg-bg p-5 shadow-card md:p-6">
+          <p className="text-[13px] text-danger">{last_error}</p>
+          <Button size="sm" className="max-md:h-11" onClick={() => void refresh()}>
+            重试
+          </Button>
+        </div>
+      ) : null}
+
+      {!is_initial_loading && !last_error && sorted_configs.length === 0 ? (
+        <div className="rounded-panel border border-line bg-bg shadow-card">
+          <EmptyState
+            title="还没有模型配置"
+            description="添加一套 OpenAI 兼容服务后即可开始对话，API Key 会安全存入系统钥匙串。"
+            action={
+              <Button variant="primary" className="max-md:h-11" onClick={openCreateForm}>
+                <Plus size={15} />
+                新增配置
+              </Button>
+            }
+          />
+        </div>
+      ) : null}
+
+      <div className="flex flex-col gap-3">
+        {sorted_configs.map((config) => {
+          const test_result = test_results[config.id];
+          const is_testing = testing_ids.includes(config.id);
+          return (
+            <article
+              key={config.id}
+              className="rounded-panel border border-line bg-bg p-4 shadow-card"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h3 className="truncate text-[14px] font-medium text-fg">
+                      {config.name}
+                    </h3>
+                    {config.isDefault ? (
+                      <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[10.5px] leading-5 text-accent-fg">
+                        默认
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 truncate text-[12px] text-muted" title={config.baseUrl}>
+                    {config.model} · {config.baseUrl}
+                  </p>
+                </div>
+                <span
+                  className={
+                    config.hasApiKey
+                      ? "shrink-0 rounded-full bg-canvas px-2 text-[10.5px] leading-5 text-muted"
+                      : "shrink-0 rounded-full bg-canvas px-2 text-[10.5px] leading-5 text-danger"
+                  }
+                >
+                  {config.hasApiKey ? "已保存 Key" : "未配置 Key"}
+                </span>
+              </div>
+
+              <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-[12px]">
+                <div className="flex items-center gap-1.5">
+                  <dt className="text-muted">temperature</dt>
+                  <dd className="text-fg">{config.temperature}</dd>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <dt className="text-muted">max_tokens</dt>
+                  <dd className="text-fg">
+                    {config.maxTokens != null ? config.maxTokens : "默认"}
+                  </dd>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <dt className="text-muted">创建于</dt>
+                  <dd className="text-fg">
+                    {new Date(config.createdAt).toLocaleDateString("zh-CN")}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-3">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="max-md:h-11"
+                  disabled={!config.hasApiKey || is_testing}
+                  title={!config.hasApiKey ? "请先保存 API Key 后再测试" : undefined}
+                  onClick={() => void handleTest(config)}
+                >
+                  {is_testing ? "测试中…" : "测试连接"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:h-11"
+                  disabled={config.isDefault}
+                  onClick={() => void handleSetDefault(config)}
+                >
+                  <Star size={14} />
+                  {config.isDefault ? "当前默认" : "设为默认"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:h-11"
+                  onClick={() => openEditForm(config)}
+                >
+                  <Pencil size={14} />
+                  编辑
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-danger hover:bg-danger/5 max-md:h-11"
+                  onClick={() => setDeletingConfig(config)}
+                >
+                  <Trash2 size={14} />
+                  删除
+                </Button>
+              </div>
+
+              {!config.hasApiKey ? (
+                <p className="mt-1.5 text-[11.5px] text-muted">
+                  未保存 API Key，测试连接不可用。
+                </p>
+              ) : null}
+
+              {test_result ? (
+                <p
+                  className={
+                    test_result.ok
+                      ? "mt-2 text-[12px] text-accent"
+                      : "mt-2 text-[12px] text-danger"
+                  }
+                >
+                  {test_result.ok
+                    ? `连接成功 · ${test_result.latencyMs}ms`
+                    : `连接失败 · ${test_result.message}`}
+                </p>
+              ) : null}
+            </article>
+          );
+        })}
+      </div>
+
+      <ModelConfigDialog
+        open={is_form_open}
+        config={editing_config}
+        has_existing_configs={configs.length > 0}
+        is_saving={is_saving}
+        onClose={() => setFormOpen(false)}
+        onSubmit={handleSubmit}
+      />
+
+      <Dialog
+        open={deleting_config !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingConfig(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader
+            title="删除模型配置"
+            description={
+              deleting_config
+                ? `「${deleting_config.name}」的 API Key 会同时从系统钥匙串中删除。` +
+                  (deleting_config.isDefault
+                    ? "该配置当前为默认项，删除后会自动改选其他配置。"
+                    : "")
+                : ""
+            }
+          />
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              className="max-md:h-11"
+              onClick={() => setDeletingConfig(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              className="max-md:h-11"
+              disabled={is_deleting}
+              onClick={() => void handleDelete()}
+            >
+              {is_deleting ? "删除中…" : "删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+interface ModelConfigDialogProps {
+  open: boolean;
+  config: ModelConfigView | null;
+  has_existing_configs: boolean;
+  is_saving: boolean;
+  onClose: () => void;
+  onSubmit: (input: ModelConfigInput) => Promise<boolean>;
+}
+
+function ModelConfigDialog({
+  open,
+  config,
+  has_existing_configs,
+  is_saving,
+  onClose,
+  onSubmit,
+}: ModelConfigDialogProps) {
+  const [form, setForm] = useState<ModelConfigFormState>(() =>
+    createFormState(config, has_existing_configs),
+  );
+  const [errors, setErrors] = useState<ModelConfigFieldErrors>({});
+
+  useEffect(() => {
+    if (open) {
+      setForm(createFormState(config, has_existing_configs));
+      setErrors({});
+    }
+  }, [open, config, has_existing_configs]);
+
+  function updateField<Key extends keyof ModelConfigFormState>(
+    key: Key,
+    value: ModelConfigFormState[Key],
+  ): void {
+    setForm((previous) => ({ ...previous, [key]: value }));
+    setErrors((previous) => {
+      const next_errors = { ...previous };
+      delete next_errors[key as ModelConfigField];
+      return next_errors;
+    });
+  }
+
+  async function handleSave(): Promise<void> {
+    const { errors: next_errors, input } = buildFormInput(form, config);
+    setErrors(next_errors);
+    if (!input) {
+      return;
+    }
+    const is_saved = await onSubmit(input);
+    if (is_saved) {
+      onClose();
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next_open) => {
+        if (!next_open) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent className="max-h-[calc(100vh-32px)] overflow-y-auto">
+        <DialogHeader
+          title={config ? "编辑模型配置" : "新增模型配置"}
+          description="API Key 仅写入系统钥匙串，保存后界面只显示是否已配置。"
+        />
+        <DialogBody>
+          <FormField label="名称" error={errors.name}>
+            <TextInput
+              value={form.name}
+              autoFocus
+              placeholder="例如：主力模型"
+              onChange={(event) => updateField("name", event.target.value)}
+            />
+          </FormField>
+
+          <FormField
+            label="Base URL"
+            hint="需以 http:// 或 https:// 开头，通常以 /v1 结尾。"
+            error={errors.base_url}
+          >
+            <TextInput
+              value={form.base_url}
+              placeholder="https://api.openai.com/v1"
+              onChange={(event) => updateField("base_url", event.target.value)}
+            />
+          </FormField>
+
+          <FormField label="模型名" error={errors.model}>
+            <TextInput
+              value={form.model}
+              placeholder="例如：gpt-4o-mini"
+              onChange={(event) => updateField("model", event.target.value)}
+            />
+          </FormField>
+
+          <FormField
+            label="API Key"
+            hint={
+              config?.hasApiKey
+                ? "已保存，留空不修改。"
+                : "保存后仅可在钥匙串中更新，界面不会回显明文。"
+            }
+            error={errors.api_key}
+          >
+            <TextInput
+              type="password"
+              value={form.api_key}
+              autoComplete="off"
+              placeholder={config?.hasApiKey ? "留空表示不修改" : "sk-…"}
+              onChange={(event) => updateField("api_key", event.target.value)}
+            />
+          </FormField>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <FormField label="temperature" hint="0–2，留空使用默认值 0.7。" error={errors.temperature}>
+              <TextInput
+                inputMode="decimal"
+                value={form.temperature}
+                placeholder="0.7"
+                onChange={(event) => updateField("temperature", event.target.value)}
+              />
+            </FormField>
+            <FormField label="max_tokens" hint="留空使用服务端默认值。" error={errors.max_tokens}>
+              <TextInput
+                inputMode="numeric"
+                value={form.max_tokens}
+                placeholder="留空"
+                onChange={(event) => updateField("max_tokens", event.target.value)}
+              />
+            </FormField>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-control border border-line px-3 py-2.5">
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium text-fg">设为默认</p>
+              <p className="text-[12px] text-muted">对话默认使用该配置，默认项全局唯一。</p>
+            </div>
+            <Switch
+              checked={form.is_default}
+              onCheckedChange={(checked) => updateField("is_default", checked)}
+            />
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" className="max-md:h-11" onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            variant="primary"
+            className="max-md:h-11"
+            disabled={is_saving}
+            onClick={() => void handleSave()}
+          >
+            {is_saving ? "保存中…" : "保存"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function FormField({
+  label,
+  hint,
+  error,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  error?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[13px] font-medium text-fg">{label}</span>
+      {children}
+      {hint ? <span className="text-[12px] text-muted">{hint}</span> : null}
+      {error ? <span className="text-[12px] text-danger">{error}</span> : null}
+    </div>
+  );
+}

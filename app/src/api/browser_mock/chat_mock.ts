@@ -1,0 +1,239 @@
+import type { NodeStatus, ToolCallPreview } from "@/types/domain";
+import {
+  appendMessageRecord,
+  createAssistantSibling,
+  ensureNotStreaming,
+  findNodeInRecord,
+  renameDefaultTitle,
+} from "./conversation_mock";
+import {
+  createMockError,
+  emitEvent,
+  findConversationRecord,
+  loadMockDatabase,
+  persistConversationRecord,
+  readEventChannel,
+  readString,
+  refreshConversationSummary,
+} from "./mock_state";
+import type { MockArgs, MockConversationRecord, MockEventChannel, MockHandler } from "./mock_state";
+
+const CHUNK_SIZE_CYCLE = [24, 32, 28, 36, 22];
+
+interface ActiveGeneration {
+  is_stopped: boolean;
+}
+
+const generation_registry = new Map<string, ActiveGeneration>();
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+function ensureDefaultModelConfigured(): void {
+  const has_default = loadMockDatabase().model_configs.some(
+    (config) => config.isDefault && config.hasApiKey,
+  );
+  if (!has_default) {
+    throw createMockError("notConfigured", "尚未配置可用的模型，请先在设置中完成模型配置");
+  }
+}
+
+function readDemoToolCall(args: MockArgs): ToolCallPreview | null {
+  const value = args.demoToolCall;
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const candidate = value as Partial<ToolCallPreview>;
+  if (
+    typeof candidate.id !== "string" ||
+    typeof candidate.name !== "string" ||
+    typeof candidate.argumentsJson !== "string"
+  ) {
+    return null;
+  }
+  return {
+    id: candidate.id,
+    name: candidate.name,
+    argumentsJson: candidate.argumentsJson,
+    resultPreview: typeof candidate.resultPreview === "string" ? candidate.resultPreview : null,
+  };
+}
+
+function buildMockReply(prompt: string): string {
+  const flattened = prompt.replace(/\s+/g, " ").trim();
+  const excerpt = Array.from(flattened).slice(0, 60).join("");
+  return `这是浏览器预览模式下的模拟回复。你刚才说的是「${excerpt}」。当前数据保存在浏览器本地存储中，用于验证流式输出、分支切换与停止生成等交互。配置好可用模型后，桌面应用会改用真实模型响应。`;
+}
+
+function patchNode(
+  record: MockConversationRecord,
+  node_id: string,
+  patch: {
+    content?: string;
+    status?: NodeStatus;
+    updatedAt?: number;
+    toolCalls?: ToolCallPreview[];
+  },
+): void {
+  record.nodes = record.nodes.map((node) =>
+    node.id === node_id ? { ...node, ...patch } : node,
+  );
+}
+
+async function streamReply(
+  record: MockConversationRecord,
+  assistant_node_id: string,
+  reply: string,
+  generation: ActiveGeneration,
+  channel: MockEventChannel,
+): Promise<{ status: NodeStatus; content: string }> {
+  const chars = Array.from(reply);
+  let cursor = 0;
+  let turn = 0;
+  let content = "";
+
+  while (cursor < chars.length) {
+    if (generation.is_stopped) {
+      break;
+    }
+    const size = CHUNK_SIZE_CYCLE[turn % CHUNK_SIZE_CYCLE.length];
+    const chunk = chars.slice(cursor, cursor + size).join("");
+    cursor += size;
+    if (chunk) {
+      content += chunk;
+      emitEvent(channel, { type: "delta", text: chunk });
+    }
+    if (cursor < chars.length) {
+      await delay(80 + (turn % 3) * 20);
+    }
+    turn += 1;
+  }
+
+  const status: NodeStatus = generation.is_stopped ? "interrupted" : "complete";
+  patchNode(record, assistant_node_id, { content, status, updatedAt: Date.now() });
+  refreshConversationSummary(record);
+  return { status, content };
+}
+
+function finishGeneration(
+  record: MockConversationRecord,
+  assistant_node_id: string,
+  status: NodeStatus,
+  content: string,
+  demo_tool_call: ToolCallPreview | null,
+  channel: MockEventChannel,
+): void {
+  if (demo_tool_call) {
+    patchNode(record, assistant_node_id, {
+      toolCalls: [demo_tool_call],
+    });
+  }
+  persistConversationRecord(record);
+  emitEvent(channel, { type: "done", status, content });
+}
+
+async function handleSendMessage(args: MockArgs): Promise<void> {
+  const conversation_id = readString(args, "conversationId");
+  const content = readString(args, "content").trim();
+  const request_id = readString(args, "requestId");
+  const channel = readEventChannel(args);
+  const demo_tool_call = readDemoToolCall(args);
+
+  const record = findConversationRecord(conversation_id);
+  ensureNotStreaming(record);
+  ensureDefaultModelConfigured();
+
+  const user_node = appendMessageRecord(record, "user", content, "complete");
+  const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
+  renameDefaultTitle(record, content);
+  refreshConversationSummary(record);
+  persistConversationRecord(record);
+
+  emitEvent(channel, {
+    type: "started",
+    requestId: request_id,
+    userNodeId: user_node.id,
+    assistantNodeId: assistant_node.id,
+  });
+
+  const generation: ActiveGeneration = { is_stopped: false };
+  generation_registry.set(request_id, generation);
+  try {
+    const result = await streamReply(
+      record,
+      assistant_node.id,
+      buildMockReply(content),
+      generation,
+      channel,
+    );
+    finishGeneration(record, assistant_node.id, result.status, result.content, demo_tool_call, channel);
+  } finally {
+    generation_registry.delete(request_id);
+  }
+}
+
+async function handleRegenerateMessage(args: MockArgs): Promise<void> {
+  const conversation_id = readString(args, "conversationId");
+  const assistant_node_id = readString(args, "assistantNodeId");
+  const request_id = readString(args, "requestId");
+  const channel = readEventChannel(args);
+  const demo_tool_call = readDemoToolCall(args);
+
+  const record = findConversationRecord(conversation_id);
+  ensureNotStreaming(record);
+  ensureDefaultModelConfigured();
+
+  const original = findNodeInRecord(record, assistant_node_id);
+  if (original.role !== "assistant") {
+    throw createMockError("invalidInput", "只有助手消息可以重新生成");
+  }
+  const parent_content = original.parentId
+    ? findNodeInRecord(record, original.parentId).content
+    : "";
+
+  const sibling = createAssistantSibling(record, original);
+  refreshConversationSummary(record);
+  persistConversationRecord(record);
+
+  emitEvent(channel, {
+    type: "started",
+    requestId: request_id,
+    userNodeId: original.parentId ?? "",
+    assistantNodeId: sibling.id,
+  });
+
+  const generation: ActiveGeneration = { is_stopped: false };
+  generation_registry.set(request_id, generation);
+  try {
+    const result = await streamReply(
+      record,
+      sibling.id,
+      buildMockReply(parent_content),
+      generation,
+      channel,
+    );
+    finishGeneration(record, sibling.id, result.status, result.content, demo_tool_call, channel);
+  } finally {
+    generation_registry.delete(request_id);
+  }
+}
+
+function handleStopGeneration(args: MockArgs): void {
+  const request_id = readString(args, "requestId");
+  const generation = generation_registry.get(request_id);
+  if (generation) {
+    generation.is_stopped = true;
+  }
+}
+
+export const chat_command_handlers: Record<string, MockHandler> = {
+  send_message: (args) => handleSendMessage(args),
+  regenerate_message: (args) => handleRegenerateMessage(args),
+  stop_generation: (args) => {
+    handleStopGeneration(args);
+    return undefined;
+  },
+};

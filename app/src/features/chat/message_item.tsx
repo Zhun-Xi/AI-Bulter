@@ -1,0 +1,140 @@
+import type { ReactNode } from "react";
+import type { ConversationNode } from "@/types/domain";
+import { cn } from "@/shared/lib/cn";
+import { BranchSwitcher } from "./branch_switcher";
+import { MessageActions } from "./message_actions";
+import { ToolCallCard } from "./tool_call_card";
+
+export interface MessageItemProps {
+  node: ConversationNode;
+  is_generating: boolean;
+  model_config_id: string | null;
+  is_demo_tool_enabled: boolean;
+}
+
+/** 单条消息：内容块 + 标签 + 工具卡片 + 分支切换 + 悬浮操作区。 */
+export function MessageItem({
+  node,
+  is_generating,
+  model_config_id,
+  is_demo_tool_enabled,
+}: MessageItemProps) {
+  const is_user = node.role === "user";
+  const is_assistant = node.role === "assistant";
+  const is_streaming = node.status === "streaming";
+  const has_content = node.content.trim().length > 0;
+
+  return (
+    <div
+      className={cn(
+        "group flex w-full gap-2.5",
+        is_user ? "justify-end" : "justify-start",
+      )}
+    >
+      {is_assistant ? (
+        <span className="mt-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[10px] font-semibold tracking-tight text-accent-fg">
+          AI
+        </span>
+      ) : null}
+
+      <div
+        className={cn(
+          "flex min-w-0 max-w-full flex-col gap-1.5 md:max-w-[680px]",
+          is_user && "items-end",
+        )}
+      >
+        <div
+          className={cn(
+            "max-w-full break-words text-[14px] leading-[1.75]",
+            is_user && "rounded-2xl rounded-br-md bg-[#f1f2f4] px-4 py-2.5 text-fg",
+            is_assistant && "px-0.5 py-0.5 text-fg",
+            !is_user && !is_assistant && "rounded-card border border-line bg-canvas px-3 py-2 text-muted",
+          )}
+        >
+          {has_content ? (
+            <p className="whitespace-pre-wrap break-words">{node.content}</p>
+          ) : node.status === "error" && node.errorMessage ? null : (
+            <EmptyContentLabel node={node} />
+          )}
+          {node.status === "error" && node.errorMessage ? (
+            <p
+              className={cn(
+                "whitespace-pre-wrap break-words text-[12.5px] text-danger",
+                has_content && "mt-1.5",
+              )}
+            >
+              {node.errorMessage}
+            </p>
+          ) : null}
+          {is_streaming ? (
+            <span
+              aria-hidden="true"
+              className="ml-1 inline-block h-4 w-1 animate-pulse rounded-sm bg-fg/50 align-middle"
+            />
+          ) : null}
+        </div>
+
+        {node.toolCalls.map((tool_call) => (
+          <ToolCallCard key={tool_call.id} tool_call={tool_call} />
+        ))}
+
+        <div
+          className={cn(
+            "flex min-h-6 flex-wrap items-center gap-1.5",
+            is_user && "justify-end",
+          )}
+        >
+          {node.origin === "edited_copy" || node.origin === "copied" ? (
+            <MessageTag>基于旧内容生成</MessageTag>
+          ) : null}
+          {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
+          {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
+          {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
+          {is_streaming ? (
+            <MessageTag>
+              <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-muted" />
+              正在生成
+            </MessageTag>
+          ) : null}
+
+          <BranchSwitcher node_id={node.id} disabled={is_generating} />
+          <MessageActions
+            node={node}
+            is_generating={is_generating}
+            model_config_id={model_config_id}
+            is_demo_tool_enabled={is_demo_tool_enabled}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EmptyContentLabel({ node }: { node: ConversationNode }) {
+  if (node.status === "streaming") {
+    return <span className="animate-pulse text-muted">正在生成…</span>;
+  }
+  if (node.status === "error") {
+    return <span className="text-muted">本次生成失败，未产生内容。可尝试重新生成。</span>;
+  }
+  return <span className="text-muted">（空消息）</span>;
+}
+
+function MessageTag({
+  children,
+  tone = "muted",
+}: {
+  children: ReactNode;
+  tone?: "muted" | "danger";
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full bg-canvas px-2 text-[10.5px] leading-5",
+        tone === "danger" ? "text-danger" : "text-muted",
+      )}
+    >
+      {children}
+    </span>
+  );
+}

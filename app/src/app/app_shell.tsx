@@ -1,0 +1,89 @@
+import { useEffect } from "react";
+import { Outlet } from "react-router-dom";
+import { cn } from "@/shared/lib/cn";
+import { useBreakpoint } from "@/shared/lib/use_breakpoint";
+import { useAppStore } from "@/stores/app_store";
+import { useSessionStore } from "@/stores/session_store";
+import { Sidebar } from "./sidebar";
+
+/**
+ * 应用壳：三档响应式。
+ * - wide（≥1024）：236px 常驻侧边栏，可折叠为 64px 图标条；
+ * - medium（768–1023）：64px 图标条，展开为 236px 覆盖层 + 遮罩；
+ * - narrow（<768）：无侧边栏，顶部汉堡按钮唤出 280px 抽屉。
+ */
+export function AppShell() {
+  const breakpoint = useBreakpoint();
+  const is_sidebar_collapsed = useAppStore((state) => state.is_sidebar_collapsed);
+  const toggleSidebarCollapsed = useAppStore((state) => state.toggleSidebarCollapsed);
+  const is_medium_overlay_open = useAppStore((state) => state.is_medium_overlay_open);
+  const openMediumOverlay = useAppStore((state) => state.openMediumOverlay);
+  const closeMediumOverlay = useAppStore((state) => state.closeMediumOverlay);
+  const is_mobile_drawer_open = useAppStore((state) => state.is_mobile_drawer_open);
+  const closeMobileDrawer = useAppStore((state) => state.closeMobileDrawer);
+  const loadAppMeta = useAppStore((state) => state.loadAppMeta);
+  const refreshSessions = useSessionStore((state) => state.refresh);
+
+  useEffect(() => {
+    void loadAppMeta();
+    void refreshSessions();
+  }, [loadAppMeta, refreshSessions]);
+
+  useEffect(() => {
+    closeMediumOverlay();
+    closeMobileDrawer();
+  }, [breakpoint, closeMediumOverlay, closeMobileDrawer]);
+
+  const is_overlay_open =
+    (breakpoint === "medium" && is_medium_overlay_open) ||
+    (breakpoint === "narrow" && is_mobile_drawer_open);
+  const closeOverlay =
+    breakpoint === "medium" ? closeMediumOverlay : closeMobileDrawer;
+
+  return (
+    <div className="flex h-screen w-full overflow-hidden bg-canvas text-fg">
+      {breakpoint !== "narrow" ? (
+        <aside
+          className={cn(
+            "h-full shrink-0 overflow-hidden border-r border-line bg-sidebar transition-[width] duration-200",
+            breakpoint === "wide" && (is_sidebar_collapsed ? "w-16" : "w-[236px]"),
+            breakpoint === "medium" && "w-16",
+          )}
+        >
+          <Sidebar
+            collapsed={breakpoint === "medium" ? true : is_sidebar_collapsed}
+            onToggleCollapse={breakpoint === "wide" ? toggleSidebarCollapsed : undefined}
+            onExpand={breakpoint === "medium" ? openMediumOverlay : undefined}
+            onNavigate={breakpoint === "medium" ? closeMediumOverlay : undefined}
+          />
+        </aside>
+      ) : null}
+
+      <div className="flex min-w-0 flex-1 flex-col bg-bg">
+        <Outlet />
+      </div>
+
+      {is_overlay_open ? (
+        <div className="fixed inset-0 z-40">
+          <div
+            className="absolute inset-0 bg-[#101828]/20"
+            onClick={closeOverlay}
+            aria-hidden="true"
+          />
+          <div
+            className={cn(
+              "drawer-slide absolute left-0 top-0 h-full border-r border-line bg-sidebar shadow-float",
+              breakpoint === "narrow" ? "w-[280px]" : "w-[236px]",
+            )}
+          >
+            <Sidebar
+              collapsed={false}
+              onToggleCollapse={closeOverlay}
+              onNavigate={closeOverlay}
+            />
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

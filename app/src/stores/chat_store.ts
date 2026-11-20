@@ -1,0 +1,405 @@
+import { create } from "zustand";
+import {
+  activateNode as activateNodeApi,
+  deleteNode as deleteNodeApi,
+  editNode as editNodeApi,
+  getConversation,
+} from "@/api/conversation_api";
+import {
+  regenerateMessage as regenerateMessageApi,
+  sendMessage as sendMessageApi,
+  stopGeneration as stopGenerationApi,
+} from "@/api/chat_api";
+import { ApiError } from "@/api/transport";
+import type {
+  ChatStreamEvent,
+  ConversationNode,
+  ConversationSnapshot,
+  ConversationSummary,
+  ToolCallPreview,
+} from "@/types/domain";
+import {
+  buildActivePath,
+  countChildNodes,
+  findBranchInfo,
+  type BranchInfo,
+} from "@/shared/lib/branch";
+import { generateId } from "@/shared/lib/id";
+import { readErrorMessage, useAppStore } from "@/stores/app_store";
+import { useSessionStore } from "@/stores/session_store";
+
+export interface SendMessageOptions {
+  demoToolCall?: ToolCallPreview | null;
+  /** 本次请求使用的模型配置；为空时使用默认配置。 */
+  modelConfigId?: string | null;
+}
+
+export interface ChatState {
+  conversation_id: string | null;
+  conversation: ConversationSummary | null;
+  nodes: ConversationNode[];
+  node_index: Record<string, ConversationNode>;
+  active_node_id: string | null;
+  request_id: string | null;
+  assistant_node_id: string | null;
+  is_generating: boolean;
+  is_loading: boolean;
+  last_error: string | null;
+  /** 最近一次错误的错误码，供 `notConfigured` 等场景分支处理。 */
+  last_error_code: string | null;
+  loadConversation: (conversation_id: string) => Promise<void>;
+  clear: () => void;
+  sendMessage: (content: string, options?: SendMessageOptions) => Promise<void>;
+  stopGeneration: () => Promise<void>;
+  regenerateMessage: (
+    assistant_node_id: string,
+    options?: SendMessageOptions,
+  ) => Promise<void>;
+  editNode: (node_id: string, content: string) => Promise<void>;
+  deleteNode: (node_id: string) => Promise<void>;
+  activateNode: (node_id: string) => Promise<void>;
+}
+
+function buildNodeIndex(nodes: ConversationNode[]): Record<string, ConversationNode> {
+  return Object.fromEntries(nodes.map((node) => [node.id, node])) as Record<
+    string,
+    ConversationNode
+  >;
+}
+
+export const useChatStore = create<ChatState>()((set, get) => {
+  /** 流式增量在快照尚未到达前的缓冲。 */
+  let stream_buffer = "";
+  /** 只允许最后一次快照请求落地，避免 started/done 两次刷新乱序。 */
+  let snapshot_token = 0;
+
+  function reportError(error: unknown, fallback: string): string {
+    const message = readErrorMessage(error, fallback);
+    set({
+      last_error: message,
+      last_error_code: error instanceof ApiError ? error.code : null,
+    });
+    useAppStore.getState().pushToast(message, "error");
+    return message;
+  }
+
+  function applySnapshot(snapshot: ConversationSnapshot): void {
+    set({
+      conversation_id: snapshot.conversation.id,
+      conversation: snapshot.conversation,
+      nodes: snapshot.nodes,
+      node_index: buildNodeIndex(snapshot.nodes),
+      active_node_id: snapshot.activeNodeId,
+    });
+  }
+
+  function patchAssistantNode(node_id: string, patch: Partial<ConversationNode>): void {
+    set((state) => {
+      const node = state.node_index[node_id];
+      if (!node) {
+        return state;
+      }
+      const updated = { ...node, ...patch };
+      return {
+        nodes: state.nodes.map((item) => (item.id === node_id ? updated : item)),
+        node_index: { ...state.node_index, [node_id]: updated },
+      };
+    });
+  }
+
+  function appendAssistantText(node_id: string, text: string): void {
+    const node = get().node_index[node_id];
+    if (!node) {
+      stream_buffer += text;
+      return;
+    }
+    patchAssistantNode(node_id, {
+      content: node.content + text,
+      status: "streaming",
+      updatedAt: Date.now(),
+    });
+  }
+
+  async function reloadSnapshot(): Promise<void> {
+    const conversation_id = get().conversation_id;
+    if (!conversation_id) {
+      return;
+    }
+    const token = (snapshot_token += 1);
+    try {
+      const snapshot = await getConversation(conversation_id);
+      if (token !== snapshot_token || get().conversation_id !== conversation_id) {
+        return;
+      }
+      applySnapshot(snapshot);
+      if (stream_buffer) {
+        const buffered = stream_buffer;
+        stream_buffer = "";
+        const assistant_node_id = get().assistant_node_id;
+        if (assistant_node_id) {
+          appendAssistantText(assistant_node_id, buffered);
+        }
+      }
+    } catch (error) {
+      set({ last_error: readErrorMessage(error, "加载会话失败") });
+    }
+  }
+
+  function handleStreamEvent(event: ChatStreamEvent, target_conversation_id: string): void {
+    if (get().conversation_id !== target_conversation_id) {
+      return;
+    }
+    switch (event.type) {
+      case "started": {
+        stream_buffer = "";
+        set({ assistant_node_id: event.assistantNodeId, request_id: event.requestId });
+        void reloadSnapshot();
+        break;
+      }
+      case "delta": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id || !get().node_index[assistant_node_id]) {
+          stream_buffer += event.text;
+          return;
+        }
+        appendAssistantText(assistant_node_id, event.text);
+        break;
+      }
+      case "done": {
+        const assistant_node_id = get().assistant_node_id;
+        if (assistant_node_id) {
+          patchAssistantNode(assistant_node_id, {
+            content: event.content,
+            status: event.status,
+            updatedAt: Date.now(),
+          });
+        }
+        void reloadSnapshot();
+        break;
+      }
+      case "error": {
+        set({ last_error: event.message, last_error_code: null });
+        useAppStore.getState().pushToast(event.message, "error");
+        const assistant_node_id = get().assistant_node_id;
+        if (assistant_node_id) {
+          patchAssistantNode(assistant_node_id, {
+            status: "error",
+            updatedAt: Date.now(),
+          });
+        }
+        void reloadSnapshot();
+        break;
+      }
+    }
+  }
+
+  return {
+    conversation_id: null,
+    conversation: null,
+    nodes: [],
+    node_index: {},
+    active_node_id: null,
+    request_id: null,
+    assistant_node_id: null,
+    is_generating: false,
+    is_loading: false,
+    last_error: null,
+    last_error_code: null,
+
+    loadConversation: async (conversation_id) => {
+      if (get().conversation_id === conversation_id && get().is_loading) {
+        return;
+      }
+      const active_request = get().request_id;
+      if (get().is_generating && active_request) {
+        void stopGenerationApi(active_request).catch(() => undefined);
+      }
+      stream_buffer = "";
+      set({
+        conversation_id,
+        conversation: null,
+        nodes: [],
+        node_index: {},
+        active_node_id: null,
+        is_loading: true,
+        is_generating: false,
+        request_id: null,
+        assistant_node_id: null,
+        last_error: null,
+        last_error_code: null,
+      });
+      try {
+        const snapshot = await getConversation(conversation_id);
+        applySnapshot(snapshot);
+        set({ is_loading: false });
+      } catch (error) {
+        set({
+          is_loading: false,
+          last_error: readErrorMessage(error, "加载会话失败"),
+        });
+      }
+    },
+
+    clear: () => {
+      stream_buffer = "";
+      set({
+        conversation_id: null,
+        conversation: null,
+        nodes: [],
+        node_index: {},
+        active_node_id: null,
+        request_id: null,
+        assistant_node_id: null,
+        is_generating: false,
+        is_loading: false,
+        last_error: null,
+        last_error_code: null,
+      });
+    },
+
+    sendMessage: async (content, options) => {
+      const conversation_id = get().conversation_id;
+      const trimmed = content.trim();
+      if (!conversation_id || !trimmed || get().is_generating) {
+        return;
+      }
+      const request_id = generateId();
+      stream_buffer = "";
+      set({
+        is_generating: true,
+        request_id,
+        assistant_node_id: null,
+        last_error: null,
+        last_error_code: null,
+      });
+      try {
+        await sendMessageApi({
+          conversationId: conversation_id,
+          content: trimmed,
+          requestId: request_id,
+          demoToolCall: options?.demoToolCall ?? null,
+          modelConfigId: options?.modelConfigId ?? null,
+          onEvent: (event) => handleStreamEvent(event, conversation_id),
+        });
+      } catch (error) {
+        reportError(error, "发送消息失败");
+      } finally {
+        set({ is_generating: false, request_id: null, assistant_node_id: null });
+        if (get().conversation_id === conversation_id) {
+          await reloadSnapshot();
+        }
+        void useSessionStore.getState().refresh();
+      }
+    },
+
+    stopGeneration: async () => {
+      const request_id = get().request_id;
+      if (!request_id) {
+        return;
+      }
+      try {
+        await stopGenerationApi(request_id);
+      } catch (error) {
+        reportError(error, "停止生成失败");
+      }
+    },
+
+    regenerateMessage: async (assistant_node_id, options) => {
+      const conversation_id = get().conversation_id;
+      if (!conversation_id || get().is_generating) {
+        return;
+      }
+      const request_id = generateId();
+      stream_buffer = "";
+      set({
+        is_generating: true,
+        request_id,
+        assistant_node_id: null,
+        last_error: null,
+        last_error_code: null,
+      });
+      try {
+        await regenerateMessageApi({
+          conversationId: conversation_id,
+          assistantNodeId: assistant_node_id,
+          requestId: request_id,
+          demoToolCall: options?.demoToolCall ?? null,
+          modelConfigId: options?.modelConfigId ?? null,
+          onEvent: (event) => handleStreamEvent(event, conversation_id),
+        });
+      } catch (error) {
+        reportError(error, "重新生成失败");
+      } finally {
+        set({ is_generating: false, request_id: null, assistant_node_id: null });
+        if (get().conversation_id === conversation_id) {
+          await reloadSnapshot();
+        }
+        void useSessionStore.getState().refresh();
+      }
+    },
+
+    editNode: async (node_id, content) => {
+      const conversation_id = get().conversation_id;
+      if (!conversation_id || !content.trim()) {
+        return;
+      }
+      try {
+        const snapshot = await editNodeApi(conversation_id, node_id, content);
+        applySnapshot(snapshot);
+        void useSessionStore.getState().refresh();
+      } catch (error) {
+        reportError(error, "编辑消息失败");
+      }
+    },
+
+    deleteNode: async (node_id) => {
+      const conversation_id = get().conversation_id;
+      if (!conversation_id) {
+        return;
+      }
+      try {
+        const snapshot = await deleteNodeApi(conversation_id, node_id);
+        applySnapshot(snapshot);
+        void useSessionStore.getState().refresh();
+      } catch (error) {
+        reportError(error, "删除消息失败");
+      }
+    },
+
+    activateNode: async (node_id) => {
+      const conversation_id = get().conversation_id;
+      if (!conversation_id) {
+        return;
+      }
+      try {
+        const snapshot = await activateNodeApi(conversation_id, node_id);
+        applySnapshot(snapshot);
+      } catch (error) {
+        reportError(error, "切换分支失败");
+      }
+    },
+  };
+});
+
+/** 当前分支消息链（活跃节点回溯到根）。 */
+export function selectActivePath(
+  state: Pick<ChatState, "nodes" | "active_node_id">,
+): ConversationNode[] {
+  return buildActivePath(state.nodes, state.active_node_id);
+}
+
+/** 节点分支信息，供 `n/m` 切换器使用。 */
+export function selectBranchInfo(
+  state: Pick<ChatState, "nodes">,
+  node_id: string,
+): BranchInfo | null {
+  return findBranchInfo(state.nodes, node_id);
+}
+
+/** 节点直接子节点数量。 */
+export function selectChildCount(
+  state: Pick<ChatState, "nodes">,
+  node_id: string,
+): number {
+  return countChildNodes(state.nodes, node_id);
+}

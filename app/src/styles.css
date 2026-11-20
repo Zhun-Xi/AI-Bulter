@@ -1,0 +1,119 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #f4f5f7;
+  --color-sidebar: #f1f2f4;
+  --color-bg: #ffffff;
+  --color-fg: #191b20;
+  --color-muted: #878c94;
+  --color-line: #e8eaed;
+  --color-line-strong: #dcdfe3;
+  --color-hover: #eceef1;
+  --color-accent: #0f9f6e;
+  --color-accent-soft: #c9f4de;
+  --color-accent-fg: #0c3f2c;
+  --color-danger: #d9534f;
+
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --radius-panel: 18px;
+
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 30px -18px rgba(16, 24, 40, 0.18);
+  --shadow-float: 0 2px 6px rgba(16, 24, 40, 0.05), 0 24px 60px -32px rgba(16, 24, 40, 0.24);
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    sans-serif;
+  --font-mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  @keyframes drawer-slide-in {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes fade-rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .drawer-slide {
+    animation: drawer-slide-in 180ms ease-out;
+  }
+
+  .fade-rise {
+    animation: fade-rise 220ms ease-out both;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-canvas);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  p {
+    margin: 0;
+  }
+
+  ::selection {
+    background-color: var(--color-accent-soft);
+    color: var(--color-accent-fg);
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+    background-color: #d3d6db;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: #b9bdc4;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .drawer-slide,
+    .fade-rise {
+      animation: none;
+    }
+  }
+}

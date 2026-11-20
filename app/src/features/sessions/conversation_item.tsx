@@ -1,0 +1,261 @@
+import { useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import {
+  ArrowUpRight,
+  Ellipsis,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash,
+} from "lucide-react";
+import type { ConversationSummary } from "@/types/domain";
+import { formatRelativeTime } from "@/shared/lib/format_time";
+import { cn } from "@/shared/lib/cn";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/shared/ui/dropdown_menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@/shared/ui/dialog";
+import { Button } from "@/shared/ui/button";
+import { TextInput } from "@/shared/ui/text_input";
+import { useSessionStore } from "@/stores/session_store";
+
+const LONG_PRESS_MS = 500;
+
+export interface ConversationItemProps {
+  conversation: ConversationSummary;
+  is_active: boolean;
+  onNavigate?: () => void;
+}
+
+export function ConversationItem({
+  conversation,
+  is_active,
+  onNavigate,
+}: ConversationItemProps) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const select = useSessionStore((state) => state.select);
+  const rename = useSessionStore((state) => state.rename);
+  const remove = useSessionStore((state) => state.remove);
+  const togglePin = useSessionStore((state) => state.togglePin);
+  const convertTemp = useSessionStore((state) => state.convertTemp);
+
+  const [is_menu_open, setMenuOpen] = useState(false);
+  const [is_rename_open, setRenameOpen] = useState(false);
+  const [is_delete_open, setDeleteOpen] = useState(false);
+  const [title_draft, setTitleDraft] = useState(conversation.title);
+  const long_press_timer = useRef<number | null>(null);
+  const suppress_click = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (long_press_timer.current !== null) {
+        window.clearTimeout(long_press_timer.current);
+      }
+    };
+  }, []);
+
+  function openConversation(): void {
+    select(conversation.id);
+    onNavigate?.();
+    navigate(`/chat/${conversation.id}`);
+  }
+
+  function handleClick(): void {
+    if (suppress_click.current) {
+      suppress_click.current = false;
+      return;
+    }
+    openConversation();
+  }
+
+  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (event.pointerType === "mouse") {
+      return;
+    }
+    suppress_click.current = false;
+    if (long_press_timer.current !== null) {
+      window.clearTimeout(long_press_timer.current);
+    }
+    long_press_timer.current = window.setTimeout(() => {
+      suppress_click.current = true;
+      setMenuOpen(true);
+    }, LONG_PRESS_MS);
+  }
+
+  function clearLongPress(): void {
+    if (long_press_timer.current !== null) {
+      window.clearTimeout(long_press_timer.current);
+      long_press_timer.current = null;
+    }
+  }
+
+  function handlePointerCancel(): void {
+    clearLongPress();
+  }
+
+  async function handleRename(): Promise<void> {
+    const next_title = title_draft.trim();
+    if (!next_title || next_title === conversation.title) {
+      setRenameOpen(false);
+      return;
+    }
+    await rename(conversation.id, next_title);
+    setRenameOpen(false);
+  }
+
+  async function handleDelete(): Promise<void> {
+    await remove(conversation.id);
+    setDeleteOpen(false);
+    if (location.pathname === `/chat/${conversation.id}`) {
+      navigate("/chat");
+    }
+  }
+
+  async function handleConvertTemp(): Promise<void> {
+    const new_id = await convertTemp(conversation.id);
+    if (new_id) {
+      navigate(`/chat/${new_id}`);
+    }
+  }
+
+  return (
+    <>
+      <div
+        role="button"
+        tabIndex={0}
+        aria-current={is_active ? "page" : undefined}
+        onClick={handleClick}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openConversation();
+          }
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerUp={clearLongPress}
+        onPointerLeave={clearLongPress}
+        onPointerCancel={handlePointerCancel}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMenuOpen(true);
+        }}
+        className={cn(
+          "group flex min-h-8 cursor-pointer select-none items-center gap-2 rounded-control px-2 py-1.5 text-[12.5px] text-[#3f444b]",
+          "hover:bg-white/70 hover:text-fg max-md:min-h-11",
+          is_active && "bg-bg font-medium text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]",
+        )}
+      >
+        <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
+        {conversation.isTemp ? (
+          <span className="shrink-0 rounded-full border border-line bg-canvas px-1.5 text-[10px] leading-4 text-muted">
+            临时
+          </span>
+        ) : null}
+        <span className="shrink-0 text-[10.5px] text-muted/80 max-md:hidden group-hover:hidden">
+          {formatRelativeTime(conversation.lastMessageAt)}
+        </span>
+
+        <DropdownMenu open={is_menu_open} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="会话操作"
+              onClick={(event) => event.stopPropagation()}
+              onPointerDown={(event) => event.stopPropagation()}
+              className={cn(
+                "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-canvas hover:text-fg",
+                "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100",
+              )}
+            >
+              <Ellipsis size={13} />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={4}>
+            {conversation.isTemp ? (
+              <DropdownMenuItem onSelect={() => void handleConvertTemp()}>
+                <ArrowUpRight size={14} />
+                转为正式
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem
+              onSelect={() => {
+                setTitleDraft(conversation.title);
+                setRenameOpen(true);
+              }}
+            >
+              <Pencil size={14} />
+              重命名
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void togglePin(conversation.id)}>
+              {conversation.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
+              {conversation.isPinned ? "取消置顶" : "置顶"}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator className="my-1 h-px bg-line" />
+            <DropdownMenuItem tone="danger" onSelect={() => setDeleteOpen(true)}>
+              <Trash size={14} />
+              删除
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      <Dialog open={is_rename_open} onOpenChange={setRenameOpen}>
+        <DialogContent>
+          <DialogHeader title="重命名会话" description="修改后立即生效。" />
+          <TextInput
+            value={title_draft}
+            autoFocus
+            placeholder="会话标题"
+            onChange={(event) => setTitleDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void handleRename();
+              }
+            }}
+          />
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setRenameOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!title_draft.trim()}
+              onClick={() => void handleRename()}
+            >
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={is_delete_open} onOpenChange={setDeleteOpen}>
+        <DialogContent>
+          <DialogHeader
+            title="删除会话"
+            description={`「${conversation.title}」及其全部消息将被删除，无法恢复。`}
+          />
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setDeleteOpen(false)}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={() => void handleDelete()}>
+              删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

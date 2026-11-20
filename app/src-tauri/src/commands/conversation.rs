@@ -1,0 +1,209 @@
+//! 会话管理命令。
+
+use tauri::State;
+
+use crate::error::{AppError, AppResult};
+use crate::session::conversation_tree;
+use crate::session::conversion;
+use crate::session::repository::{ConversationRepo, SqliteConversationRepo};
+use crate::session::session_registry::SessionRegistry;
+use crate::session::{derive_title_from_content, DEFAULT_CONVERSATION_TITLE};
+use crate::store::models::{ConversationSnapshot, ConversationSummary};
+use crate::store::conversation_store;
+use crate::AppState;
+
+use super::with_conversation_repo;
+
+fn resolve_title(title: Option<String>) -> String {
+    title
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_CONVERSATION_TITLE.to_string())
+}
+
+#[tauri::command]
+pub fn create_conversation(
+    state: State<'_, AppState>,
+    title: Option<String>,
+) -> AppResult<ConversationSummary> {
+    let title = resolve_title(title);
+    state
+        .db
+        .with_conn(|conn| conversation_store::create_conversation_in_db(conn, &title))
+}
+
+#[tauri::command]
+pub fn list_conversations(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> AppResult<Vec<ConversationSummary>> {
+    let keyword = query.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let mut summaries = state
+        .db
+        .with_conn(|conn| conversation_store::list_conversation_summaries(conn, keyword))?;
+    summaries.extend(state.temp_sessions.list_summaries(keyword)?);
+    Ok(summaries)
+}
+
+#[tauri::command]
+pub fn rename_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    title: String,
+) -> AppResult<ConversationSummary> {
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::InvalidInput("会话标题不能为空".into()));
+    }
+    if SessionRegistry::is_temp_id(&conversation_id) {
+        return state.temp_sessions.rename_session(&conversation_id, &title);
+    }
+    state.db.with_conn(|conn| {
+        conversation_store::rename_conversation_in_db(conn, &conversation_id, &title)?;
+        conversation_store::find_conversation_summary(conn, &conversation_id)?
+            .ok_or_else(|| AppError::NotFound(format!("会话 {conversation_id} 不存在")))
+    })
+}
+
+#[tauri::command]
+pub fn delete_conversation(state: State<'_, AppState>, conversation_id: String) -> AppResult<()> {
+    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+        conversation_tree::ensure_conversation_not_streaming(repo, &conversation_id)
+    })?;
+    if SessionRegistry::is_temp_id(&conversation_id) {
+        return state.temp_sessions.discard_session(&conversation_id);
+    }
+    state
+        .db
+        .with_conn(|conn| conversation_store::delete_conversation_in_db(conn, &conversation_id))
+}
+
+#[tauri::command]
+pub fn set_conversation_pinned(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    pinned: bool,
+) -> AppResult<ConversationSummary> {
+    if SessionRegistry::is_temp_id(&conversation_id) {
+        return state.temp_sessions.set_pinned(&conversation_id, pinned);
+    }
+    state.db.with_conn(|conn| {
+        conversation_store::set_conversation_pinned_in_db(conn, &conversation_id, pinned)?;
+        conversation_store::find_conversation_summary(conn, &conversation_id)?
+            .ok_or_else(|| AppError::NotFound(format!("会话 {conversation_id} 不存在")))
+    })
+}
+
+#[tauri::command]
+pub fn get_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> AppResult<ConversationSnapshot> {
+    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+        repo.load_snapshot(&conversation_id)
+    })
+}
+
+#[tauri::command]
+pub fn activate_node(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    node_id: String,
+) -> AppResult<ConversationSnapshot> {
+    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+        let leaf = conversation_tree::latest_leaf_of_branch(repo, &conversation_id, &node_id)?;
+        repo.set_active_node(&conversation_id, Some(&leaf.id))?;
+        repo.load_snapshot(&conversation_id)
+    })
+}
+
+#[tauri::command]
+pub fn edit_node(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    node_id: String,
+    content: String,
+) -> AppResult<ConversationSnapshot> {
+    if content.trim().is_empty() {
+        return Err(AppError::InvalidInput("节点内容不能为空".into()));
+    }
+    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+        conversation_tree::edit_node_copy_subtree(repo, &conversation_id, &node_id, &content)
+    })
+}
+
+#[tauri::command]
+pub fn delete_node(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    node_id: String,
+) -> AppResult<ConversationSnapshot> {
+    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+        conversation_tree::delete_node_subtree(repo, &conversation_id, &node_id)
+    })
+}
+
+#[tauri::command]
+pub fn create_temp_session(
+    state: State<'_, AppState>,
+    title: Option<String>,
+) -> AppResult<ConversationSnapshot> {
+    state.temp_sessions.create_session(title.as_deref())
+}
+
+#[tauri::command]
+pub fn convert_temp_session(
+    state: State<'_, AppState>,
+    temp_conversation_id: String,
+    title: Option<String>,
+) -> AppResult<ConversationSnapshot> {
+    let temp = state.temp_sessions.take_session(&temp_conversation_id)?;
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let title = title
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| temp.summary.title.clone());
+
+    let persisted = state.db.with_conn(|conn| -> AppResult<()> {
+        let tx = conn.transaction()?;
+        conversion::write_temp_conversation_into_db(&tx, &temp, &new_id, &title)?;
+        tx.commit()?;
+        Ok(())
+    });
+    if let Err(err) = persisted {
+        // 写库失败时内存会话原样保留，避免用户数据丢失。
+        state.temp_sessions.restore_session(temp);
+        return Err(err);
+    }
+
+    let repo = SqliteConversationRepo::new(&state.db);
+    repo.load_snapshot(&new_id)
+}
+
+#[tauri::command]
+pub fn discard_temp_session(
+    state: State<'_, AppState>,
+    temp_conversation_id: String,
+) -> AppResult<()> {
+    state.temp_sessions.discard_session(&temp_conversation_id)
+}
+
+/// 会话首条用户消息到达且标题仍为默认值时，用消息前 20 个字符作为标题。
+pub(crate) fn rename_default_conversation_title(
+    state: &AppState,
+    conversation_id: &str,
+    first_message: &str,
+) -> AppResult<()> {
+    with_conversation_repo(state, conversation_id, |repo| {
+        let summary = repo.load_summary(conversation_id)?;
+        if summary.title != DEFAULT_CONVERSATION_TITLE {
+            return Ok(());
+        }
+        let title = derive_title_from_content(first_message);
+        if title.is_empty() {
+            return Ok(());
+        }
+        repo.update_title(conversation_id, &title)
+    })
+}
+
