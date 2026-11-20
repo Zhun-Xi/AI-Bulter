@@ -1,10 +1,13 @@
 //! 模型配置仓储：默认项唯一性由事务保证；API Key 只以 `secret_ref` 的形式记录。
 
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
 use super::models::ModelConfigView;
+
+/// 与迁移默认值保持一致；新建配置未显式指定时使用。
+pub const DEFAULT_CONTEXT_WINDOW: i64 = 65536;
 
 #[derive(Debug, Clone)]
 pub struct ModelConfigRow {
@@ -16,6 +19,7 @@ pub struct ModelConfigRow {
     pub temperature: f64,
     pub max_tokens: Option<i64>,
     pub is_default: bool,
+    pub context_window: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -29,6 +33,7 @@ impl ModelConfigRow {
             model: self.model.clone(),
             temperature: self.temperature,
             max_tokens: self.max_tokens,
+            context_window: self.context_window,
             is_default: self.is_default,
             has_api_key: self.secret_ref.is_some(),
             created_at: self.created_at,
@@ -38,7 +43,7 @@ impl ModelConfigRow {
 }
 
 const CONFIG_COLUMNS: &str = "id, name, base_url, model, secret_ref, temperature, max_tokens, \
-     is_default, created_at, updated_at";
+     is_default, created_at, updated_at, context_window";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
     Ok(ModelConfigRow {
@@ -52,6 +57,7 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
         is_default: row.get::<_, i64>(7)? != 0,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        context_window: row.get(10)?,
     })
 }
 
@@ -110,8 +116,8 @@ pub fn insert_model_config(
     }
     tx.execute(
         "INSERT INTO model_configs \
-         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             row.id,
             row.name,
@@ -122,7 +128,8 @@ pub fn insert_model_config(
             row.max_tokens,
             if is_default { 1_i64 } else { 0_i64 },
             row.created_at,
-            row.updated_at
+            row.updated_at,
+            row.context_window
         ],
     )?;
     tx.commit()?;
@@ -136,7 +143,11 @@ pub fn update_model_config(
 ) -> AppResult<()> {
     let tx = conn.transaction()?;
     let exists = tx
-        .query_row("SELECT 1 FROM model_configs WHERE id = ?1", [&row.id], |_| Ok(()))
+        .query_row(
+            "SELECT 1 FROM model_configs WHERE id = ?1",
+            [&row.id],
+            |_| Ok(()),
+        )
         .optional()?
         .is_some();
     if !exists {
@@ -145,7 +156,7 @@ pub fn update_model_config(
     tx.execute(
         "UPDATE model_configs \
          SET name = ?2, base_url = ?3, model = ?4, secret_ref = COALESCE(?5, secret_ref), \
-             temperature = ?6, max_tokens = ?7, updated_at = ?8 \
+             temperature = ?6, max_tokens = ?7, updated_at = ?8, context_window = ?9 \
          WHERE id = ?1",
         params![
             row.id,
@@ -155,7 +166,8 @@ pub fn update_model_config(
             row.secret_ref,
             row.temperature,
             row.max_tokens,
-            row.updated_at
+            row.updated_at,
+            row.context_window
         ],
     )?;
     if make_default {
@@ -172,9 +184,11 @@ pub fn update_model_config(
 pub fn set_default_model_config(conn: &mut Connection, config_id: &str) -> AppResult<()> {
     let tx = conn.transaction()?;
     let exists = tx
-        .query_row("SELECT 1 FROM model_configs WHERE id = ?1", [config_id], |_| {
-            Ok(())
-        })
+        .query_row(
+            "SELECT 1 FROM model_configs WHERE id = ?1",
+            [config_id],
+            |_| Ok(()),
+        )
         .optional()?
         .is_some();
     if !exists {
@@ -227,7 +241,10 @@ pub fn delete_model_config_row(
 }
 
 fn clear_default_flag(tx: &Transaction<'_>) -> AppResult<()> {
-    tx.execute("UPDATE model_configs SET is_default = 0 WHERE is_default = 1", [])?;
+    tx.execute(
+        "UPDATE model_configs SET is_default = 0 WHERE is_default = 1",
+        [],
+    )?;
     Ok(())
 }
 
@@ -258,6 +275,7 @@ mod tests {
             temperature: 0.7,
             max_tokens: None,
             is_default: false,
+            context_window: DEFAULT_CONTEXT_WINDOW,
             created_at: updated_at,
             updated_at,
         }

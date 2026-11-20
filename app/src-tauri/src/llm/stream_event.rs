@@ -1,8 +1,18 @@
 //! 流式事件 DTO，与前端 `ChatStreamEvent` 一一对应。
+//!
+//! 事件只是通知：会话与工具轨迹的权威数据始终在后端节点上。
 
 use serde::Serialize;
 
-use crate::store::models::NodeStatus;
+use crate::store::models::{NodeStatus, ToolCallStatus, ToolCallView};
+
+/// 上下文压缩类型；本阶段只定义事件，压缩本身在后续任务接入。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContextCompactionKind {
+    Micro,
+    Summary,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -19,9 +29,40 @@ pub enum ChatStreamEvent {
         text: String,
     },
     #[serde(rename_all = "camelCase")]
+    ToolCallStarted {
+        tool_call_id: String,
+        server_id: String,
+        tool_name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolCallReady {
+        tool_call_id: String,
+        arguments_json: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolApprovalRequired {
+        tool_call_id: String,
+        server_id: String,
+        tool_name: String,
+        arguments_json: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolCallFinished {
+        tool_call_id: String,
+        status: ToolCallStatus,
+        result_preview: Option<String>,
+        error_message: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ContextCompacted {
+        kind: ContextCompactionKind,
+        saved_tokens: u64,
+    },
+    #[serde(rename_all = "camelCase")]
     Done {
         status: NodeStatus,
         content: String,
+        tool_calls: Vec<ToolCallView>,
     },
     Error {
         message: String,
@@ -50,13 +91,68 @@ mod tests {
         let done = serde_json::to_value(ChatStreamEvent::Done {
             status: NodeStatus::Interrupted,
             content: "半截".into(),
+            tool_calls: Vec::new(),
         })
         .unwrap();
         assert_eq!(done["type"], "done");
         assert_eq!(done["status"], "interrupted");
+        assert_eq!(done["toolCalls"], serde_json::json!([]));
 
         let delta = serde_json::to_value(ChatStreamEvent::Delta { text: "x".into() }).unwrap();
         assert_eq!(delta["type"], "delta");
         assert_eq!(delta["text"], "x");
+    }
+
+    #[test]
+    fn tool_events_serialize_as_specified() {
+        let started = serde_json::to_value(ChatStreamEvent::ToolCallStarted {
+            tool_call_id: "call_1".into(),
+            server_id: "builtin-echo".into(),
+            tool_name: "echo".into(),
+        })
+        .unwrap();
+        assert_eq!(started["type"], "toolCallStarted");
+        assert_eq!(started["toolCallId"], "call_1");
+        assert_eq!(started["serverId"], "builtin-echo");
+        assert_eq!(started["toolName"], "echo");
+
+        let ready = serde_json::to_value(ChatStreamEvent::ToolCallReady {
+            tool_call_id: "call_1".into(),
+            arguments_json: "{\"text\":\"hi\"}".into(),
+        })
+        .unwrap();
+        assert_eq!(ready["type"], "toolCallReady");
+        assert_eq!(ready["argumentsJson"], "{\"text\":\"hi\"}");
+
+        let required = serde_json::to_value(ChatStreamEvent::ToolApprovalRequired {
+            tool_call_id: "call_1".into(),
+            server_id: "builtin-echo".into(),
+            tool_name: "echo".into(),
+            arguments_json: "{}".into(),
+        })
+        .unwrap();
+        assert_eq!(required["type"], "toolApprovalRequired");
+        assert_eq!(required["toolCallId"], "call_1");
+
+        let finished = serde_json::to_value(ChatStreamEvent::ToolCallFinished {
+            tool_call_id: "call_1".into(),
+            status: ToolCallStatus::Denied,
+            result_preview: None,
+            error_message: Some("用户拒绝".into()),
+        })
+        .unwrap();
+        assert_eq!(finished["type"], "toolCallFinished");
+        assert_eq!(finished["status"], "denied");
+        assert!(finished["resultPreview"].is_null());
+        assert_eq!(finished["errorMessage"], "用户拒绝");
+
+        let compacted = serde_json::to_value(ChatStreamEvent::ContextCompacted {
+            kind: ContextCompactionKind::Summary,
+            saved_tokens: 128,
+        })
+        .unwrap();
+        assert_eq!(compacted["type"], "contextCompacted");
+        assert_eq!(compacted["kind"], "summary");
+        assert_eq!(compacted["savedTokens"], 128);
     }
 }

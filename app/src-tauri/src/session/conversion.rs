@@ -1,12 +1,12 @@
 //! 临时会话转正式会话：在调用方的事务里一次性写入会话与全部节点。
 
-use rusqlite::{params, Transaction};
+use rusqlite::{Transaction, params};
 
 use crate::error::AppResult;
 use crate::store::node_store;
 
-use super::temp_session_store::TempConversation;
 use super::now_millis;
+use super::temp_session_store::TempConversation;
 
 pub fn write_temp_conversation_into_db(
     tx: &Transaction<'_>,

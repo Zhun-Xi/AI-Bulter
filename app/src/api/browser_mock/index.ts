@@ -1,6 +1,7 @@
 import { app_command_handlers } from "./app_mock";
 import { chat_command_handlers } from "./chat_mock";
 import { conversation_command_handlers } from "./conversation_mock";
+import { mcp_command_handlers } from "./mcp_mock";
 import { createMockError } from "./mock_state";
 import { model_config_command_handlers } from "./model_config_mock";
 import type { MockArgs, MockHandler } from "./mock_state";
@@ -13,6 +14,7 @@ const COMMAND_HANDLERS: Record<string, MockHandler> = {
   ...conversation_command_handlers,
   ...chat_command_handlers,
   ...model_config_command_handlers,
+  ...mcp_command_handlers,
   ...app_command_handlers,
 };
 

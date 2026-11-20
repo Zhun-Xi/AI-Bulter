@@ -19,6 +19,9 @@ pub enum AppError {
     GenerationInProgress,
     #[error("模型请求失败: {0}")]
     Llm(String),
+    /// MCP 连接、列工具或调工具失败。与 `Llm` 分开便于前端区分错误来源。
+    #[error("MCP 操作失败: {0}")]
+    Mcp(String),
     #[error("文件读写失败: {0}")]
     Io(#[from] std::io::Error),
     #[error("数据库操作失败: {0}")]
@@ -37,6 +40,7 @@ impl AppError {
             AppError::NotConfigured => "notConfigured",
             AppError::GenerationInProgress => "generationInProgress",
             AppError::Llm(_) => "llmError",
+            AppError::Mcp(_) => "mcpError",
             AppError::Io(_) => "ioError",
             AppError::Db(_) => "dbError",
             AppError::Secret(_) => "secretError",

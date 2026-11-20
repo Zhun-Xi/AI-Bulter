@@ -5,10 +5,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::error::{AppError, AppResult};
 use crate::store::models::{
-    shorten_preview, ConversationNode, ConversationSnapshot, ConversationSummary,
+    ConversationNode, ConversationSnapshot, ConversationSummary, shorten_preview,
 };
 
-use super::{now_millis, DEFAULT_CONVERSATION_TITLE, TEMP_ID_PREFIX};
+use super::{DEFAULT_CONVERSATION_TITLE, TEMP_ID_PREFIX, now_millis};
 
 #[derive(Debug, Clone)]
 pub struct TempConversation {
@@ -300,6 +300,7 @@ pub fn to_snapshot(session: &TempConversation) -> ConversationSnapshot {
         conversation: session.summary.clone(),
         nodes: session.nodes.clone(),
         active_node_id: session.active_node_id.clone(),
+        pending_approval: None,
     }
 }
 

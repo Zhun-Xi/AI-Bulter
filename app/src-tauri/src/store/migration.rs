@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 2;
+pub const LATEST_SCHEMA_VERSION: i32 = 3;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -12,6 +12,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
         2,
         include_str!("../../migrations/0002_add_node_status_check.sql"),
     ),
+    (3, include_str!("../../migrations/0003_agent_core.sql")),
 ];
 
 /// 幂等迁移：已执行过的版本会跳过。
@@ -70,9 +71,40 @@ mod tests {
                     "conversation_nodes",
                     "model_configs",
                     "app_settings",
+                    "mcp_servers",
+                    "tool_approval_rules",
                 ] {
                     assert!(table_exists(conn, table), "表 {table} 不存在");
                 }
+
+                // 内置 Echo 随迁移预置且默认停用。
+                let (name, transport_json, enabled, is_builtin): (String, String, i64, i64) = conn
+                    .query_row(
+                        "SELECT name, transport_json, enabled, is_builtin \
+                         FROM mcp_servers WHERE id = 'builtin-echo'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )?;
+                assert_eq!(name, "内置 Echo（联调）");
+                assert_eq!(
+                    transport_json,
+                    "{\"kind\":\"builtin\",\"provider\":\"echo\"}"
+                );
+                assert_eq!(enabled, 0, "内置 Echo 默认应停用");
+                assert_eq!(is_builtin, 1);
+
+                // 旧配置行拿到新列的默认上下文窗口。
+                conn.execute(
+                    "INSERT INTO model_configs (id, name, base_url, model, created_at, updated_at) \
+                     VALUES ('cfg1', '配置', 'https://api.example.com/v1', 'test-model', 1, 1)",
+                    [],
+                )?;
+                let context_window: i64 = conn.query_row(
+                    "SELECT context_window FROM model_configs WHERE id = 'cfg1'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(context_window, 65536);
                 Ok(())
             })
             .expect("迁移执行失败");
@@ -154,5 +186,50 @@ mod tests {
                 Ok(())
             })
             .expect("v1 库升级失败");
+    }
+
+    #[test]
+    fn migration_0003_adds_agent_tables_to_v2_database() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                // 模拟已发布的 v2 库：0001 + 0002，版本停在 2。
+                conn.execute_batch(include_str!("../../migrations/0001_init.sql"))?;
+                conn.execute_batch(include_str!(
+                    "../../migrations/0002_add_node_status_check.sql"
+                ))?;
+                conn.pragma_update(None, "user_version", 2)?;
+                conn.execute(
+                    "INSERT INTO model_configs (id, name, base_url, model, created_at, updated_at) \
+                     VALUES ('cfg1', '旧配置', 'https://api.example.com/v1', 'old-model', 1, 1)",
+                    [],
+                )?;
+
+                run_migrations(conn)?;
+                run_migrations(conn)?;
+
+                let version: i32 =
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                assert_eq!(version, LATEST_SCHEMA_VERSION);
+
+                // 原有配置保留，新列取默认值。
+                let (name, context_window): (String, i64) = conn.query_row(
+                    "SELECT name, context_window FROM model_configs WHERE id = 'cfg1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(name, "旧配置");
+                assert_eq!(context_window, 65536);
+
+                // 重复执行不会重复预置内置 Echo。
+                let echo_count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM mcp_servers WHERE id = 'builtin-echo'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(echo_count, 1);
+                Ok(())
+            })
+            .expect("v2 库升级失败");
     }
 }

@@ -6,20 +6,18 @@ import { MessageItem } from "./message_item";
 
 export interface MessageListProps {
   model_config_id: string | null;
-  is_demo_tool_enabled: boolean;
 }
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
 
 /** 仅渲染活跃分支：活跃节点回溯到根。 */
-export function MessageList({
-  model_config_id,
-  is_demo_tool_enabled,
-}: MessageListProps) {
+export function MessageList({ model_config_id }: MessageListProps) {
   const nodes = useChatStore((state) => state.nodes);
   const active_node_id = useChatStore((state) => state.active_node_id);
   const is_loading = useChatStore((state) => state.is_loading);
   const is_generating = useChatStore((state) => state.is_generating);
+  const pending_approval = useChatStore((state) => state.pending_approval);
+  const resolveToolApproval = useChatStore((state) => state.resolveToolApproval);
 
   const active_path = useMemo(
     () => selectActivePath({ nodes, active_node_id }),
@@ -79,7 +77,8 @@ export function MessageList({
               node={node}
               is_generating={is_generating}
               model_config_id={model_config_id}
-              is_demo_tool_enabled={is_demo_tool_enabled}
+              pending_approval={pending_approval}
+              on_resolve_approval={resolveToolApproval}
             />
           ))
         )}

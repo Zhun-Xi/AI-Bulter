@@ -1,6 +1,6 @@
 /**
  * 与 Rust DTO 一一对应的领域类型。
- * Rust 侧统一使用 `#[serde(rename_all = "camelCase")]`（枚举 origin 为 snake_case）。
+ * Rust 侧统一使用 `#[serde(rename_all = "camelCase")]`（枚举 origin / tool status 为 snake_case）。
  */
 
 export type ChatRole = "user" | "assistant" | "tool" | "system";
@@ -9,12 +9,42 @@ export type NodeStatus = "complete" | "streaming" | "interrupted" | "error";
 
 export type NodeOrigin = "generated" | "edited_copy" | "copied" | "regenerated";
 
-export interface ToolCallPreview {
+/** 工具调用在助手节点内的执行状态，与后端 `ToolCallStatus` 一致。 */
+export type ToolCallStatus =
+  | "running"
+  | "awaiting_approval"
+  | "success"
+  | "error"
+  | "denied"
+  | "cancelled";
+
+/** 助手节点内嵌的一次工具调用轨迹。 */
+export interface ToolCallView {
   id: string;
-  name: string;
+  serverId: string;
+  /** 服务器上报的原始工具名。 */
+  toolName: string;
+  /** 发给模型的规范化工具名。 */
+  modelName: string;
   argumentsJson: string;
+  status: ToolCallStatus;
   resultPreview: string | null;
+  errorMessage: string | null;
+  startedAt: number;
+  finishedAt: number | null;
 }
+
+/** 待审批的工具调用；后端凭 `requestId + toolCallId` 唤醒 Agent 循环。 */
+export interface ToolApprovalRequest {
+  requestId: string;
+  toolCallId: string;
+  conversationId: string;
+  serverId: string;
+  toolName: string;
+  argumentsJson: string;
+}
+
+export type ToolApprovalDecision = "allow_once" | "always_allow" | "deny";
 
 export interface ConversationNode {
   id: string;
@@ -27,7 +57,7 @@ export interface ConversationNode {
   errorMessage: string | null;
   origin: NodeOrigin;
   copiedFromNodeId: string | null;
-  toolCalls: ToolCallPreview[];
+  toolCalls: ToolCallView[];
   createdAt: number;
   updatedAt: number;
   seq: number;
@@ -50,6 +80,8 @@ export interface ConversationSnapshot {
   conversation: ConversationSummary;
   nodes: ConversationNode[];
   activeNodeId: string | null;
+  /** 刷新页面后据此恢复待审批卡片；非生成中的会话恒为 null。 */
+  pendingApproval: ToolApprovalRequest | null;
 }
 
 export interface ModelConfigView {
@@ -59,6 +91,7 @@ export interface ModelConfigView {
   model: string;
   temperature: number;
   maxTokens: number | null;
+  contextWindow: number;
   isDefault: boolean;
   hasApiKey: boolean;
   createdAt: number;
@@ -73,6 +106,7 @@ export interface ModelConfigInput {
   apiKey?: string | null;
   temperature?: number | null;
   maxTokens?: number | null;
+  contextWindow?: number | null;
   isDefault?: boolean | null;
 }
 
@@ -88,6 +122,49 @@ export interface AppMeta {
   platform: string;
 }
 
+/** MCP 传输配置；`kind` 与外层字段一起序列化。 */
+export interface McpKeyValue {
+  name: string;
+  value: string;
+}
+
+export type McpTransport =
+  | { kind: "stdio"; command: string; args: string[]; env: McpKeyValue[] }
+  | { kind: "http"; url: string; headers: McpKeyValue[] }
+  | { kind: "builtin"; provider: string };
+
+export interface McpServerView {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  enabled: boolean;
+  isBuiltin: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface McpServerInput {
+  id?: string | null;
+  name: string;
+  transport: McpTransport;
+  enabled?: boolean | null;
+}
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+}
+
+export interface McpServerTestResult {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  tools: McpToolInfo[];
+}
+
+export type ContextCompactionKind = "micro" | "summary";
+
+/** 流式事件：字段名与后端 `ChatStreamEvent` 的 camelCase 序列化一致。 */
 export type ChatStreamEvent =
   | {
       type: "started";
@@ -97,5 +174,27 @@ export type ChatStreamEvent =
       assistantNodeId: string;
     }
   | { type: "delta"; text: string }
-  | { type: "done"; status: NodeStatus; content: string }
+  | {
+      type: "toolCallStarted";
+      toolCallId: string;
+      serverId: string;
+      toolName: string;
+    }
+  | { type: "toolCallReady"; toolCallId: string; argumentsJson: string }
+  | {
+      type: "toolApprovalRequired";
+      toolCallId: string;
+      serverId: string;
+      toolName: string;
+      argumentsJson: string;
+    }
+  | {
+      type: "toolCallFinished";
+      toolCallId: string;
+      status: ToolCallStatus;
+      resultPreview: string | null;
+      errorMessage: string | null;
+    }
+  | { type: "contextCompacted"; kind: ContextCompactionKind; savedTokens: number }
+  | { type: "done"; status: NodeStatus; content: string; toolCalls: ToolCallView[] }
   | { type: "error"; message: string };

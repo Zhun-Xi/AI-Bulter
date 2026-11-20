@@ -1,10 +1,10 @@
 //! 会话节点仓储：纯 SQL，不做业务编排。
 
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
-use super::models::{ChatRole, ConversationNode, NodeOrigin, NodeStatus, ToolCallPreview};
+use super::models::{ChatRole, ConversationNode, NodeOrigin, NodeStatus, ToolCallView};
 
 const NODE_COLUMNS: &str = "id, conversation_id, parent_id, role, content, status, origin, \
     copied_from_node_id, tool_calls, generation_meta, created_at, updated_at, seq";
@@ -34,7 +34,7 @@ fn map_node(row: &Row<'_>) -> rusqlite::Result<ConversationNode> {
         status: NodeStatus::from_db(&status_text).ok_or_else(|| invalid_text(5, "status"))?,
         origin: NodeOrigin::from_db(&origin_text).ok_or_else(|| invalid_text(6, "origin"))?,
         copied_from_node_id: row.get(7)?,
-        tool_calls: serde_json::from_str::<Vec<ToolCallPreview>>(&tool_calls_text).unwrap_or_default(),
+        tool_calls: serde_json::from_str::<Vec<ToolCallView>>(&tool_calls_text).unwrap_or_default(),
         error_message,
         generation_meta,
         created_at: row.get(10)?,
@@ -98,7 +98,9 @@ pub fn find_node_by_id(
     conversation_id: &str,
     node_id: &str,
 ) -> AppResult<Option<ConversationNode>> {
-    let sql = format!("SELECT {NODE_COLUMNS} FROM conversation_nodes WHERE conversation_id = ?1 AND id = ?2");
+    let sql = format!(
+        "SELECT {NODE_COLUMNS} FROM conversation_nodes WHERE conversation_id = ?1 AND id = ?2"
+    );
     Ok(conn
         .query_row(&sql, params![conversation_id, node_id], map_node)
         .optional()?)

@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
-import type { ConversationNode } from "@/types/domain";
+import type {
+  ConversationNode,
+  ToolApprovalDecision,
+  ToolApprovalRequest,
+} from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { BranchSwitcher } from "./branch_switcher";
 import { MessageActions } from "./message_actions";
@@ -9,7 +13,8 @@ export interface MessageItemProps {
   node: ConversationNode;
   is_generating: boolean;
   model_config_id: string | null;
-  is_demo_tool_enabled: boolean;
+  pending_approval: ToolApprovalRequest | null;
+  on_resolve_approval: (decision: ToolApprovalDecision) => Promise<boolean>;
 }
 
 /** 单条消息：内容块 + 标签 + 工具卡片 + 分支切换 + 悬浮操作区。 */
@@ -17,12 +22,15 @@ export function MessageItem({
   node,
   is_generating,
   model_config_id,
-  is_demo_tool_enabled,
+  pending_approval,
+  on_resolve_approval,
 }: MessageItemProps) {
   const is_user = node.role === "user";
   const is_assistant = node.role === "assistant";
   const is_streaming = node.status === "streaming";
   const has_content = node.content.trim().length > 0;
+  const has_tool_calls = node.toolCalls.length > 0;
+  const has_error_message = node.status === "error" && Boolean(node.errorMessage);
 
   return (
     <div
@@ -53,10 +61,10 @@ export function MessageItem({
         >
           {has_content ? (
             <p className="whitespace-pre-wrap break-words">{node.content}</p>
-          ) : node.status === "error" && node.errorMessage ? null : (
+          ) : has_error_message || has_tool_calls ? null : (
             <EmptyContentLabel node={node} />
           )}
-          {node.status === "error" && node.errorMessage ? (
+          {has_error_message ? (
             <p
               className={cn(
                 "whitespace-pre-wrap break-words text-[12.5px] text-danger",
@@ -75,7 +83,15 @@ export function MessageItem({
         </div>
 
         {node.toolCalls.map((tool_call) => (
-          <ToolCallCard key={tool_call.id} tool_call={tool_call} />
+          <ToolCallCard
+            key={tool_call.id}
+            tool_call={tool_call}
+            on_resolve_approval={
+              pending_approval?.toolCallId === tool_call.id
+                ? on_resolve_approval
+                : undefined
+            }
+          />
         ))}
 
         <div
@@ -102,7 +118,6 @@ export function MessageItem({
             node={node}
             is_generating={is_generating}
             model_config_id={model_config_id}
-            is_demo_tool_enabled={is_demo_tool_enabled}
           />
         </div>
       </div>

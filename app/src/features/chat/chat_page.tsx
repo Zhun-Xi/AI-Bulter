@@ -13,15 +13,12 @@ import { useSessionStore } from "@/stores/session_store";
 import { BranchTreeDialog } from "./branch_tree_dialog";
 import { ChatComposer } from "./chat_composer";
 import { ChatHeader } from "./chat_header";
-import { createDemoToolCall } from "./demo_tool_call";
 import { MessageList } from "./message_list";
 
 const NO_MODEL_MESSAGE = "尚未配置可用的模型，请先在设置中完成模型配置。";
 
 interface ComposerBindingProps {
   is_generating: boolean;
-  is_demo_tool_enabled: boolean;
-  on_toggle_demo_tool: (enabled: boolean) => void;
   on_stop: () => void;
   configs: ModelConfigView[];
   selected_config_id: string | null;
@@ -53,7 +50,6 @@ export function ChatPage() {
   const resetDraftMode = useComposeDraftStore((state) => state.resetDraftMode);
 
   const [selected_config_id, setSelectedConfigId] = useState<string | null>(null);
-  const [is_demo_tool_enabled, setDemoToolEnabled] = useState(false);
   const [is_branch_tree_open, setBranchTreeOpen] = useState(false);
 
   useEffect(() => {
@@ -147,8 +143,6 @@ export function ChatPage() {
 
   const composer_binding: ComposerBindingProps = {
     is_generating,
-    is_demo_tool_enabled,
-    on_toggle_demo_tool: setDemoToolEnabled,
     on_stop: () => void stopGeneration(),
     configs,
     selected_config_id,
@@ -158,7 +152,6 @@ export function ChatPage() {
   async function handleSend(content: string): Promise<boolean> {
     return sendMessage(content, {
       modelConfigId: selected_config_id,
-      demoToolCall: is_demo_tool_enabled ? createDemoToolCall() : null,
     });
   }
 
@@ -166,7 +159,6 @@ export function ChatPage() {
     return useChatStore.getState().sendMessage(content, {
       isTemp: draft_mode === "temp",
       modelConfigId: selected_config_id,
-      demoToolCall: is_demo_tool_enabled ? createDemoToolCall() : null,
     });
   }
 
@@ -241,10 +233,7 @@ export function ChatPage() {
           />
         </div>
       ) : is_loading ? (
-        <MessageList
-          model_config_id={selected_config_id}
-          is_demo_tool_enabled={is_demo_tool_enabled}
-        />
+        <MessageList model_config_id={selected_config_id} />
       ) : !has_messages ? (
         <ChatHero
           on_send={handleSend}
@@ -253,10 +242,7 @@ export function ChatPage() {
         />
       ) : (
         <>
-          <MessageList
-            model_config_id={selected_config_id}
-            is_demo_tool_enabled={is_demo_tool_enabled}
-          />
+          <MessageList model_config_id={selected_config_id} />
           <div
             className="shrink-0"
             style={{ paddingBottom: "env(safe-area-inset-bottom)" }}

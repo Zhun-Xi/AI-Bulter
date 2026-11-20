@@ -18,7 +18,6 @@ import {
 } from "@/shared/ui/dropdown_menu";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
-import { createDemoToolCall } from "./demo_tool_call";
 import { DeleteMessageDialog } from "./delete_message_dialog";
 import { EditMessageDialog } from "./edit_message_dialog";
 
@@ -26,7 +25,6 @@ export interface MessageActionsProps {
   node: ConversationNode;
   is_generating: boolean;
   model_config_id: string | null;
-  is_demo_tool_enabled: boolean;
 }
 
 /** 消息悬浮操作区：复制、编辑、重新生成与删除。 */
@@ -34,7 +32,6 @@ export function MessageActions({
   node,
   is_generating,
   model_config_id,
-  is_demo_tool_enabled,
 }: MessageActionsProps) {
   const nodes = useChatStore((state) => state.nodes);
   const editNode = useChatStore((state) => state.editNode);
@@ -98,7 +95,6 @@ export function MessageActions({
 
   function handleRegenerate(): void {
     void regenerateMessage(node.id, {
-      demoToolCall: is_demo_tool_enabled ? createDemoToolCall() : null,
       modelConfigId: model_config_id,
     });
   }

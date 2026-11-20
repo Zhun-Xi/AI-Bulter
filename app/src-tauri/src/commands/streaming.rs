@@ -1,42 +1,37 @@
 //! 流式对话命令：发送、重新生成、停止。
 //!
-//! 约束：绝不在 `.await` 期间持有数据库锁。树操作是同步短事务，
-//! 网络流式结束后再次取锁一次性落库。
+//! 命令层只做校验、会话/节点准备与事件通道接线；真正的多轮工具循环在
+//! `agent::agent_loop`。约束：绝不在 `.await` 期间持有数据库锁。
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
-use futures_util::StreamExt;
-use tauri::ipc::Channel;
 use tauri::State;
+use tauri::ipc::Channel;
 
+use crate::AppState;
+use crate::agent::agent_loop::{AgentModel, AgentRun, run_agent};
+use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::error::{AppError, AppResult};
 use crate::llm::openai_compatible::OpenAiCompatibleProvider;
-use crate::llm::prompt_builder;
-use crate::llm::provider::{ChatProvider, ChatRequest};
+use crate::llm::provider::ChatProvider;
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::conversation_tree;
-use crate::session::generation_registry::GenerationRegistry;
-use crate::session::now_millis;
 use crate::store::model_config_store;
-use crate::store::models::{ConversationNode, NodeStatus, ToolCallPreview};
-use crate::AppState;
+use crate::store::models::ConversationNode;
+use crate::store::tool_approval_store;
 
 use super::conversation::rename_default_conversation_title;
 use super::with_conversation_repo;
 
 struct ActiveModel {
+    id: String,
     base_url: String,
     model: String,
     api_key: String,
     temperature: f64,
     max_tokens: Option<i64>,
+    context_window: i64,
 }
 
-fn resolve_active_model(
-    state: &AppState,
-    model_config_id: Option<&str>,
-) -> AppResult<ActiveModel> {
+fn resolve_active_model(state: &AppState, model_config_id: Option<&str>) -> AppResult<ActiveModel> {
     let config = match model_config_id {
         Some(config_id) => state
             .db
@@ -52,34 +47,42 @@ fn resolve_active_model(
         .get_api_key(&config.id)?
         .ok_or(AppError::NotConfigured)?;
     Ok(ActiveModel {
+        id: config.id,
         base_url: config.base_url,
         model: config.model,
         api_key,
         temperature: config.temperature,
         max_tokens: config.max_tokens,
+        context_window: config.context_window,
     })
 }
 
-struct StreamingTask<'a> {
-    state: &'a AppState,
-    provider: &'a OpenAiCompatibleProvider,
-    conversation_id: &'a str,
-    request_id: &'a str,
-    request: ChatRequest,
+impl ActiveModel {
+    fn into_agent_model(self) -> AgentModel {
+        AgentModel {
+            model: self.model,
+            temperature: self.temperature,
+            max_tokens: self.max_tokens,
+            context_window: self.context_window,
+            model_config_id: self.id,
+        }
+    }
+}
+
+struct AgentRunParams {
+    conversation_id: String,
+    request_id: String,
     node: ConversationNode,
-    stop_flag: Arc<AtomicBool>,
-    on_event: &'a Channel<ChatStreamEvent>,
-    demo_tool_call: Option<ToolCallPreview>,
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     state: State<'_, AppState>,
     conversation_id: Option<String>,
     content: String,
     request_id: String,
     is_temp: Option<bool>,
-    demo_tool_call: Option<ToolCallPreview>,
     on_event: Channel<ChatStreamEvent>,
     model_config_id: Option<String>,
 ) -> AppResult<()> {
@@ -108,7 +111,7 @@ pub async fn send_message(
         }
     });
     // 按会话互斥：同一会话的校验、注册与首个节点写入串行化。
-    let stop_flag = app_state.generation.register(&request_id, &target_id)?;
+    let cancel = app_state.generation.register(&request_id, &target_id)?;
 
     let prepared = prepare_send_exchange(
         app_state,
@@ -117,7 +120,7 @@ pub async fn send_message(
         is_temp,
         &content,
     );
-    let (conversation_id, user_node, assistant_node, context) = match prepared {
+    let (conversation_id, user_node, assistant_node) = match prepared {
         Ok(value) => value,
         Err(err) => {
             app_state.generation.remove(&request_id);
@@ -129,6 +132,10 @@ pub async fn send_message(
     {
         tracing::warn!(conversation_id = %conversation_id, error = %err, "更新会话标题失败");
     }
+    // 追加消息改变了活跃路径，旧摘要不再适用。
+    app_state
+        .compaction_cache
+        .invalidate_conversation(&conversation_id);
 
     let _ = on_event.send(ChatStreamEvent::Started {
         request_id: request_id.clone(),
@@ -137,24 +144,19 @@ pub async fn send_message(
         assistant_node_id: assistant_node.id.clone(),
     });
 
-    let task = StreamingTask {
-        state: app_state,
-        provider: &provider,
-        conversation_id: &conversation_id,
-        request_id: &request_id,
-        request: ChatRequest {
-            model: model.model,
-            messages: prompt_builder::build_chat_messages(&context),
-            temperature: model.temperature,
-            max_tokens: model.max_tokens,
-            stream: true,
+    let result = run_agent_cli(
+        app_state,
+        &provider,
+        AgentRunParams {
+            conversation_id,
+            request_id: request_id.clone(),
+            node: assistant_node,
         },
-        node: assistant_node,
-        stop_flag,
-        on_event: &on_event,
-        demo_tool_call,
-    };
-    let result = run_streaming(task).await;
+        model.into_agent_model(),
+        cancel,
+        &on_event,
+    )
+    .await;
     // 终态事件发送前已释放占用；这里兜底落库失败等提前返回的路径。
     app_state.generation.remove(&request_id);
     result
@@ -167,12 +169,12 @@ fn prepare_send_exchange(
     target_id: &str,
     is_temp: bool,
     content: &str,
-) -> AppResult<(String, ConversationNode, ConversationNode, Vec<ConversationNode>)> {
+) -> AppResult<(String, ConversationNode, ConversationNode)> {
     if let Some(conversation_id) = existing_id {
         return with_conversation_repo(state, conversation_id, |repo| {
-            let (user, assistant, context) =
+            let (user, assistant, _context) =
                 conversation_tree::append_exchange(repo, conversation_id, content)?;
-            Ok((conversation_id.to_string(), user, assistant, context))
+            Ok((conversation_id.to_string(), user, assistant))
         });
     }
 
@@ -191,7 +193,7 @@ fn prepare_send_exchange(
             &nodes,
             Some(&assistant.id),
         )?;
-        return Ok((target_id.to_string(), user, assistant, nodes));
+        return Ok((target_id.to_string(), user, assistant));
     }
     state.db.with_conn(|conn| {
         crate::store::conversation_store::create_conversation_with_nodes_in_db(
@@ -202,7 +204,7 @@ fn prepare_send_exchange(
             Some(&assistant.id),
         )
     })?;
-    Ok((target_id.to_string(), user, assistant, nodes))
+    Ok((target_id.to_string(), user, assistant))
 }
 
 #[tauri::command]
@@ -211,7 +213,6 @@ pub async fn regenerate_message(
     conversation_id: String,
     assistant_node_id: String,
     request_id: String,
-    demo_tool_call: Option<ToolCallPreview>,
     on_event: Channel<ChatStreamEvent>,
     model_config_id: Option<String>,
 ) -> AppResult<()> {
@@ -219,20 +220,25 @@ pub async fn regenerate_message(
     let model = resolve_active_model(app_state, model_config_id.as_deref())?;
     let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
 
-    let stop_flag = app_state.generation.register(&request_id, &conversation_id)?;
+    let cancel = app_state
+        .generation
+        .register(&request_id, &conversation_id)?;
     let prepared = with_conversation_repo(app_state, &conversation_id, |repo| {
         let node =
             conversation_tree::regenerate_sibling(repo, &conversation_id, &assistant_node_id)?;
-        let context = conversation_tree::load_context_path(repo, &conversation_id)?;
-        Ok((node, context))
+        Ok(node)
     });
-    let (assistant_node, context) = match prepared {
-        Ok(value) => value,
+    let assistant_node = match prepared {
+        Ok(node) => node,
         Err(err) => {
             app_state.generation.remove(&request_id);
             return Err(err);
         }
     };
+    // 重新生成了新分支，旧摘要不再适用。
+    app_state
+        .compaction_cache
+        .invalidate_conversation(&conversation_id);
 
     let _ = on_event.send(ChatStreamEvent::Started {
         request_id: request_id.clone(),
@@ -241,27 +247,43 @@ pub async fn regenerate_message(
         assistant_node_id: assistant_node.id.clone(),
     });
 
-    let task = StreamingTask {
-        state: app_state,
-        provider: &provider,
-        conversation_id: &conversation_id,
-        request_id: &request_id,
-        request: ChatRequest {
-            model: model.model,
-            messages: prompt_builder::build_chat_messages(&context),
-            temperature: model.temperature,
-            max_tokens: model.max_tokens,
-            stream: true,
+    let result = run_agent_cli(
+        app_state,
+        &provider,
+        AgentRunParams {
+            conversation_id: conversation_id.clone(),
+            request_id: request_id.clone(),
+            node: assistant_node,
         },
-        node: assistant_node,
-        stop_flag,
-        on_event: &on_event,
-        demo_tool_call,
-    };
-    let result = run_streaming(task).await;
+        model.into_agent_model(),
+        cancel,
+        &on_event,
+    )
+    .await;
     // 终态事件发送前已释放占用；这里兜底落库失败等提前返回的路径。
     app_state.generation.remove(&request_id);
     result
+}
+
+async fn run_agent_cli(
+    state: &AppState,
+    provider: &dyn ChatProvider,
+    params: AgentRunParams,
+    model: AgentModel,
+    cancel: tokio_util::sync::CancellationToken,
+    on_event: &Channel<ChatStreamEvent>,
+) -> AppResult<()> {
+    run_agent(AgentRun {
+        state,
+        provider,
+        conversation_id: params.conversation_id,
+        request_id: params.request_id,
+        node: params.node,
+        model,
+        cancel,
+        sink: on_event,
+    })
+    .await
 }
 
 #[tauri::command]
@@ -269,102 +291,34 @@ pub fn stop_generation(state: State<'_, AppState>, request_id: String) -> AppRes
     if !state.generation.request_stop(&request_id) {
         tracing::debug!(request_id = %request_id, "停止请求对应的生成任务不存在");
     }
+    // 审批等待与工具执行都以取消令牌为准；这里同步解除待审批的 oneshot。
+    state.approvals.cancel_request(&request_id);
     Ok(())
 }
 
-async fn run_streaming(mut task: StreamingTask<'_>) -> AppResult<()> {
-    let mut content = String::new();
-    let mut failure: Option<String> = None;
-    let mut stopped = false;
-
-    match task.provider.send_stream(task.request.clone()).await {
-        Ok(mut stream) => loop {
-            if task.stop_flag.load(Ordering::SeqCst) {
-                stopped = true;
-                break;
-            }
-            match stream.next().await {
-                Some(Ok(text)) => {
-                    if text.is_empty() {
-                        continue;
-                    }
-                    content.push_str(&text);
-                    let _ = task.on_event.send(ChatStreamEvent::Delta { text });
-                }
-                Some(Err(err)) => {
-                    failure = Some(err.to_string());
-                    break;
-                }
-                None => break,
-            }
-        },
-        Err(err) => failure = Some(err.to_string()),
+/// 审批决策入口：`always_allow` 先落长期规则，写库成功后才唤醒等待者。
+#[tauri::command]
+pub fn resolve_tool_approval(
+    state: State<'_, AppState>,
+    request_id: String,
+    tool_call_id: String,
+    decision: ToolApprovalDecision,
+) -> AppResult<()> {
+    if decision == ToolApprovalDecision::AlwaysAllow {
+        let model_name = state
+            .approvals
+            .find_model_name(&request_id, &tool_call_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("审批请求 {request_id}/{tool_call_id} 不存在"))
+            })?;
+        // 写库失败直接返回错误、不唤醒：用户可重试，规则与决策不会不一致。
+        state.db.with_conn(|conn| {
+            tool_approval_store::upsert_tool_approval_policy(conn, &model_name, "allow")
+        })?;
     }
-
-    let status = if failure.is_some() {
-        NodeStatus::Error
-    } else if stopped {
-        NodeStatus::Interrupted
-    } else {
-        NodeStatus::Complete
-    };
-    task.node.content = content.clone();
-    task.node.status = status;
-    task.node.updated_at = now_millis();
-    task.node.generation_meta = match &failure {
-        Some(message) => serde_json::json!({ "error": message }),
-        None if stopped => serde_json::json!({ "interrupted": true }),
-        None => serde_json::json!({}),
-    };
-    task.node.error_message = failure.clone();
-    if let Some(tool_call) = task.demo_tool_call.take() {
-        task.node.tool_calls.push(tool_call);
-    }
-
-    let conversation_id = task.conversation_id.to_string();
-    let node = task.node.clone();
-    let state = task.state;
-    with_conversation_repo(state, &conversation_id, |repo| {
-        repo.save_node(&conversation_id, &node)
-    })?;
-
-    tracing::info!(
-        conversation_id = %conversation_id,
-        assistant_node_id = %node.id,
-        status = status.as_str(),
-        "生成结束"
-    );
-
-    emit_terminal_event(
-        &task.state.generation,
-        task.request_id,
-        status,
-        content,
-        failure,
-        |event| {
-            let _ = task.on_event.send(event);
-        },
-    );
-    Ok(())
-}
-
-/// 先释放会话占用，再发终态事件：保证「收到 Done/Error 后即可发起新请求」。
-fn emit_terminal_event(
-    generation: &GenerationRegistry,
-    request_id: &str,
-    status: NodeStatus,
-    content: String,
-    failure: Option<String>,
-    send_event: impl FnOnce(ChatStreamEvent),
-) {
-    generation.remove(request_id);
-    match status {
-        NodeStatus::Error => {
-            let message = failure.unwrap_or_else(|| "生成失败".to_string());
-            send_event(ChatStreamEvent::Error { message });
-        }
-        _ => send_event(ChatStreamEvent::Done { status, content }),
-    }
+    state
+        .approvals
+        .resolve(&request_id, &tool_call_id, decision)
 }
 
 #[cfg(test)]
@@ -389,6 +343,9 @@ mod tests {
             temp_sessions: TempSessionStore::new(),
             generation: GenerationRegistry::new(),
             secrets: SecretStore::new(),
+            approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
+            mcp: crate::mcp::McpManager::new(),
+            compaction_cache: crate::llm::compaction::CompactionCache::new(),
             data_dir: std::path::PathBuf::from("."),
         }
     }
@@ -409,50 +366,5 @@ mod tests {
             resolve_active_model(&state, Some("missing-config")),
             Err(AppError::NotFound(_))
         ));
-    }
-
-    #[test]
-    fn terminal_event_is_sent_after_generation_slot_released() {
-        let registry = GenerationRegistry::new();
-        registry.register("req-1", "conv-1").expect("注册失败");
-
-        let slot_free_when_done = std::cell::Cell::new(false);
-        let new_request_accepted = std::cell::Cell::new(false);
-        emit_terminal_event(
-            &registry,
-            "req-1",
-            NodeStatus::Complete,
-            "回复".to_string(),
-            None,
-            |event| {
-                slot_free_when_done.set(!registry.is_running("req-1"));
-                new_request_accepted.set(
-                    matches!(event, ChatStreamEvent::Done { .. })
-                        && registry.register("req-2", "conv-1").is_ok(),
-                );
-            },
-        );
-        assert!(slot_free_when_done.get(), "Done 发出时应已释放会话占用");
-        assert!(
-            new_request_accepted.get(),
-            "Done 之后应能立即接受同一会话的新请求"
-        );
-
-        // 错误终态同样先释放占用，再发 Error。
-        registry.register("req-3", "conv-2").expect("注册失败");
-        let released_on_error = std::cell::Cell::new(false);
-        emit_terminal_event(
-            &registry,
-            "req-3",
-            NodeStatus::Error,
-            String::new(),
-            Some("生成失败".to_string()),
-            |event| {
-                released_on_error.set(
-                    matches!(event, ChatStreamEvent::Error { .. }) && !registry.is_running("req-3"),
-                );
-            },
-        );
-        assert!(released_on_error.get(), "Error 发出时应已释放会话占用");
     }
 }

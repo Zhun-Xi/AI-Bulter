@@ -8,7 +8,7 @@ use crate::store::db::Database;
 use crate::store::models::{ConversationNode, ConversationSnapshot, ConversationSummary};
 use crate::store::{conversation_store, node_store};
 
-use super::temp_session_store::{to_snapshot, TempSessionStore};
+use super::temp_session_store::{TempSessionStore, to_snapshot};
 
 pub trait ConversationRepo: Send + Sync {
     fn load_summary(&self, conversation_id: &str) -> AppResult<ConversationSummary>;
@@ -32,11 +32,8 @@ pub trait ConversationRepo: Send + Sync {
     ) -> AppResult<()>;
 
     /// 只切换活跃节点，不修改节点内容。
-    fn set_active_node(
-        &self,
-        conversation_id: &str,
-        active_node_id: Option<&str>,
-    ) -> AppResult<()>;
+    fn set_active_node(&self, conversation_id: &str, active_node_id: Option<&str>)
+    -> AppResult<()>;
 
     /// 流式结束后一次性回写节点内容与状态。
     fn save_node(&self, conversation_id: &str, node: &ConversationNode) -> AppResult<()>;
@@ -48,6 +45,7 @@ pub trait ConversationRepo: Send + Sync {
             conversation: self.load_summary(conversation_id)?,
             nodes: self.load_nodes(conversation_id)?,
             active_node_id: self.get_active_node_id(conversation_id)?,
+            pending_approval: None,
         })
     }
 }
@@ -77,9 +75,8 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
     }
 
     fn get_active_node_id(&self, conversation_id: &str) -> AppResult<Option<String>> {
-        self.db.with_conn(|conn| {
-            node_store::get_active_node_id_of_conversation(conn, conversation_id)
-        })
+        self.db
+            .with_conn(|conn| node_store::get_active_node_id_of_conversation(conn, conversation_id))
     }
 
     fn persist_nodes_and_active(
@@ -131,8 +128,8 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
     fn save_node(&self, conversation_id: &str, node: &ConversationNode) -> AppResult<()> {
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
-            let current = node_store::find_node_by_id(&tx, conversation_id, &node.id)?
-                .ok_or_else(|| {
+            let current =
+                node_store::find_node_by_id(&tx, conversation_id, &node.id)?.ok_or_else(|| {
                     crate::error::AppError::NotFound(format!("节点 {} 不存在", node.id))
                 })?;
             super::node_status::ensure_transition(Some(current.status), node.status)?;
@@ -144,8 +141,9 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
     }
 
     fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()> {
-        self.db
-            .with_conn(|conn| conversation_store::rename_conversation_in_db(conn, conversation_id, title))
+        self.db.with_conn(|conn| {
+            conversation_store::rename_conversation_in_db(conn, conversation_id, title)
+        })
     }
 }
 
@@ -207,7 +205,10 @@ impl ConversationRepo for TempConversationRepo<'_> {
             .nodes
             .into_iter()
             .find(|existing| existing.id == node.id);
-        super::node_status::ensure_transition(current.map(|existing| existing.status), node.status)?;
+        super::node_status::ensure_transition(
+            current.map(|existing| existing.status),
+            node.status,
+        )?;
         self.store.save_node(conversation_id, node)
     }
 

@@ -2,15 +2,15 @@
 
 use tauri::State;
 
+use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::session::conversation_tree;
 use crate::session::conversion;
 use crate::session::repository::{ConversationRepo, SqliteConversationRepo};
 use crate::session::session_registry::SessionRegistry;
-use crate::session::{derive_title_from_content, DEFAULT_CONVERSATION_TITLE};
+use crate::session::{DEFAULT_CONVERSATION_TITLE, derive_title_from_content};
 use crate::store::conversation_store;
 use crate::store::models::{ConversationSnapshot, ConversationSummary, NodeStatus};
-use crate::AppState;
 
 use super::with_conversation_repo;
 
@@ -19,7 +19,10 @@ pub fn list_conversations(
     state: State<'_, AppState>,
     query: Option<String>,
 ) -> AppResult<Vec<ConversationSummary>> {
-    let keyword = query.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let keyword = query
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let mut summaries = state
         .db
         .with_conn(|conn| conversation_store::list_conversation_summaries(conn, keyword))?;
@@ -108,9 +111,14 @@ pub fn get_conversation(
             conversation_tree::interrupt_streaming_nodes(repo, &conversation_id)
         });
     }
-    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+    let mut snapshot = with_conversation_repo(state.inner(), &conversation_id, |repo| {
         repo.load_snapshot(&conversation_id)
-    })
+    })?;
+    // 刷新页面后据此恢复审批卡片；后端是待审批状态的唯一真相源。
+    snapshot.pending_approval = state
+        .approvals
+        .find_pending_for_conversation(&conversation_id);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -119,12 +127,14 @@ pub fn activate_node(
     conversation_id: String,
     node_id: String,
 ) -> AppResult<ConversationSnapshot> {
-    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+    let snapshot = with_conversation_repo(state.inner(), &conversation_id, |repo| {
         conversation_tree::ensure_conversation_not_streaming(repo, &conversation_id)?;
         let leaf = conversation_tree::latest_leaf_of_branch(repo, &conversation_id, &node_id)?;
         repo.set_active_node(&conversation_id, Some(&leaf.id))?;
         repo.load_snapshot(&conversation_id)
-    })
+    })?;
+    state.compaction_cache.invalidate_conversation(&conversation_id);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -137,9 +147,11 @@ pub fn edit_node(
     if content.trim().is_empty() {
         return Err(AppError::InvalidInput("节点内容不能为空".into()));
     }
-    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+    let snapshot = with_conversation_repo(state.inner(), &conversation_id, |repo| {
         conversation_tree::edit_node_copy_subtree(repo, &conversation_id, &node_id, &content)
-    })
+    })?;
+    state.compaction_cache.invalidate_conversation(&conversation_id);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -148,9 +160,11 @@ pub fn delete_node(
     conversation_id: String,
     node_id: String,
 ) -> AppResult<ConversationSnapshot> {
-    with_conversation_repo(state.inner(), &conversation_id, |repo| {
+    let snapshot = with_conversation_repo(state.inner(), &conversation_id, |repo| {
         conversation_tree::delete_node_subtree(repo, &conversation_id, &node_id)
-    })
+    })?;
+    state.compaction_cache.invalidate_conversation(&conversation_id);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -222,4 +236,3 @@ pub(crate) fn rename_default_conversation_title(
         repo.update_title(conversation_id, &title)
     })
 }
-

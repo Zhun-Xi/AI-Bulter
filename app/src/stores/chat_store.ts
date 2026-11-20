@@ -7,6 +7,7 @@ import {
 } from "@/api/conversation_api";
 import {
   regenerateMessage as regenerateMessageApi,
+  resolveToolApproval as resolveToolApprovalApi,
   sendMessage as sendMessageApi,
   stopGeneration as stopGenerationApi,
 } from "@/api/chat_api";
@@ -16,7 +17,9 @@ import type {
   ConversationNode,
   ConversationSnapshot,
   ConversationSummary,
-  ToolCallPreview,
+  ToolApprovalDecision,
+  ToolApprovalRequest,
+  ToolCallView,
 } from "@/types/domain";
 import {
   buildActivePath,
@@ -29,7 +32,6 @@ import { readErrorMessage, useAppStore } from "@/stores/app_store";
 import { useSessionStore } from "@/stores/session_store";
 
 export interface SendMessageOptions {
-  demoToolCall?: ToolCallPreview | null;
   /** 本次请求使用的模型配置；为空时使用默认配置。 */
   modelConfigId?: string | null;
   /** 当前没有会话时，首条消息是否创建临时会话。 */
@@ -46,6 +48,8 @@ export interface ChatState {
   assistant_node_id: string | null;
   is_generating: boolean;
   is_loading: boolean;
+  /** 后端当前等待用户决策的工具调用；非审批期间为 null。 */
+  pending_approval: ToolApprovalRequest | null;
   last_error: string | null;
   /** 最近一次错误的错误码，供 `notConfigured` 等场景分支处理。 */
   last_error_code: string | null;
@@ -56,6 +60,8 @@ export interface ChatState {
   /** 返回是否发送成功；失败时调用方负责回填草稿。 */
   sendMessage: (content: string, options?: SendMessageOptions) => Promise<boolean>;
   stopGeneration: () => Promise<void>;
+  /** 提交当前待审批工具的决策；返回是否提交成功。 */
+  resolveToolApproval: (decision: ToolApprovalDecision) => Promise<boolean>;
   regenerateMessage: (
     assistant_node_id: string,
     options?: SendMessageOptions,
@@ -93,13 +99,61 @@ export const useChatStore = create<ChatState>()((set, get) => {
     return message;
   }
 
+  /**
+   * 刷新页面时后端可能尚未把工具轨迹写入节点，但 `pendingApproval` 已是权威数据。
+   * 这里只补一张占位卡片，参数与审批请求完全来自快照，不推断审批结果。
+   */
+  function attachPendingApprovalToolCall(
+    snapshot: ConversationSnapshot,
+  ): ConversationNode[] {
+    const pending = snapshot.pendingApproval;
+    if (!pending) {
+      return snapshot.nodes;
+    }
+    const already_present = snapshot.nodes.some((node) =>
+      node.toolCalls.some((call) => call.id === pending.toolCallId),
+    );
+    if (already_present) {
+      return snapshot.nodes;
+    }
+    const target =
+      snapshot.nodes.find(
+        (node) => node.id === snapshot.activeNodeId && node.role === "assistant",
+      ) ??
+      [...snapshot.nodes]
+        .reverse()
+        .find((node) => node.role === "assistant" && node.status === "streaming");
+    if (!target) {
+      return snapshot.nodes;
+    }
+    const pending_call: ToolCallView = {
+      id: pending.toolCallId,
+      serverId: pending.serverId,
+      toolName: pending.toolName,
+      modelName: "",
+      argumentsJson: pending.argumentsJson,
+      status: "awaiting_approval",
+      resultPreview: null,
+      errorMessage: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    };
+    return snapshot.nodes.map((node) =>
+      node.id === target.id
+        ? { ...node, toolCalls: [...node.toolCalls, pending_call] }
+        : node,
+    );
+  }
+
   function applySnapshot(snapshot: ConversationSnapshot): void {
+    const nodes = attachPendingApprovalToolCall(snapshot);
     set({
       conversation_id: snapshot.conversation.id,
       conversation: snapshot.conversation,
-      nodes: snapshot.nodes,
-      node_index: buildNodeIndex(snapshot.nodes),
+      nodes,
+      node_index: buildNodeIndex(nodes),
       active_node_id: snapshot.activeNodeId,
+      pending_approval: snapshot.pendingApproval ?? null,
     });
   }
 
@@ -115,6 +169,60 @@ export const useChatStore = create<ChatState>()((set, get) => {
         node_index: { ...state.node_index, [node_id]: updated },
       };
     });
+  }
+
+  /** 插入或更新助手节点内的一次工具轨迹；工具事件不改变节点状态。 */
+  function patchToolCall(
+    node_id: string,
+    tool_call_id: string,
+    patch: Partial<ToolCallView>,
+  ): void {
+    set((state) => {
+      const node = state.node_index[node_id];
+      if (!node) {
+        return state;
+      }
+      const existing = node.toolCalls.find((call) => call.id === tool_call_id);
+      const tool_calls = existing
+        ? node.toolCalls.map((call) =>
+            call.id === tool_call_id ? { ...call, ...patch } : call,
+          )
+        : [
+            ...node.toolCalls,
+            {
+              id: tool_call_id,
+              serverId: "",
+              toolName: "",
+              modelName: "",
+              argumentsJson: "",
+              status: "running",
+              resultPreview: null,
+              errorMessage: null,
+              startedAt: Date.now(),
+              finishedAt: null,
+              ...patch,
+            } satisfies ToolCallView,
+          ];
+      const updated = { ...node, toolCalls: tool_calls, updatedAt: Date.now() };
+      return {
+        nodes: state.nodes.map((item) => (item.id === node_id ? updated : item)),
+        node_index: { ...state.node_index, [node_id]: updated },
+      };
+    });
+  }
+
+  /** 刷新恢复的审批卡片没有记录 assistant_node_id，按工具调用 id 反查所属节点。 */
+  function findNodeIdByToolCall(tool_call_id: string): string | null {
+    const node = get().nodes.find((item) =>
+      item.toolCalls.some((call) => call.id === tool_call_id),
+    );
+    return node?.id ?? null;
+  }
+
+  function clearPendingApprovalFor(tool_call_id: string): void {
+    if (get().pending_approval?.toolCallId === tool_call_id) {
+      set({ pending_approval: null });
+    }
   }
 
   function appendAssistantText(node_id: string, text: string): void {
@@ -169,7 +277,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
         set({ conversation_id: event.conversationId });
       }
       stream_buffer = "";
-      set({ assistant_node_id: event.assistantNodeId, request_id: event.requestId });
+      set({
+        assistant_node_id: event.assistantNodeId,
+        request_id: event.requestId,
+        pending_approval: null,
+      });
       void reloadSnapshot();
       // 首条用户消息已落库，立即刷新列表，避免要等整段生成结束才出现在侧栏。
       void useSessionStore.getState().refresh();
@@ -188,20 +300,90 @@ export const useChatStore = create<ChatState>()((set, get) => {
         appendAssistantText(assistant_node_id, event.text);
         break;
       }
+      case "toolCallStarted": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id) {
+          return;
+        }
+        patchToolCall(assistant_node_id, event.toolCallId, {
+          serverId: event.serverId,
+          toolName: event.toolName,
+          status: "running",
+          startedAt: Date.now(),
+          finishedAt: null,
+        });
+        break;
+      }
+      case "toolCallReady": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id) {
+          return;
+        }
+        patchToolCall(assistant_node_id, event.toolCallId, {
+          argumentsJson: event.argumentsJson,
+        });
+        break;
+      }
+      case "toolApprovalRequired": {
+        const assistant_node_id = get().assistant_node_id;
+        if (assistant_node_id) {
+          patchToolCall(assistant_node_id, event.toolCallId, {
+            serverId: event.serverId,
+            toolName: event.toolName,
+            argumentsJson: event.argumentsJson,
+            status: "awaiting_approval",
+          });
+        }
+        const request_id = get().request_id;
+        const conversation_id = get().conversation_id;
+        if (request_id && conversation_id) {
+          set({
+            pending_approval: {
+              requestId: request_id,
+              toolCallId: event.toolCallId,
+              conversationId: conversation_id,
+              serverId: event.serverId,
+              toolName: event.toolName,
+              argumentsJson: event.argumentsJson,
+            },
+          });
+        }
+        break;
+      }
+      case "toolCallFinished": {
+        const assistant_node_id = get().assistant_node_id;
+        if (assistant_node_id) {
+          patchToolCall(assistant_node_id, event.toolCallId, {
+            status: event.status,
+            resultPreview: event.resultPreview,
+            errorMessage: event.errorMessage,
+            finishedAt: Date.now(),
+          });
+        }
+        clearPendingApprovalFor(event.toolCallId);
+        break;
+      }
+      case "contextCompacted": {
+        const kind_label = event.kind === "micro" ? "清理旧工具输出" : "摘要较早对话";
+        useAppStore.getState().pushToast(`已压缩较早上下文（${kind_label}）`, "info");
+        break;
+      }
       case "done": {
         const assistant_node_id = get().assistant_node_id;
         if (assistant_node_id) {
           patchAssistantNode(assistant_node_id, {
             content: event.content,
             status: event.status,
+            toolCalls: event.toolCalls,
             updatedAt: Date.now(),
           });
         }
+        set({ pending_approval: null });
         void reloadSnapshot();
         break;
       }
       case "error": {
-        set({ last_error: event.message, last_error_code: null });
+        set({ last_error: event.message, last_error_code: null, pending_approval: null });
         useAppStore.getState().pushToast(event.message, "error");
         const assistant_node_id = get().assistant_node_id;
         if (assistant_node_id) {
@@ -226,6 +408,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     assistant_node_id: null,
     is_generating: false,
     is_loading: false,
+    pending_approval: null,
     last_error: null,
     last_error_code: null,
 
@@ -250,6 +433,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         is_generating: false,
         request_id: null,
         assistant_node_id: null,
+        pending_approval: null,
         last_error: null,
         last_error_code: null,
       });
@@ -293,6 +477,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         assistant_node_id: null,
         is_generating: false,
         is_loading: false,
+        pending_approval: null,
         last_error: null,
         last_error_code: null,
       });
@@ -311,6 +496,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         is_generating: true,
         request_id,
         assistant_node_id: null,
+        pending_approval: null,
         last_error: null,
         last_error_code: null,
       });
@@ -323,7 +509,6 @@ export const useChatStore = create<ChatState>()((set, get) => {
           content: trimmed,
           requestId: request_id,
           isTemp: options?.isTemp ?? false,
-          demoToolCall: options?.demoToolCall ?? null,
           modelConfigId: options?.modelConfigId ?? null,
           onEvent: (event) => {
             if (event.type === "started") {
@@ -363,6 +548,34 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
     },
 
+    resolveToolApproval: async (decision) => {
+      const pending = get().pending_approval;
+      if (!pending) {
+        return false;
+      }
+      try {
+        await resolveToolApprovalApi({
+          requestId: pending.requestId,
+          toolCallId: pending.toolCallId,
+          decision,
+        });
+      } catch (error) {
+        // 后端未确认前不假定成功：保留原状态，允许用户重试。
+        reportError(error, "提交审批失败");
+        return false;
+      }
+      // 后端已受理；本地先行展示，最终以快照与事件为准。
+      const node_id = findNodeIdByToolCall(pending.toolCallId);
+      if (node_id) {
+        patchToolCall(node_id, pending.toolCallId, {
+          status: decision === "deny" ? "denied" : "running",
+          finishedAt: decision === "deny" ? Date.now() : null,
+        });
+      }
+      set({ pending_approval: null });
+      return true;
+    },
+
     regenerateMessage: async (assistant_node_id, options) => {
       const conversation_id = get().conversation_id;
       if (!conversation_id || get().is_generating) {
@@ -375,6 +588,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         is_generating: true,
         request_id,
         assistant_node_id: null,
+        pending_approval: null,
         last_error: null,
         last_error_code: null,
       });
@@ -383,7 +597,6 @@ export const useChatStore = create<ChatState>()((set, get) => {
           conversationId: conversation_id,
           assistantNodeId: assistant_node_id,
           requestId: request_id,
-          demoToolCall: options?.demoToolCall ?? null,
           modelConfigId: options?.modelConfigId ?? null,
           onEvent: (event) => handleStreamEvent(event),
         });

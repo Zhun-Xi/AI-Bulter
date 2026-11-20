@@ -33,7 +33,10 @@ impl Database {
         Ok(database)
     }
 
-    pub fn with_conn<T>(&self, action: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
+    pub fn with_conn<T>(
+        &self,
+        action: impl FnOnce(&mut Connection) -> AppResult<T>,
+    ) -> AppResult<T> {
         let mut guard = self.lock_conn()?;
         action(&mut guard)
     }
@@ -62,7 +65,8 @@ mod tests {
         let database = Database::open_in_memory().expect("内存库打开失败");
         database
             .with_conn(|conn| {
-                let enabled: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+                let enabled: i64 =
+                    conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
                 assert_eq!(enabled, 1);
                 Ok(())
             })

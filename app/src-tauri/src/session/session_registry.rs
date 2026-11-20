@@ -31,7 +31,9 @@ mod tests {
     #[test]
     fn resolves_conversation_kind_by_prefix() {
         assert!(SessionRegistry::is_temp_id("tmp_123"));
-        assert!(!SessionRegistry::is_temp_id("2b6f8c1e-0000-0000-0000-000000000000"));
+        assert!(!SessionRegistry::is_temp_id(
+            "2b6f8c1e-0000-0000-0000-000000000000"
+        ));
         assert_eq!(
             SessionRegistry::resolve_kind("tmp_abc"),
             ConversationKind::Temporary

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, History, Lightbulb, ListTodo, PenLine, Square, Wrench } from "lucide-react";
+import { ArrowUp, History, Lightbulb, ListTodo, PenLine, Square } from "lucide-react";
 import type { ModelConfigView } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { ModelSelector } from "./model_selector";
@@ -19,8 +19,6 @@ const SUGGESTIONS: ComposerSuggestion[] = [
 
 export interface ChatComposerProps {
   is_generating: boolean;
-  is_demo_tool_enabled: boolean;
-  on_toggle_demo_tool: (enabled: boolean) => void;
   /** 返回 `false` 表示发送失败，此时会把内容回填到输入框。 */
   on_send: (content: string) => boolean | Promise<boolean>;
   on_stop: () => void;
@@ -35,11 +33,9 @@ export interface ChatComposerProps {
   is_inverted?: boolean;
 }
 
-/** 对话输入卡片：文本域、工具演示、模型选择与发送/停止。 */
+/** 对话输入卡片：文本域、模型选择与发送/停止。 */
 export function ChatComposer({
   is_generating,
-  is_demo_tool_enabled,
-  on_toggle_demo_tool,
   on_send,
   on_stop,
   configs,
@@ -135,35 +131,6 @@ export function ChatComposer({
         />
 
         <div className="flex items-center gap-1 px-3 pb-3 pt-0.5">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={is_demo_tool_enabled}
-            title="开启后回复下方会展示一条示例工具调用，不执行真实工具"
-            onClick={() => on_toggle_demo_tool(!is_demo_tool_enabled)}
-            className={cn(
-              "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] transition-colors",
-              is_demo_tool_enabled
-                ? "bg-accent-soft text-accent-fg"
-                : is_inverted
-                  ? "text-[#9aa0a8] hover:bg-white/10 hover:text-white"
-                  : "text-muted hover:bg-canvas hover:text-fg",
-            )}
-          >
-            <Wrench size={12} />
-            <span className="whitespace-nowrap">工具调用演示</span>
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                is_demo_tool_enabled
-                  ? "bg-accent"
-                  : is_inverted
-                    ? "bg-white/25"
-                    : "bg-line-strong",
-              )}
-            />
-          </button>
-
           <div className="min-w-0 flex-1" />
 
           <ModelSelector

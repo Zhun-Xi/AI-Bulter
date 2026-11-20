@@ -2,9 +2,9 @@
 
 use tauri::State;
 
+use crate::AppState;
 use crate::error::AppResult;
 use crate::store::models::AppMeta;
-use crate::AppState;
 
 #[tauri::command]
 pub fn get_app_meta(state: State<'_, AppState>) -> AppResult<AppMeta> {

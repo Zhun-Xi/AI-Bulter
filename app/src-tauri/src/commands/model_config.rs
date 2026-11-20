@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use tauri::State;
 
+use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::llm::openai_compatible::OpenAiCompatibleProvider;
 use crate::llm::provider::{ChatMessage, ChatProvider, ChatRequest};
@@ -11,7 +12,6 @@ use crate::llm::secret_store::secret_ref_for_config;
 use crate::session::now_millis;
 use crate::store::model_config_store::{self, ModelConfigRow};
 use crate::store::models::{ChatRole, ModelConfigInput, ModelConfigView, TestModelResult};
-use crate::AppState;
 
 #[tauri::command]
 pub fn list_model_configs(state: State<'_, AppState>) -> AppResult<Vec<ModelConfigView>> {
@@ -38,10 +38,15 @@ pub fn save_model_config(
     }
     let temperature = input.temperature.unwrap_or(0.7);
     if !(0.0..=2.0).contains(&temperature) {
-        return Err(AppError::InvalidInput("temperature 需在 0 到 2 之间".into()));
+        return Err(AppError::InvalidInput(
+            "temperature 需在 0 到 2 之间".into(),
+        ));
     }
     if matches!(input.max_tokens, Some(value) if value <= 0) {
         return Err(AppError::InvalidInput("max_tokens 必须为正整数".into()));
+    }
+    if matches!(input.context_window, Some(value) if value <= 0) {
+        return Err(AppError::InvalidInput("context_window 必须为正整数".into()));
     }
 
     let requested_id = input
@@ -102,6 +107,14 @@ pub fn save_model_config(
         temperature,
         max_tokens: input.max_tokens,
         is_default: existing.as_ref().map(|row| row.is_default).unwrap_or(false),
+        context_window: input
+            .context_window
+            .unwrap_or_else(|| {
+                existing
+                    .as_ref()
+                    .map(|row| row.context_window)
+                    .unwrap_or(model_config_store::DEFAULT_CONTEXT_WINDOW)
+            }),
         created_at: existing.as_ref().map(|row| row.created_at).unwrap_or(now),
         updated_at: now,
     };
@@ -165,9 +178,10 @@ pub fn delete_model_config(state: State<'_, AppState>, config_id: String) -> App
     } else {
         None
     };
-    if let Err(err) = state.db.with_conn(|conn| {
-        model_config_store::delete_model_config_row(conn, &config_id)
-    }) {
+    if let Err(err) = state
+        .db
+        .with_conn(|conn| model_config_store::delete_model_config_row(conn, &config_id))
+    {
         if let Some(old_key) = previous_key
             && let Err(restore_err) = state.secrets.set_api_key(&config_id, &old_key)
         {
@@ -181,7 +195,9 @@ pub fn delete_model_config(state: State<'_, AppState>, config_id: String) -> App
 /// 返回当前实际生效的模型配置：只有默认项生效，没有默认项即视为未配置。
 /// 与发送时 `resolve_active_model`（无默认直接 `NotConfigured`）保持同一语义。
 #[tauri::command]
-pub fn get_effective_model_config(state: State<'_, AppState>) -> AppResult<Option<ModelConfigView>> {
+pub fn get_effective_model_config(
+    state: State<'_, AppState>,
+) -> AppResult<Option<ModelConfigView>> {
     state.db.with_conn(|conn| {
         Ok(model_config_store::find_default_model_config_row(conn)?.map(|row| row.to_view()))
     })
@@ -225,11 +241,15 @@ pub async fn test_model_config(
         model: config.model.clone(),
         messages: vec![ChatMessage {
             role: ChatRole::User,
-            content: "ping".into(),
+            content: Some("ping".into()),
+            tool_calls: None,
+            tool_call_id: None,
         }],
         temperature: 0.0,
         max_tokens: Some(1),
         stream: false,
+        tools: None,
+        tool_choice: None,
     };
     let started = Instant::now();
     let outcome = provider.send_once(request).await;

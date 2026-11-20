@@ -14,6 +14,47 @@ use crate::store::models::{
 use super::repository::ConversationRepo;
 use super::{new_node_id, now_millis};
 
+/// 单个会话允许的最大节点数。
+pub const MAX_NODES_PER_CONVERSATION: usize = 5000;
+/// 会话树允许的最大层级（根节点为第 1 层）。
+pub const MAX_TREE_DEPTH: usize = 500;
+
+/// 校验新增节点后是否超出容量边界；所有写库入口都必须先调用它。
+pub fn ensure_capacity(
+    nodes: &[ConversationNode],
+    parent_id: Option<&str>,
+    added_count: usize,
+) -> AppResult<()> {
+    ensure_capacity_with_limits(
+        nodes,
+        parent_id,
+        added_count,
+        MAX_NODES_PER_CONVERSATION,
+        MAX_TREE_DEPTH,
+    )
+}
+
+/// 容量校验的可测试实现：阈值由调用方给出，生产入口固定用上方常量。
+pub fn ensure_capacity_with_limits(
+    nodes: &[ConversationNode],
+    parent_id: Option<&str>,
+    added_count: usize,
+    max_nodes: usize,
+    max_depth: usize,
+) -> AppResult<()> {
+    if nodes.len() + added_count > max_nodes {
+        return Err(AppError::InvalidInput(format!(
+            "会话节点数已达上限 {max_nodes}，请新建会话"
+        )));
+    }
+    if parent_path_depth(nodes, parent_id) + 1 > max_depth {
+        return Err(AppError::InvalidInput(format!(
+            "会话层级过深，已超过 {max_depth} 层，请新建会话"
+        )));
+    }
+    Ok(())
+}
+
 /// 在活跃节点下追加子节点；活跃节点为空时作为根节点。
 pub fn append_message(
     repo: &dyn ConversationRepo,
@@ -31,6 +72,7 @@ pub fn append_message(
             "活跃节点 {active_id} 不在会话 {conversation_id} 中"
         )));
     }
+    ensure_capacity(&nodes, active_node_id.as_deref(), 1)?;
     let now = now_millis();
     let node = ConversationNode {
         id: new_node_id(),
@@ -48,11 +90,7 @@ pub fn append_message(
         updated_at: now,
         seq: sibling_max_seq(&nodes, active_node_id.as_deref()) + 1,
     };
-    repo.persist_nodes_and_active(
-        conversation_id,
-        std::slice::from_ref(&node),
-        Some(&node.id),
-    )?;
+    repo.persist_nodes_and_active(conversation_id, std::slice::from_ref(&node), Some(&node.id))?;
     Ok(node)
 }
 
@@ -118,6 +156,7 @@ pub fn append_exchange(
     {
         return Err(AppError::GenerationInProgress);
     }
+    ensure_capacity(&nodes, active_node_id.as_deref(), 2)?;
     let now = now_millis();
     let user = ConversationNode {
         id: new_node_id(),
@@ -191,6 +230,7 @@ pub fn edit_node_copy_subtree(
     };
     let mut created = vec![new_root];
     copy_descendants(&nodes, &original.id, &root_id, &mut created, now, 0)?;
+    ensure_capacity(&nodes, parent_id.as_deref(), created.len())?;
     repo.persist_nodes_and_active(conversation_id, &created, Some(&root_id))?;
     repo.load_snapshot(conversation_id)
 }
@@ -207,6 +247,7 @@ pub fn regenerate_sibling(
     if original.role != ChatRole::Assistant {
         return Err(AppError::InvalidInput("只有助手消息可以重新生成".into()));
     }
+    ensure_capacity(&nodes, original.parent_id.as_deref(), 1)?;
     let now = now_millis();
     let node = ConversationNode {
         id: new_node_id(),
@@ -224,11 +265,7 @@ pub fn regenerate_sibling(
         updated_at: now,
         seq: sibling_max_seq(&nodes, original.parent_id.as_deref()) + 1,
     };
-    repo.persist_nodes_and_active(
-        conversation_id,
-        std::slice::from_ref(&node),
-        Some(&node.id),
-    )?;
+    repo.persist_nodes_and_active(conversation_id, std::slice::from_ref(&node), Some(&node.id))?;
     Ok(node)
 }
 
@@ -344,6 +381,23 @@ fn find_node<'a>(nodes: &'a [ConversationNode], node_id: &str) -> AppResult<&'a 
         .iter()
         .find(|node| node.id == node_id)
         .ok_or_else(|| AppError::NotFound(format!("节点 {node_id} 不存在")))
+}
+
+/// 父节点回溯到根的层数；父节点为空（或已在树中断裂）时为 0。
+fn parent_path_depth(nodes: &[ConversationNode], parent_id: Option<&str>) -> usize {
+    let mut depth = 0_usize;
+    let mut cursor = parent_id.map(str::to_string);
+    while let Some(current_id) = cursor {
+        let Some(node) = nodes.iter().find(|node| node.id == current_id) else {
+            break;
+        };
+        depth += 1;
+        cursor = node.parent_id.clone();
+        if depth > nodes.len() {
+            break;
+        }
+    }
+    depth
 }
 
 fn sibling_max_seq(nodes: &[ConversationNode], parent_id: Option<&str>) -> i64 {
@@ -474,7 +528,8 @@ mod tests {
         let path = load_context_path(&repo, &conversation_id).expect("上下文回溯失败");
         assert_eq!(node_ids(&path), vec![user.id.clone(), assistant.id.clone()]);
         assert_eq!(
-            repo.get_active_node_id(&conversation_id).expect("读取活跃节点失败"),
+            repo.get_active_node_id(&conversation_id)
+                .expect("读取活跃节点失败"),
             Some(assistant.id)
         );
 
@@ -490,10 +545,38 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        let user_one = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
-        let assistant_one = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
-        let user_two = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
-        let assistant_two = append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+        let user_one = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let assistant_one = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let user_two = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let assistant_two = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
         let snapshot = edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过")
             .expect("编辑节点失败");
@@ -505,9 +588,15 @@ mod tests {
             .find(|node| node.id == new_root_id)
             .expect("找不到新根节点");
         assert_eq!(new_root.content, "u2-改过");
-        assert_eq!(new_root.parent_id.as_deref(), Some(assistant_one.id.as_str()));
+        assert_eq!(
+            new_root.parent_id.as_deref(),
+            Some(assistant_one.id.as_str())
+        );
         assert_eq!(new_root.origin, NodeOrigin::EditedCopy);
-        assert_eq!(new_root.copied_from_node_id.as_deref(), Some(user_two.id.as_str()));
+        assert_eq!(
+            new_root.copied_from_node_id.as_deref(),
+            Some(user_two.id.as_str())
+        );
 
         let copied_assistant = snapshot
             .nodes
@@ -515,11 +604,19 @@ mod tests {
             .find(|node| node.copied_from_node_id.as_deref() == Some(assistant_two.id.as_str()))
             .expect("子孙节点应被复制");
         assert_eq!(copied_assistant.origin, NodeOrigin::Copied);
-        assert_eq!(copied_assistant.parent_id.as_deref(), Some(new_root_id.as_str()));
+        assert_eq!(
+            copied_assistant.parent_id.as_deref(),
+            Some(new_root_id.as_str())
+        );
         assert_eq!(copied_assistant.content, "a2");
 
         // 原支线一行不改
-        assert!(snapshot.nodes.iter().any(|node| node.id == assistant_two.id));
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .any(|node| node.id == assistant_two.id)
+        );
         assert_eq!(snapshot.nodes.len(), 6);
 
         // 上下文边界：只到新根，不含复制来的子孙
@@ -536,13 +633,41 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        let user_one = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
-        let assistant_one = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
-        append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
-        append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+        let user_one = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let assistant_one = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
-        let snapshot = delete_node_subtree(&repo, &conversation_id, &assistant_one.id)
-            .expect("删除子树失败");
+        let snapshot =
+            delete_node_subtree(&repo, &conversation_id, &assistant_one.id).expect("删除子树失败");
         assert_eq!(node_ids(&snapshot.nodes), vec![user_one.id.clone()]);
         assert_eq!(snapshot.active_node_id, Some(user_one.id));
     }
@@ -553,8 +678,22 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        let root = append_message(&repo, &conversation_id, ChatRole::User, "root", NodeStatus::Complete).unwrap();
-        append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
+        let root = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "root",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
         let snapshot = delete_node_subtree(&repo, &conversation_id, &root.id).unwrap();
         assert!(snapshot.nodes.is_empty());
@@ -567,12 +706,41 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
-        append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
-        let user_two = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
-        let assistant_two = append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let user_two = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let assistant_two = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
-        let edited = edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过").unwrap();
+        let edited =
+            edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过").unwrap();
         let edited_root = edited.active_node_id.clone().expect("编辑后应有活跃节点");
 
         let snapshot = delete_node_subtree(&repo, &conversation_id, &assistant_two.id)
@@ -586,18 +754,36 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        let user = append_message(&repo, &conversation_id, ChatRole::User, "问", NodeStatus::Complete).unwrap();
-        let assistant = append_message(&repo, &conversation_id, ChatRole::Assistant, "旧回复", NodeStatus::Complete).unwrap();
+        let user = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "问",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let assistant = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "旧回复",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
-        let regenerated = regenerate_sibling(&repo, &conversation_id, &assistant.id)
-            .expect("重新生成失败");
+        let regenerated =
+            regenerate_sibling(&repo, &conversation_id, &assistant.id).expect("重新生成失败");
         assert_eq!(regenerated.parent_id.as_deref(), Some(user.id.as_str()));
         assert_eq!(regenerated.origin, NodeOrigin::Regenerated);
         assert_eq!(regenerated.status, NodeStatus::Streaming);
         assert_eq!(regenerated.seq, assistant.seq + 1);
 
         let nodes = repo.load_nodes(&conversation_id).unwrap();
-        assert!(nodes.iter().any(|node| node.id == assistant.id && node.content == "旧回复"));
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.id == assistant.id && node.content == "旧回复")
+        );
         assert_eq!(
             repo.get_active_node_id(&conversation_id).unwrap(),
             Some(regenerated.id)
@@ -610,8 +796,22 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        let user = append_message(&repo, &conversation_id, ChatRole::User, "问", NodeStatus::Complete).unwrap();
-        let assistant = append_message(&repo, &conversation_id, ChatRole::Assistant, "", NodeStatus::Streaming).unwrap();
+        let user = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "问",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let assistant = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "",
+            NodeStatus::Streaming,
+        )
+        .unwrap();
 
         for result in [
             edit_node_copy_subtree(&repo, &conversation_id, &user.id, "改").map(|_| ()),
@@ -628,16 +828,62 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        let user = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
-        let branch_a = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
-        let leaf_a = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+        let user = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let branch_a = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let leaf_a = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
-        repo.set_active_node(&conversation_id, Some(&user.id)).unwrap();
-        let branch_b = append_message(&repo, &conversation_id, ChatRole::Assistant, "a3", NodeStatus::Complete).unwrap();
-        let leaf_b = append_message(&repo, &conversation_id, ChatRole::User, "u3", NodeStatus::Complete).unwrap();
+        repo.set_active_node(&conversation_id, Some(&user.id))
+            .unwrap();
+        let branch_b = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a3",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let leaf_b = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u3",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
-        assert_eq!(latest_leaf_of_branch(&repo, &conversation_id, &branch_a.id).unwrap().id, leaf_a.id);
-        assert_eq!(latest_leaf_of_branch(&repo, &conversation_id, &branch_b.id).unwrap().id, leaf_b.id);
+        assert_eq!(
+            latest_leaf_of_branch(&repo, &conversation_id, &branch_a.id)
+                .unwrap()
+                .id,
+            leaf_a.id
+        );
+        assert_eq!(
+            latest_leaf_of_branch(&repo, &conversation_id, &branch_b.id)
+                .unwrap()
+                .id,
+            leaf_b.id
+        );
     }
 
     #[test]
@@ -646,21 +892,62 @@ mod tests {
         let conversation_id = create_persistent_conversation(&database);
         let repo = SqliteConversationRepo::new(&database);
 
-        let user = append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
-        let branch_a = append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
-        let leaf_a = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+        let user = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let branch_a = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let leaf_a = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
-        repo.set_active_node(&conversation_id, Some(&user.id)).unwrap();
-        let branch_b = append_message(&repo, &conversation_id, ChatRole::Assistant, "a3", NodeStatus::Complete).unwrap();
-        let leaf_b = append_message(&repo, &conversation_id, ChatRole::User, "u3", NodeStatus::Complete).unwrap();
+        repo.set_active_node(&conversation_id, Some(&user.id))
+            .unwrap();
+        let branch_b = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a3",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let leaf_b = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u3",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
         let target = latest_leaf_of_branch(&repo, &conversation_id, &branch_a.id).unwrap();
-        repo.set_active_node(&conversation_id, Some(&target.id)).unwrap();
+        repo.set_active_node(&conversation_id, Some(&target.id))
+            .unwrap();
         let path = load_context_path(&repo, &conversation_id).unwrap();
-        assert_eq!(node_ids(&path), vec![user.id.clone(), branch_a.id.clone(), leaf_a.id.clone()]);
+        assert_eq!(
+            node_ids(&path),
+            vec![user.id.clone(), branch_a.id.clone(), leaf_a.id.clone()]
+        );
 
         let target_b = latest_leaf_of_branch(&repo, &conversation_id, &branch_b.id).unwrap();
-        repo.set_active_node(&conversation_id, Some(&target_b.id)).unwrap();
+        repo.set_active_node(&conversation_id, Some(&target_b.id))
+            .unwrap();
         let path = load_context_path(&repo, &conversation_id).unwrap();
         assert_eq!(node_ids(&path), vec![user.id, branch_b.id, leaf_b.id]);
     }
@@ -675,16 +962,48 @@ mod tests {
         assert!(snapshot.conversation.is_temp);
 
         let repo = TempConversationRepo::new(&store);
-        append_message(&repo, &conversation_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
-        append_message(&repo, &conversation_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
-        let user_two = append_message(&repo, &conversation_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
-        append_message(&repo, &conversation_id, ChatRole::Assistant, "a2", NodeStatus::Complete).unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let user_two = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
 
-        let edited = edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过").unwrap();
+        let edited =
+            edit_node_copy_subtree(&repo, &conversation_id, &user_two.id, "u2-改过").unwrap();
         assert_eq!(edited.nodes.len(), 6);
         let new_root_id = edited.active_node_id.clone().unwrap();
         let context = load_context_path(&repo, &conversation_id).unwrap();
-        assert_eq!(context.last().map(|node| node.id.clone()), Some(new_root_id));
+        assert_eq!(
+            context.last().map(|node| node.id.clone()),
+            Some(new_root_id)
+        );
 
         let count = database
             .with_conn(|conn| -> AppResult<i64> {
@@ -695,6 +1014,77 @@ mod tests {
     }
 
     #[test]
+    fn capacity_limits_reject_and_leave_tree_unchanged() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+
+        append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let assistant = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let leaf = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "u2",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+
+        let nodes = repo.load_nodes(&conversation_id).unwrap();
+        assert_eq!(nodes.len(), 3);
+
+        // 节点数上限：3 + 1 超过 3。
+        let error = ensure_capacity_with_limits(&nodes, Some(&leaf.id), 1, 3, 10).unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)));
+        assert_eq!(
+            error.to_string(),
+            "参数错误: 会话节点数已达上限 3，请新建会话"
+        );
+
+        // 编辑复制按整棵子树计数：3 + 2 同样超限。
+        assert!(ensure_capacity_with_limits(&nodes, Some(&leaf.id), 2, 3, 10).is_err());
+
+        // 层级上限：leaf 是第 3 层，再挂子节点为第 4 层，超过 2。
+        let error = ensure_capacity_with_limits(&nodes, Some(&leaf.id), 1, 100, 2).unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)));
+        assert_eq!(
+            error.to_string(),
+            "参数错误: 会话层级过深，已超过 2 层，请新建会话"
+        );
+
+        // 正常范围通过：边界值恰好等于上限也允许。
+        ensure_capacity_with_limits(&nodes, Some(&assistant.id), 1, 10, 3).unwrap();
+        ensure_capacity_with_limits(&nodes, None, 1, 10, 1).unwrap();
+
+        // 被拒绝期间没有写入任何节点，活跃节点也没有变化。
+        assert_eq!(repo.load_nodes(&conversation_id).unwrap().len(), 3);
+        assert_eq!(
+            repo.get_active_node_id(&conversation_id).unwrap(),
+            Some(leaf.id)
+        );
+    }
+
+    #[test]
+    fn capacity_constants_are_not_relaxed_for_production() {
+        assert_eq!(MAX_NODES_PER_CONVERSATION, 5000);
+        assert_eq!(MAX_TREE_DEPTH, 500);
+    }
+
+    #[test]
     fn convert_temp_session_persists_nodes_and_active_node() {
         let database = setup_database();
         let store = TempSessionStore::new();
@@ -702,9 +1092,18 @@ mod tests {
         let temp_id = snapshot.conversation.id.clone();
         let repo = TempConversationRepo::new(&store);
 
-        let user_one = append_message(&repo, &temp_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
-        let assistant_one = append_message(&repo, &temp_id, ChatRole::Assistant, "a1", NodeStatus::Complete).unwrap();
-        let user_two = append_message(&repo, &temp_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
+        let user_one =
+            append_message(&repo, &temp_id, ChatRole::User, "u1", NodeStatus::Complete).unwrap();
+        let assistant_one = append_message(
+            &repo,
+            &temp_id,
+            ChatRole::Assistant,
+            "a1",
+            NodeStatus::Complete,
+        )
+        .unwrap();
+        let user_two =
+            append_message(&repo, &temp_id, ChatRole::User, "u2", NodeStatus::Complete).unwrap();
 
         let temp = store.take_session(&temp_id).expect("取出临时会话失败");
         let new_id = uuid::Uuid::new_v4().to_string();
@@ -726,8 +1125,14 @@ mod tests {
             stored_repo.get_active_node_id(&new_id).unwrap(),
             Some(user_two.id.clone())
         );
-        let assistant_stored = nodes.iter().find(|node| node.id == assistant_one.id).expect("节点应保留");
-        assert_eq!(assistant_stored.parent_id.as_deref(), Some(user_one.id.as_str()));
+        let assistant_stored = nodes
+            .iter()
+            .find(|node| node.id == assistant_one.id)
+            .expect("节点应保留");
+        assert_eq!(
+            assistant_stored.parent_id.as_deref(),
+            Some(user_one.id.as_str())
+        );
         assert!(!store.contains_session(&temp_id));
     }
 }

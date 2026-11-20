@@ -18,6 +18,8 @@ import {
 } from "@/shared/ui/dialog";
 
 const DEFAULT_TEMPERATURE = 0.7;
+const DEFAULT_CONTEXT_WINDOW = 65536;
+const MIN_CONTEXT_WINDOW = 1024;
 
 interface ModelConfigFormState {
   name: string;
@@ -26,10 +28,18 @@ interface ModelConfigFormState {
   api_key: string;
   temperature: string;
   max_tokens: string;
+  context_window: string;
   is_default: boolean;
 }
 
-type ModelConfigField = "name" | "base_url" | "model" | "api_key" | "temperature" | "max_tokens";
+type ModelConfigField =
+  | "name"
+  | "base_url"
+  | "model"
+  | "api_key"
+  | "temperature"
+  | "max_tokens"
+  | "context_window";
 
 type ModelConfigFieldErrors = Partial<Record<ModelConfigField, string>>;
 
@@ -45,6 +55,7 @@ function createFormState(
       api_key: "",
       temperature: String(DEFAULT_TEMPERATURE),
       max_tokens: "",
+      context_window: String(DEFAULT_CONTEXT_WINDOW),
       is_default: !has_existing_configs,
     };
   }
@@ -55,6 +66,9 @@ function createFormState(
     api_key: "",
     temperature: String(config.temperature),
     max_tokens: config.maxTokens != null ? String(config.maxTokens) : "",
+    context_window: String(
+      Number.isFinite(config.contextWindow) ? config.contextWindow : DEFAULT_CONTEXT_WINDOW,
+    ),
     is_default: config.isDefault,
   };
 }
@@ -100,6 +114,14 @@ function buildFormInput(
     }
   }
 
+  let context_window = DEFAULT_CONTEXT_WINDOW;
+  if (form.context_window.trim()) {
+    context_window = Number(form.context_window);
+    if (!Number.isInteger(context_window) || context_window < MIN_CONTEXT_WINDOW) {
+      errors.context_window = `上下文窗口需为不小于 ${MIN_CONTEXT_WINDOW} 的整数`;
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors, input: null };
   }
@@ -114,6 +136,7 @@ function buildFormInput(
       apiKey: api_key || null,
       temperature,
       maxTokens: max_tokens,
+      contextWindow: context_window,
       isDefault: form.is_default,
     },
   };
@@ -308,6 +331,14 @@ export function ModelConfigPage() {
                   <dt className="text-muted">max_tokens</dt>
                   <dd className="text-fg">
                     {config.maxTokens != null ? config.maxTokens : "默认"}
+                  </dd>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <dt className="text-muted">上下文窗口</dt>
+                  <dd className="text-fg">
+                    {Number.isFinite(config.contextWindow)
+                      ? config.contextWindow
+                      : DEFAULT_CONTEXT_WINDOW}
                   </dd>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -568,6 +599,19 @@ function ModelConfigDialog({
               />
             </FormField>
           </div>
+
+          <FormField
+            label="上下文窗口"
+            hint={`用于估算上下文预算，默认 ${DEFAULT_CONTEXT_WINDOW}，最小 ${MIN_CONTEXT_WINDOW}。`}
+            error={errors.context_window}
+          >
+            <TextInput
+              inputMode="numeric"
+              value={form.context_window}
+              placeholder={String(DEFAULT_CONTEXT_WINDOW)}
+              onChange={(event) => updateField("context_window", event.target.value)}
+            />
+          </FormField>
 
           <div className="flex items-center justify-between gap-3 rounded-control border border-line px-3 py-2.5">
             <div className="min-w-0">

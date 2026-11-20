@@ -1,19 +1,25 @@
 //! AI-Bulter 后端入口：应用状态、启动初始化与命令注册。
 
+pub mod agent;
 pub mod commands;
 pub mod error;
 pub mod ingest;
 pub mod llm;
+pub mod mcp;
 pub mod paths;
 pub mod schedule;
 pub mod session;
 pub mod store;
+pub mod tools;
 
 use std::path::PathBuf;
 
 use tauri::Manager;
 
+use crate::agent::approval_registry::ApprovalRegistry;
+use crate::llm::compaction::CompactionCache;
 use crate::llm::secret_store::SecretStore;
+use crate::mcp::McpManager;
 use crate::session::generation_registry::GenerationRegistry;
 use crate::session::temp_session_store::TempSessionStore;
 use crate::store::db::Database;
@@ -23,6 +29,10 @@ pub struct AppState {
     pub temp_sessions: TempSessionStore,
     pub generation: GenerationRegistry,
     pub secrets: SecretStore,
+    pub approvals: ApprovalRegistry,
+    pub mcp: McpManager,
+    /// 摘要压缩缓存：只存内存，进程重启自然丢失。
+    pub compaction_cache: CompactionCache,
     pub data_dir: PathBuf,
 }
 
@@ -30,9 +40,7 @@ fn init_tracing() {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .try_init();
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -48,7 +56,14 @@ pub fn run() {
             let db = Database::open(&paths::db_path(&data_dir))?;
             db.with_conn(|conn| {
                 store::migration::run_migrations(conn)?;
-                let repaired = store::conversation_store::reset_streaming_nodes_to_interrupted(conn)?;
+                let repair_report = store::conversation_maintenance::repair_conversations(conn)?;
+                tracing::info!(
+                    active_node_repairs = repair_report.active_node_repairs,
+                    orphan_parent_repairs = repair_report.orphan_parent_repairs,
+                    "会话树一致性检查完成"
+                );
+                let repaired =
+                    store::conversation_store::reset_streaming_nodes_to_interrupted(conn)?;
                 if repaired > 0 {
                     tracing::info!(count = repaired, "已把残留的流式节点标记为中断");
                 }
@@ -64,6 +79,9 @@ pub fn run() {
                 temp_sessions: TempSessionStore::new(),
                 generation: GenerationRegistry::new(),
                 secrets: SecretStore::new(),
+                approvals: ApprovalRegistry::new(),
+                mcp: McpManager::new(),
+                compaction_cache: CompactionCache::new(),
                 data_dir,
             });
             Ok(())
@@ -84,6 +102,12 @@ pub fn run() {
             commands::streaming::send_message,
             commands::streaming::regenerate_message,
             commands::streaming::stop_generation,
+            commands::streaming::resolve_tool_approval,
+            commands::mcp::list_mcp_servers,
+            commands::mcp::save_mcp_server,
+            commands::mcp::delete_mcp_server,
+            commands::mcp::set_mcp_server_enabled,
+            commands::mcp::test_mcp_server,
             commands::model_config::list_model_configs,
             commands::model_config::save_model_config,
             commands::model_config::delete_model_config,
@@ -91,6 +115,13 @@ pub fn run() {
             commands::model_config::get_effective_model_config,
             commands::model_config::test_model_config,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            // 退出时关闭 MCP 连接与 stdio 子进程；失败只记日志，不阻塞退出。
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.state::<AppState>();
+                tauri::async_runtime::block_on(state.mcp.shutdown_all());
+            }
+        });
 }

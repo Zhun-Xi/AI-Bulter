@@ -92,13 +92,60 @@ impl NodeOrigin {
     }
 }
 
+/// 工具调用在助手节点内的执行状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    #[default]
+    Running,
+    AwaitingApproval,
+    Success,
+    Error,
+    Denied,
+    Cancelled,
+}
+
+/// 助手节点内嵌的一次工具调用轨迹。
+///
+/// 阶段一的演示数据只有 `id` / `name` / `arguments_json` / `result_preview`，
+/// 其余字段一律 `#[serde(default)]`，保证旧节点 JSON 仍可读取。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolCallPreview {
+pub struct ToolCallView {
     pub id: String,
-    pub name: String,
+    #[serde(default)]
+    pub server_id: String,
+    /// 服务器上报的原始工具名。
+    #[serde(default)]
+    pub tool_name: String,
+    /// 发给模型的规范化工具名。
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
     pub arguments_json: String,
+    #[serde(default)]
+    pub status: ToolCallStatus,
+    #[serde(default)]
     pub result_preview: Option<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub started_at: i64,
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+}
+
+/// 待审批的工具调用。后端凭 `(request_id, tool_call_id)` 唤醒等待中的 Agent 循环，
+/// 前端凭它渲染审批卡片。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolApprovalRequest {
+    pub request_id: String,
+    pub tool_call_id: String,
+    pub conversation_id: String,
+    pub server_id: String,
+    pub tool_name: String,
+    pub arguments_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,7 +159,7 @@ pub struct ConversationNode {
     pub status: NodeStatus,
     pub origin: NodeOrigin,
     pub copied_from_node_id: Option<String>,
-    pub tool_calls: Vec<ToolCallPreview>,
+    pub tool_calls: Vec<ToolCallView>,
     /// 生成失败时的可读错误，持久化后重启仍可展示（由 `generation_meta.error` 派生）。
     pub error_message: Option<String>,
     /// 仅内部使用（记录失败原因等），不随 IPC 暴露给前端。
@@ -144,6 +191,9 @@ pub struct ConversationSnapshot {
     pub conversation: ConversationSummary,
     pub nodes: Vec<ConversationNode>,
     pub active_node_id: Option<String>,
+    /// 刷新页面后据此恢复待审批卡片；非生成中的会话恒为 `None`。
+    #[serde(default)]
+    pub pending_approval: Option<ToolApprovalRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +205,8 @@ pub struct ModelConfigView {
     pub model: String,
     pub temperature: f64,
     pub max_tokens: Option<i64>,
+    /// 模型上下文窗口，供请求前预算与压缩使用。
+    pub context_window: i64,
     pub is_default: bool,
     pub has_api_key: bool,
     pub created_at: i64,
@@ -172,6 +224,9 @@ pub struct ModelConfigInput {
     pub api_key: Option<String>,
     pub temperature: Option<f64>,
     pub max_tokens: Option<i64>,
+    /// 未传时保留已有值，新建配置使用默认 65536。
+    #[serde(default)]
+    pub context_window: Option<i64>,
     pub is_default: Option<bool>,
 }
 
@@ -242,5 +297,74 @@ mod tests {
         let shortened = shorten_preview(&long);
         assert_eq!(shortened.chars().count(), 81);
         assert!(shortened.ends_with('…'));
+    }
+
+    #[test]
+    fn legacy_tool_call_preview_json_uses_defaults() {
+        let view: ToolCallView = serde_json::from_str(
+            r#"{"id":"call_1","name":"echo","argumentsJson":"{\"text\":\"hi\"}","resultPreview":"hi"}"#,
+        )
+        .expect("旧格式应可读取");
+        assert_eq!(view.id, "call_1");
+        assert_eq!(view.arguments_json, "{\"text\":\"hi\"}");
+        assert_eq!(view.status, ToolCallStatus::Running);
+        assert_eq!(view.started_at, 0);
+        assert_eq!(view.finished_at, None);
+        assert!(view.server_id.is_empty());
+    }
+
+    #[test]
+    fn tool_call_view_serializes_camel_case_and_snake_status() {
+        let view = ToolCallView {
+            id: "call_1".into(),
+            server_id: "builtin-echo".into(),
+            tool_name: "echo".into(),
+            model_name: "builtin-echo__echo".into(),
+            arguments_json: "{}".into(),
+            status: ToolCallStatus::AwaitingApproval,
+            result_preview: None,
+            error_message: None,
+            started_at: 10,
+            finished_at: Some(20),
+        };
+        let value = serde_json::to_value(&view).expect("序列化失败");
+        assert_eq!(value["serverId"], "builtin-echo");
+        assert_eq!(value["toolName"], "echo");
+        assert_eq!(value["modelName"], "builtin-echo__echo");
+        assert_eq!(value["argumentsJson"], "{}");
+        assert_eq!(value["status"], "awaiting_approval");
+        assert_eq!(value["startedAt"], 10);
+        assert_eq!(value["finishedAt"], 20);
+    }
+
+    #[test]
+    fn snapshot_exposes_pending_approval_in_camel_case() {
+        let snapshot = ConversationSnapshot {
+            conversation: ConversationSummary {
+                id: "c1".into(),
+                title: "会话".into(),
+                is_pinned: false,
+                is_temp: false,
+                preview: String::new(),
+                has_messages: false,
+                last_message_at: 0,
+                created_at: 0,
+                updated_at: 0,
+            },
+            nodes: Vec::new(),
+            active_node_id: None,
+            pending_approval: Some(ToolApprovalRequest {
+                request_id: "r1".into(),
+                tool_call_id: "call_1".into(),
+                conversation_id: "c1".into(),
+                server_id: "builtin-echo".into(),
+                tool_name: "echo".into(),
+                arguments_json: "{}".into(),
+            }),
+        };
+        let value = serde_json::to_value(&snapshot).expect("序列化失败");
+        assert_eq!(value["pendingApproval"]["requestId"], "r1");
+        assert_eq!(value["pendingApproval"]["toolCallId"], "call_1");
+        assert_eq!(value["pendingApproval"]["toolName"], "echo");
     }
 }

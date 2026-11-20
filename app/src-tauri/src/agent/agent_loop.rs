@@ -1,0 +1,1845 @@
+//! Agent 主循环：一次用户请求内可多轮「模型 → 工具 → 结果 → 模型」。
+//!
+//! 结构移植自 Codex `session/turn.rs` 与 ZCode `turn-loop.ts` / `turn-model-step.ts` /
+//! `turn-tools.ts`：构造请求 → 流式采样 → 有工具调用则审批并执行、回填结果 → 继续循环。
+//! 不包含沙箱、Guardian 或多 Agent 协作。
+//!
+//! 约束：
+//! - 会话树与节点是唯一权威，协议中间消息只写入 `generation_meta.protocol_messages`；
+//! - 绝不在 `.await` 期间持有数据库连接；
+//! - 先释放生成槽位，再发终态事件。
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use crate::AppState;
+use crate::agent::approval_registry::ToolApprovalDecision;
+use crate::agent::tool_assembly::build_tool_registry;
+use crate::agent::tool_executor::execute_tool;
+use crate::commands::with_conversation_repo;
+use crate::error::{AppError, AppResult};
+use crate::llm::compaction::{self, CompactionEvent};
+use crate::llm::provider::{
+    ChatEventStream, ChatMessage, ChatProvider, ChatRequest, ProviderEvent, ProviderToolCall,
+};
+use crate::llm::stream_event::ChatStreamEvent;
+use crate::session::{conversation_tree, now_millis};
+use crate::store::models::{
+    ChatRole, ConversationNode, NodeStatus, ToolApprovalRequest, ToolCallStatus, ToolCallView,
+};
+use crate::store::tool_approval_store;
+use crate::tools::definitions::{ToolCallRequest, ToolCallResult};
+use crate::tools::registry::ToolRegistry;
+
+/// 单次用户请求允许的最大工具往返轮次。
+pub const MAX_TOOL_ROUNDS: usize = 8;
+/// 审批等待上限；超时视为拒绝。
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// 传输层重试退避：最多 2 次，0.5s / 1.5s。
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
+
+/// 主循环需要的模型参数；`model_config_id` 与 `context_window` 供上下文压缩使用。
+#[derive(Debug, Clone)]
+pub struct AgentModel {
+    pub model: String,
+    pub temperature: f64,
+    pub max_tokens: Option<i64>,
+    pub context_window: i64,
+    pub model_config_id: String,
+}
+
+pub struct AgentRun<'a> {
+    pub state: &'a AppState,
+    pub provider: &'a dyn ChatProvider,
+    pub conversation_id: String,
+    pub request_id: String,
+    pub node: ConversationNode,
+    pub model: AgentModel,
+    pub cancel: CancellationToken,
+    pub sink: &'a dyn AgentEventSink,
+}
+
+/// 事件出口：生产环境是 Tauri `Channel`，测试里是可记录的假实现。
+pub trait AgentEventSink: Send + Sync {
+    fn emit(&self, event: ChatStreamEvent);
+}
+
+impl AgentEventSink for tauri::ipc::Channel<ChatStreamEvent> {
+    fn emit(&self, event: ChatStreamEvent) {
+        let _ = self.send(event);
+    }
+}
+
+pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
+    let AgentRun {
+        state,
+        provider,
+        conversation_id,
+        request_id,
+        mut node,
+        model,
+        cancel,
+        sink,
+    } = run;
+
+    let registry = build_tool_registry(state).await;
+    let outcome = drive_agent(
+        state,
+        provider,
+        &conversation_id,
+        &request_id,
+        &model,
+        &cancel,
+        sink,
+        &registry,
+    )
+    .await;
+
+    node.content = outcome.content.clone();
+    node.status = outcome.status;
+    node.updated_at = now_millis();
+    node.tool_calls = outcome.tool_calls.clone();
+    node.error_message = outcome.failure.clone();
+    node.generation_meta = build_generation_meta(
+        &outcome.protocol_messages,
+        outcome.status,
+        outcome.failure.as_deref(),
+    );
+
+    with_conversation_repo(state, &conversation_id, |repo| {
+        repo.save_node(&conversation_id, &node)
+    })?;
+
+    tracing::info!(
+        conversation_id = %conversation_id,
+        request_id = %request_id,
+        status = outcome.status.as_str(),
+        tool_calls = outcome.tool_calls.len(),
+        "生成结束"
+    );
+
+    emit_terminal_event(
+        state,
+        &request_id,
+        outcome.status,
+        outcome.content,
+        outcome.failure,
+        &outcome.tool_calls,
+        sink,
+    );
+    Ok(())
+}
+
+/// 实现单次运行的全部轮次；结果与落库解耦，便于统一收尾。
+struct RunOutcome {
+    status: NodeStatus,
+    content: String,
+    failure: Option<String>,
+    tool_calls: Vec<ToolCallView>,
+    protocol_messages: Vec<ChatMessage>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_agent(
+    state: &AppState,
+    provider: &dyn ChatProvider,
+    conversation_id: &str,
+    request_id: &str,
+    model: &AgentModel,
+    cancel: &CancellationToken,
+    sink: &dyn AgentEventSink,
+    registry: &ToolRegistry,
+) -> RunOutcome {
+    let mut outcome = RunOutcome {
+        status: NodeStatus::Complete,
+        content: String::new(),
+        failure: None,
+        tool_calls: Vec::new(),
+        protocol_messages: Vec::new(),
+    };
+
+    let context = match with_conversation_repo(state, conversation_id, |repo| {
+        conversation_tree::load_context_path(repo, conversation_id)
+    }) {
+        Ok(context) => context,
+        Err(err) => {
+            outcome.status = NodeStatus::Error;
+            outcome.failure = Some(err.to_string());
+            return outcome;
+        }
+    };
+    // 活跃节点就是路径末端；用它作为压缩缓存的键之一，节点变更自然失效。
+    let active_node_id = context
+        .last()
+        .map(|node| node.id.clone())
+        .unwrap_or_default();
+    let mut assembled = match compaction::assemble_context(
+        provider,
+        model,
+        &state.compaction_cache,
+        conversation_id,
+        &active_node_id,
+        &context,
+        false,
+    )
+    .await
+    {
+        Ok(assembled) => assembled,
+        Err(err) => {
+            outcome.status = NodeStatus::Error;
+            outcome.failure = Some(err.to_string());
+            return outcome;
+        }
+    };
+    emit_compaction_events(sink, &assembled.events);
+
+    // 本轮生成新产生的协议消息；与「历史装配结果」分开保存，便于超限时重新装配。
+    let mut in_flight: Vec<ChatMessage> = Vec::new();
+    let mut context_retry_used = false;
+
+    let tool_specs = registry.specs();
+    let tools = if tool_specs.is_empty() {
+        None
+    } else {
+        Some(tool_specs)
+    };
+    let tool_choice = tools.as_ref().map(|_| "auto".to_string());
+
+    let mut rounds = 0usize;
+    loop {
+        if cancel.is_cancelled() {
+            outcome.status = NodeStatus::Interrupted;
+            break;
+        }
+        let mut request_messages = assembled.messages.clone();
+        request_messages.extend(in_flight.iter().cloned());
+        let request = ChatRequest {
+            model: model.model.clone(),
+            messages: request_messages,
+            temperature: model.temperature,
+            max_tokens: model.max_tokens,
+            stream: true,
+            tools: tools.clone(),
+            tool_choice: tool_choice.clone(),
+        };
+        match stream_round(provider, request, cancel, sink, registry).await {
+            RoundOutcome::Cancelled => {
+                outcome.status = NodeStatus::Interrupted;
+                break;
+            }
+            RoundOutcome::Failed {
+                error,
+                partial_text,
+                produced_output,
+            } => {
+                // 上下文超限且本轮尚无增量：强制摘要压缩后重试一次，与传输层重试互不影响。
+                if !context_retry_used
+                    && !produced_output
+                    && compaction::is_context_limit_error(&error)
+                {
+                    context_retry_used = true;
+                    match compaction::assemble_context(
+                        provider,
+                        model,
+                        &state.compaction_cache,
+                        conversation_id,
+                        &active_node_id,
+                        &context,
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(reassembled) => {
+                            emit_compaction_events(sink, &reassembled.events);
+                            assembled = reassembled;
+                            continue;
+                        }
+                        Err(reassemble_err) => {
+                            outcome.failure = Some(reassemble_err.to_string());
+                            outcome.status = NodeStatus::Error;
+                            break;
+                        }
+                    }
+                }
+                outcome.content = partial_text;
+                outcome.failure = Some(error.to_string());
+                outcome.status = NodeStatus::Error;
+                break;
+            }
+            RoundOutcome::Assistant {
+                content,
+                tool_calls,
+            } => {
+                outcome.content = content.clone();
+                if tool_calls.is_empty() {
+                    break;
+                }
+                let assistant_message = ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: if content.is_empty() {
+                        None
+                    } else {
+                        Some(content)
+                    },
+                    tool_calls: Some(tool_calls.clone()),
+                    tool_call_id: None,
+                };
+                in_flight.push(assistant_message.clone());
+                outcome.protocol_messages.push(assistant_message);
+
+                let stage = run_tool_stage(
+                    state,
+                    registry,
+                    request_id,
+                    conversation_id,
+                    cancel,
+                    sink,
+                    &tool_calls,
+                    &mut in_flight,
+                    &mut outcome.protocol_messages,
+                    &mut outcome.tool_calls,
+                )
+                .await;
+                if stage == ToolStageEnd::Stopped {
+                    outcome.status = NodeStatus::Interrupted;
+                    break;
+                }
+
+                rounds += 1;
+                if rounds >= MAX_TOOL_ROUNDS {
+                    outcome.status = NodeStatus::Error;
+                    outcome.failure = Some(format!("工具调用轮次超过上限（{MAX_TOOL_ROUNDS}）"));
+                    break;
+                }
+            }
+        }
+    }
+    outcome
+}
+
+fn emit_compaction_events(sink: &dyn AgentEventSink, events: &[CompactionEvent]) {
+    for event in events {
+        sink.emit(ChatStreamEvent::ContextCompacted {
+            kind: event.kind,
+            saved_tokens: event.saved_tokens,
+        });
+    }
+}
+
+enum RoundOutcome {
+    Assistant {
+        content: String,
+        tool_calls: Vec<ProviderToolCall>,
+    },
+    Failed {
+        error: AppError,
+        partial_text: String,
+        /// 本轮是否已产出文本或工具调用分片；只有未产出时才允许换压缩策略重试。
+        produced_output: bool,
+    },
+    Cancelled,
+}
+
+struct ToolCallSlot {
+    index: usize,
+    id: String,
+    model_name: String,
+    arguments: String,
+    started: bool,
+}
+
+fn slot_for(slots: &mut Vec<ToolCallSlot>, index: usize, id: Option<String>) -> &mut ToolCallSlot {
+    if let Some(position) = slots.iter().position(|slot| slot.index == index) {
+        return &mut slots[position];
+    }
+    slots.push(ToolCallSlot {
+        index,
+        id: id
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4())),
+        model_name: String::new(),
+        arguments: String::new(),
+        started: false,
+    });
+    slots.last_mut().expect("刚插入的工具调用必然存在")
+}
+
+fn resolve_names(registry: &ToolRegistry, model_name: &str) -> (String, String) {
+    match registry.find_by_model_name(model_name) {
+        Some(definition) => (definition.server_id.clone(), definition.tool_name.clone()),
+        None => (String::new(), model_name.to_string()),
+    }
+}
+
+fn emit_tool_call_started(
+    slot: &mut ToolCallSlot,
+    registry: &ToolRegistry,
+    sink: &dyn AgentEventSink,
+    force: bool,
+) {
+    if slot.started || (slot.model_name.is_empty() && !force) {
+        return;
+    }
+    let (server_id, tool_name) = resolve_names(registry, &slot.model_name);
+    slot.started = true;
+    sink.emit(ChatStreamEvent::ToolCallStarted {
+        tool_call_id: slot.id.clone(),
+        server_id,
+        tool_name,
+    });
+}
+
+/// 流式采样一轮；仅在尚未产出任何增量时重试传输层错误。
+async fn stream_round(
+    provider: &dyn ChatProvider,
+    request: ChatRequest,
+    cancel: &CancellationToken,
+    sink: &dyn AgentEventSink,
+    registry: &ToolRegistry,
+) -> RoundOutcome {
+    let mut retry_index = 0usize;
+    'attempt: loop {
+        let stream =
+            match send_stream_with_retry(provider, &request, cancel, &mut retry_index).await {
+                StreamOpen::Open(stream) => stream,
+                StreamOpen::Retrying => continue 'attempt,
+                StreamOpen::Cancelled => return RoundOutcome::Cancelled,
+                StreamOpen::Failed(err) => {
+                    return RoundOutcome::Failed {
+                        error: err,
+                        partial_text: String::new(),
+                        produced_output: false,
+                    };
+                }
+            };
+
+        let mut content = String::new();
+        let mut slots: Vec<ToolCallSlot> = Vec::new();
+        let mut saw_increment = false;
+        match consume_stream(
+            stream,
+            cancel,
+            sink,
+            registry,
+            &mut content,
+            &mut slots,
+            &mut saw_increment,
+        )
+        .await
+        {
+            ConsumeOutcome::Completed => {
+                return finish_round(content, slots, registry, sink);
+            }
+            ConsumeOutcome::Cancelled => return RoundOutcome::Cancelled,
+            ConsumeOutcome::Failed(err) => {
+                if !saw_increment
+                    && retry_index < RETRY_DELAYS.len()
+                    && is_retryable_llm_error(&err)
+                {
+                    if !wait_retry_delay(cancel, retry_index).await {
+                        return RoundOutcome::Cancelled;
+                    }
+                    retry_index += 1;
+                    continue 'attempt;
+                }
+                return RoundOutcome::Failed {
+                    error: err,
+                    partial_text: content,
+                    produced_output: saw_increment,
+                };
+            }
+        }
+    }
+}
+
+enum StreamOpen {
+    Open(ChatEventStream),
+    Retrying,
+    Failed(AppError),
+    Cancelled,
+}
+
+/// 发起流式请求；仅在网络/429/5xx 且在重试次数内时退避后重试。
+async fn send_stream_with_retry(
+    provider: &dyn ChatProvider,
+    request: &ChatRequest,
+    cancel: &CancellationToken,
+    retry_index: &mut usize,
+) -> StreamOpen {
+    match provider.send_stream(request.clone()).await {
+        Ok(stream) => StreamOpen::Open(stream),
+        Err(err) if *retry_index < RETRY_DELAYS.len() && is_retryable_llm_error(&err) => {
+            if wait_retry_delay(cancel, *retry_index).await {
+                *retry_index += 1;
+                StreamOpen::Retrying
+            } else {
+                StreamOpen::Cancelled
+            }
+        }
+        Err(err) => StreamOpen::Failed(err),
+    }
+}
+
+enum ConsumeOutcome {
+    Completed,
+    Failed(AppError),
+    Cancelled,
+}
+
+async fn consume_stream(
+    mut stream: ChatEventStream,
+    cancel: &CancellationToken,
+    sink: &dyn AgentEventSink,
+    registry: &ToolRegistry,
+    content: &mut String,
+    slots: &mut Vec<ToolCallSlot>,
+    saw_increment: &mut bool,
+) -> ConsumeOutcome {
+    loop {
+        let next = tokio::select! {
+            _ = cancel.cancelled() => return ConsumeOutcome::Cancelled,
+            next = stream.next() => next,
+        };
+        match next {
+            Some(Ok(ProviderEvent::TextDelta(text))) => {
+                if text.is_empty() {
+                    continue;
+                }
+                *saw_increment = true;
+                content.push_str(&text);
+                sink.emit(ChatStreamEvent::Delta { text });
+            }
+            Some(Ok(ProviderEvent::ToolCallDelta {
+                index,
+                id,
+                name,
+                arguments_fragment,
+            })) => {
+                *saw_increment = true;
+                let slot = slot_for(slots, index, id);
+                if let Some(name) = name {
+                    slot.model_name.push_str(&name);
+                }
+                if let Some(fragment) = arguments_fragment {
+                    slot.arguments.push_str(&fragment);
+                }
+                emit_tool_call_started(slot, registry, sink, false);
+            }
+            Some(Ok(ProviderEvent::Completed { .. })) | None => {
+                return ConsumeOutcome::Completed;
+            }
+            Some(Err(err)) => return ConsumeOutcome::Failed(err),
+        }
+    }
+}
+
+/// 结束本轮：补齐 Started、统一发 Ready，并产出协议层完整调用。
+fn finish_round(
+    content: String,
+    mut slots: Vec<ToolCallSlot>,
+    registry: &ToolRegistry,
+    sink: &dyn AgentEventSink,
+) -> RoundOutcome {
+    slots.sort_by_key(|slot| slot.index);
+    let mut tool_calls = Vec::with_capacity(slots.len());
+    for slot in slots.iter_mut() {
+        emit_tool_call_started(slot, registry, sink, true);
+        sink.emit(ChatStreamEvent::ToolCallReady {
+            tool_call_id: slot.id.clone(),
+            arguments_json: slot.arguments.clone(),
+        });
+        tool_calls.push(ProviderToolCall {
+            id: slot.id.clone(),
+            name: slot.model_name.clone(),
+            arguments: slot.arguments.clone(),
+        });
+    }
+    RoundOutcome::Assistant {
+        content,
+        tool_calls,
+    }
+}
+
+fn wait_retry_delay(
+    cancel: &CancellationToken,
+    retry_index: usize,
+) -> impl std::future::Future<Output = bool> + '_ {
+    let delay = RETRY_DELAYS[retry_index];
+    async move {
+        tokio::select! {
+            _ = cancel.cancelled() => false,
+            _ = tokio::time::sleep(delay) => true,
+        }
+    }
+}
+
+/// 只对网络错误与 429 / 5xx 重试；协议与 4xx 语义错误直接上报。
+fn is_retryable_llm_error(error: &AppError) -> bool {
+    let AppError::Llm(message) = error else {
+        return false;
+    };
+    if let Some(status) = http_status_code(message) {
+        return status == 429 || (500..=599).contains(&status);
+    }
+    let lower = message.to_lowercase();
+    [
+        "网络",
+        "connection",
+        "connect",
+        "timeout",
+        "超时",
+        "dns",
+        "eof",
+        "reset",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn http_status_code(message: &str) -> Option<u16> {
+    let rest = message.split("HTTP ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolStageEnd {
+    Continue,
+    Stopped,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_tool_stage(
+    state: &AppState,
+    registry: &ToolRegistry,
+    request_id: &str,
+    conversation_id: &str,
+    cancel: &CancellationToken,
+    sink: &dyn AgentEventSink,
+    calls: &[ProviderToolCall],
+    messages: &mut Vec<ChatMessage>,
+    protocol_messages: &mut Vec<ChatMessage>,
+    tool_views: &mut Vec<ToolCallView>,
+) -> ToolStageEnd {
+    for call in calls {
+        if cancel.is_cancelled() {
+            return ToolStageEnd::Stopped;
+        }
+
+        let (server_id, tool_name) = resolve_names(registry, &call.name);
+        let mut view = ToolCallView {
+            id: call.id.clone(),
+            server_id: server_id.clone(),
+            tool_name: tool_name.clone(),
+            model_name: call.name.clone(),
+            arguments_json: call.arguments.clone(),
+            status: ToolCallStatus::Running,
+            result_preview: None,
+            error_message: None,
+            started_at: now_millis(),
+            finished_at: None,
+        };
+
+        let decision = match read_approval_policy(state, &call.name).as_deref() {
+            Some("allow") => ToolApprovalDecision::AllowOnce,
+            Some("deny") => ToolApprovalDecision::Deny,
+            _ => {
+                view.status = ToolCallStatus::AwaitingApproval;
+                sink.emit(ChatStreamEvent::ToolApprovalRequired {
+                    tool_call_id: call.id.clone(),
+                    server_id: server_id.clone(),
+                    tool_name: tool_name.clone(),
+                    arguments_json: call.arguments.clone(),
+                });
+                state
+                    .approvals
+                    .wait_for_decision(
+                        ToolApprovalRequest {
+                            request_id: request_id.to_string(),
+                            tool_call_id: call.id.clone(),
+                            conversation_id: conversation_id.to_string(),
+                            server_id: server_id.clone(),
+                            tool_name: tool_name.clone(),
+                            arguments_json: call.arguments.clone(),
+                        },
+                        call.name.clone(),
+                        APPROVAL_TIMEOUT,
+                        cancel.clone(),
+                    )
+                    .await
+            }
+        };
+
+        if cancel.is_cancelled() {
+            return stop_with_cancelled_tool(
+                view,
+                call,
+                sink,
+                messages,
+                protocol_messages,
+                tool_views,
+            );
+        }
+
+        let result = match decision {
+            ToolApprovalDecision::Deny => {
+                view.status = ToolCallStatus::Denied;
+                ToolCallResult::failure(format!("用户拒绝执行该工具（{}）", call.id))
+            }
+            ToolApprovalDecision::AllowOnce | ToolApprovalDecision::AlwaysAllow => {
+                let request = ToolCallRequest {
+                    id: call.id.clone(),
+                    server_id: server_id.clone(),
+                    tool_name: tool_name.clone(),
+                    model_name: call.name.clone(),
+                    arguments_json: call.arguments.clone(),
+                };
+                let executed = tokio::select! {
+                    result = execute_tool(state, registry, &request) => Some(result),
+                    _ = cancel.cancelled() => None,
+                };
+                match executed {
+                    Some(result) => result,
+                    None => {
+                        return stop_with_cancelled_tool(
+                            view,
+                            call,
+                            sink,
+                            messages,
+                            protocol_messages,
+                            tool_views,
+                        );
+                    }
+                }
+            }
+        };
+
+        view.finished_at = Some(now_millis());
+        if decision != ToolApprovalDecision::Deny {
+            if result.is_error {
+                view.status = ToolCallStatus::Error;
+                view.error_message = Some(result.content.clone());
+            } else {
+                view.status = ToolCallStatus::Success;
+                view.result_preview = Some(result.content.clone());
+            }
+        }
+        sink.emit(ChatStreamEvent::ToolCallFinished {
+            tool_call_id: call.id.clone(),
+            status: view.status,
+            result_preview: view.result_preview.clone(),
+            error_message: view.error_message.clone(),
+        });
+        push_tool_message(messages, protocol_messages, call, result.content);
+        tool_views.push(view);
+    }
+    ToolStageEnd::Continue
+}
+
+fn read_approval_policy(state: &AppState, model_name: &str) -> Option<String> {
+    match state
+        .db
+        .with_conn(|conn| tool_approval_store::find_tool_approval_policy(conn, model_name))
+    {
+        Ok(policy) => policy,
+        Err(err) => {
+            // 读规则失败时按「需要审批」处理，宁可多问一次也不误放行。
+            tracing::warn!(error = %err, "读取工具审批规则失败");
+            None
+        }
+    }
+}
+
+fn stop_with_cancelled_tool(
+    mut view: ToolCallView,
+    call: &ProviderToolCall,
+    sink: &dyn AgentEventSink,
+    messages: &mut Vec<ChatMessage>,
+    protocol_messages: &mut Vec<ChatMessage>,
+    tool_views: &mut Vec<ToolCallView>,
+) -> ToolStageEnd {
+    view.status = ToolCallStatus::Cancelled;
+    view.finished_at = Some(now_millis());
+    sink.emit(ChatStreamEvent::ToolCallFinished {
+        tool_call_id: view.id.clone(),
+        status: view.status,
+        result_preview: None,
+        error_message: None,
+    });
+    push_tool_message(
+        messages,
+        protocol_messages,
+        call,
+        format!("工具调用已取消（{}）", call.id),
+    );
+    tool_views.push(view);
+    ToolStageEnd::Stopped
+}
+
+fn push_tool_message(
+    messages: &mut Vec<ChatMessage>,
+    protocol_messages: &mut Vec<ChatMessage>,
+    call: &ProviderToolCall,
+    content: String,
+) {
+    let message = ChatMessage {
+        role: ChatRole::Tool,
+        content: Some(content),
+        tool_calls: None,
+        tool_call_id: Some(call.id.clone()),
+    };
+    messages.push(message.clone());
+    protocol_messages.push(message);
+}
+
+fn protocol_message_to_json(message: &ChatMessage) -> serde_json::Value {
+    json!({
+        "role": message.role.as_str(),
+        "content": message.content,
+        "tool_calls": message.tool_calls.as_ref().map(|calls| {
+            calls
+                .iter()
+                .map(|call| json!({
+                    "id": call.id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                }))
+                .collect::<Vec<_>>()
+        }),
+        "tool_call_id": message.tool_call_id,
+    })
+}
+
+fn build_generation_meta(
+    protocol_messages: &[ChatMessage],
+    status: NodeStatus,
+    failure: Option<&str>,
+) -> serde_json::Value {
+    let mut meta = serde_json::Map::new();
+    match status {
+        NodeStatus::Error => {
+            meta.insert("error".into(), json!(failure.unwrap_or("生成失败")));
+        }
+        NodeStatus::Interrupted => {
+            meta.insert("interrupted".into(), json!(true));
+        }
+        _ => {}
+    }
+    meta.insert(
+        "protocol_messages".into(),
+        json!(
+            protocol_messages
+                .iter()
+                .map(protocol_message_to_json)
+                .collect::<Vec<_>>()
+        ),
+    );
+    serde_json::Value::Object(meta)
+}
+
+/// 先释放会话占用，再发终态事件：保证「收到 Done/Error 后即可发起新请求」。
+fn emit_terminal_event(
+    state: &AppState,
+    request_id: &str,
+    status: NodeStatus,
+    content: String,
+    failure: Option<String>,
+    tool_calls: &[ToolCallView],
+    sink: &dyn AgentEventSink,
+) {
+    state.generation.remove(request_id);
+    match status {
+        NodeStatus::Error => sink.emit(ChatStreamEvent::Error {
+            message: failure.unwrap_or_else(|| "生成失败".to_string()),
+        }),
+        _ => sink.emit(ChatStreamEvent::Done {
+            status,
+            content,
+            tool_calls: tool_calls.to_vec(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use futures_util::stream;
+
+    use super::*;
+    use crate::llm::secret_store::SecretStore;
+    use crate::session::generation_registry::GenerationRegistry;
+    use crate::session::temp_session_store::TempSessionStore;
+    use crate::store::db::Database;
+    use crate::store::migration;
+    use crate::store::models::NodeOrigin;
+    use crate::store::{conversation_store, mcp_store, node_store};
+
+    const ECHO_MODEL_NAME: &str = "builtin-echo__echo";
+
+    fn test_state() -> AppState {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                migration::run_migrations(conn)?;
+                Ok(())
+            })
+            .expect("迁移失败");
+        AppState {
+            db: database,
+            temp_sessions: TempSessionStore::new(),
+            generation: GenerationRegistry::new(),
+            secrets: SecretStore::new(),
+            approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
+            mcp: crate::mcp::McpManager::new(),
+            compaction_cache: crate::llm::compaction::CompactionCache::new(),
+            data_dir: std::path::PathBuf::from("."),
+        }
+    }
+
+    fn enable_echo(state: &AppState) {
+        state
+            .db
+            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
+            .expect("启用内置 Echo 失败");
+    }
+
+    fn allow_echo(state: &AppState) {
+        state
+            .db
+            .with_conn(|conn| {
+                tool_approval_store::upsert_tool_approval_policy(conn, ECHO_MODEL_NAME, "allow")
+            })
+            .expect("写入审批规则失败");
+    }
+
+    fn deny_echo(state: &AppState) {
+        state
+            .db
+            .with_conn(|conn| {
+                tool_approval_store::upsert_tool_approval_policy(conn, ECHO_MODEL_NAME, "deny")
+            })
+            .expect("写入审批规则失败");
+    }
+
+    fn sample_node(
+        conversation_id: &str,
+        id: &str,
+        parent_id: Option<&str>,
+        role: ChatRole,
+        status: NodeStatus,
+        seq: i64,
+    ) -> ConversationNode {
+        let now = now_millis();
+        ConversationNode {
+            id: id.to_string(),
+            conversation_id: conversation_id.to_string(),
+            parent_id: parent_id.map(str::to_string),
+            role,
+            content: String::new(),
+            status,
+            origin: NodeOrigin::Generated,
+            copied_from_node_id: None,
+            tool_calls: Vec::new(),
+            error_message: None,
+            generation_meta: json!({}),
+            created_at: now,
+            updated_at: now,
+            seq,
+        }
+    }
+
+    /// 建一个「用户消息 + 流式助手节点」的会话，返回助手节点。
+    fn conversation_with_streaming_node(state: &AppState) -> (String, ConversationNode) {
+        let conversation_id = state
+            .db
+            .with_conn(|conn| {
+                Ok(conversation_store::create_conversation_in_db(conn, "测试会话")?.id)
+            })
+            .expect("创建会话失败");
+        let user = sample_node(
+            &conversation_id,
+            "user",
+            None,
+            ChatRole::User,
+            NodeStatus::Complete,
+            1,
+        );
+        let assistant = sample_node(
+            &conversation_id,
+            "assistant",
+            Some("user"),
+            ChatRole::Assistant,
+            NodeStatus::Streaming,
+            1,
+        );
+        state
+            .db
+            .with_conn(|conn| -> AppResult<()> {
+                let tx = conn.transaction()?;
+                node_store::insert_nodes_in_tx(
+                    &tx,
+                    &conversation_id,
+                    &[user.clone(), assistant.clone()],
+                )?;
+                node_store::set_active_node_id_in_tx(&tx, &conversation_id, Some(&assistant.id))?;
+                tx.commit()?;
+                Ok(())
+            })
+            .expect("写入节点失败");
+        (conversation_id, assistant)
+    }
+
+    fn load_assistant_node(state: &AppState, conversation_id: &str) -> ConversationNode {
+        state
+            .db
+            .with_conn(|conn| node_store::find_node_by_id(conn, conversation_id, "assistant"))
+            .expect("读取节点失败")
+            .expect("助手节点应存在")
+    }
+
+    enum ScriptStep {
+        Events(Vec<AppResult<ProviderEvent>>),
+        Error(AppError),
+    }
+
+    struct FakeProvider {
+        steps: Mutex<VecDeque<ScriptStep>>,
+    }
+
+    impl FakeProvider {
+        fn new(steps: Vec<ScriptStep>) -> Self {
+            Self {
+                steps: Mutex::new(steps.into()),
+            }
+        }
+
+        fn remaining_steps(&self) -> usize {
+            self.steps.lock().expect("脚本锁中毒").len()
+        }
+    }
+
+    impl ChatProvider for FakeProvider {
+        fn provider_id(&self) -> &'static str {
+            "fake"
+        }
+
+        fn send_stream(
+            &self,
+            _request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<ChatEventStream>> + Send + '_>> {
+            Box::pin(async move {
+                let step = self
+                    .steps
+                    .lock()
+                    .expect("脚本锁中毒")
+                    .pop_front()
+                    .expect("脚本已耗尽");
+                match step {
+                    ScriptStep::Error(err) => Err(err),
+                    ScriptStep::Events(events) => {
+                        Ok(Box::pin(stream::iter(events)) as ChatEventStream)
+                    }
+                }
+            })
+        }
+
+        fn send_once(
+            &self,
+            _request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<String>> + Send + '_>> {
+            Box::pin(async move { Ok(String::new()) })
+        }
+    }
+
+    fn tool_round(id: &str, index: usize, text: Option<&str>) -> ScriptStep {
+        let mut events: Vec<AppResult<ProviderEvent>> = Vec::new();
+        if let Some(text) = text {
+            events.push(Ok(ProviderEvent::TextDelta(text.to_string())));
+        }
+        events.push(Ok(ProviderEvent::ToolCallDelta {
+            index,
+            id: Some(id.to_string()),
+            name: Some(ECHO_MODEL_NAME.to_string()),
+            arguments_fragment: Some(r#"{"text":"hi"}"#.to_string()),
+        }));
+        events.push(Ok(ProviderEvent::Completed {
+            finish_reason: Some("tool_calls".to_string()),
+        }));
+        ScriptStep::Events(events)
+    }
+
+    fn text_round(text: &str) -> ScriptStep {
+        ScriptStep::Events(vec![
+            Ok(ProviderEvent::TextDelta(text.to_string())),
+            Ok(ProviderEvent::Completed {
+                finish_reason: Some("stop".to_string()),
+            }),
+        ])
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        events: Mutex<Vec<ChatStreamEvent>>,
+    }
+
+    impl AgentEventSink for RecordingSink {
+        fn emit(&self, event: ChatStreamEvent) {
+            self.events.lock().expect("事件锁中毒").push(event);
+        }
+    }
+
+    impl RecordingSink {
+        fn json_events(&self) -> Vec<serde_json::Value> {
+            self.events
+                .lock()
+                .expect("事件锁中毒")
+                .iter()
+                .map(|event| serde_json::to_value(event).expect("事件序列化失败"))
+                .collect()
+        }
+
+        fn types(&self) -> Vec<String> {
+            self.json_events()
+                .iter()
+                .map(|event| event["type"].as_str().unwrap_or_default().to_string())
+                .collect()
+        }
+
+        fn count(&self, kind: &str) -> usize {
+            self.types()
+                .iter()
+                .filter(|value| value.as_str() == kind)
+                .count()
+        }
+    }
+
+    fn agent_run<'a>(
+        state: &'a AppState,
+        provider: &'a dyn ChatProvider,
+        conversation_id: &str,
+        request_id: &str,
+        node: ConversationNode,
+        cancel: CancellationToken,
+        sink: &'a RecordingSink,
+    ) -> AgentRun<'a> {
+        AgentRun {
+            state,
+            provider,
+            conversation_id: conversation_id.to_string(),
+            request_id: request_id.to_string(),
+            node,
+            model: AgentModel {
+                model: "fake-model".to_string(),
+                temperature: 0.0,
+                max_tokens: None,
+                context_window: 65536,
+                model_config_id: "cfg-test".to_string(),
+            },
+            cancel,
+            sink,
+        }
+    }
+
+    /// 并发运行：等审批登记出现后按指定决策处理 `expected` 次。
+    async fn resolve_pending(
+        state: &AppState,
+        conversation_id: &str,
+        decision: ToolApprovalDecision,
+        expected: usize,
+        persist_rule: bool,
+    ) {
+        let mut resolved = 0usize;
+        let mut spins = 0usize;
+        while resolved < expected {
+            if let Some(pending) = state
+                .approvals
+                .find_pending_for_conversation(conversation_id)
+            {
+                if persist_rule && decision == ToolApprovalDecision::AlwaysAllow {
+                    let model_name = state
+                        .approvals
+                        .find_model_name(&pending.request_id, &pending.tool_call_id)
+                        .expect("审批登记应带模型名");
+                    state
+                        .db
+                        .with_conn(|conn| {
+                            tool_approval_store::upsert_tool_approval_policy(
+                                conn,
+                                &model_name,
+                                "allow",
+                            )
+                        })
+                        .expect("写入审批规则失败");
+                }
+                let _ =
+                    state
+                        .approvals
+                        .resolve(&pending.request_id, &pending.tool_call_id, decision);
+                resolved += 1;
+                continue;
+            }
+            tokio::task::yield_now().await;
+            spins += 1;
+            assert!(spins < 100_000, "等待审批登记超时");
+        }
+    }
+
+    async fn cancel_on_pending(
+        state: &AppState,
+        conversation_id: &str,
+        request_id: &str,
+        cancel: &CancellationToken,
+    ) {
+        for _ in 0..100_000 {
+            if state
+                .approvals
+                .find_pending_for_conversation(conversation_id)
+                .is_some()
+            {
+                cancel.cancel();
+                state.approvals.cancel_request(request_id);
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("未出现待审批请求");
+    }
+
+    #[tokio::test]
+    async fn single_tool_round_trip_records_trace_and_protocol() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider =
+            FakeProvider::new(vec![tool_round("call_1", 0, None), text_round("最终答复")]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        let (result, _) = tokio::join!(
+            run_agent(agent_run(
+                &state,
+                &provider,
+                &conversation_id,
+                "req-1",
+                node,
+                cancel,
+                &sink,
+            )),
+            resolve_pending(
+                &state,
+                &conversation_id,
+                ToolApprovalDecision::AllowOnce,
+                1,
+                false,
+            ),
+        );
+        result.expect("主循环应成功");
+
+        assert_eq!(
+            sink.types(),
+            vec![
+                "toolCallStarted",
+                "toolCallReady",
+                "toolApprovalRequired",
+                "toolCallFinished",
+                "delta",
+                "done",
+            ]
+        );
+        let events = sink.json_events();
+        assert_eq!(events[0]["serverId"], "builtin-echo");
+        assert_eq!(events[0]["toolName"], "echo");
+        assert_eq!(events[1]["argumentsJson"], r#"{"text":"hi"}"#);
+        assert_eq!(events[3]["status"], "success");
+        assert_eq!(events[3]["resultPreview"], "hi");
+        assert_eq!(events[5]["content"], "最终答复");
+        assert_eq!(events[5]["toolCalls"][0]["status"], "success");
+        assert!(!state.generation.is_running("req-1"));
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.content, "最终答复");
+        assert_eq!(stored.tool_calls.len(), 1);
+        let view = &stored.tool_calls[0];
+        assert_eq!(view.id, "call_1");
+        assert_eq!(view.server_id, "builtin-echo");
+        assert_eq!(view.tool_name, "echo");
+        assert_eq!(view.model_name, ECHO_MODEL_NAME);
+        assert_eq!(view.status, ToolCallStatus::Success);
+        assert_eq!(view.result_preview.as_deref(), Some("hi"));
+        assert!(view.started_at > 0);
+        assert!(view.finished_at.expect("应有结束时间") >= view.started_at);
+
+        let protocol = stored.generation_meta["protocol_messages"]
+            .as_array()
+            .expect("协议消息应为数组");
+        assert_eq!(protocol.len(), 2);
+        assert_eq!(protocol[0]["role"], "assistant");
+        assert!(protocol[0]["content"].is_null());
+        assert_eq!(protocol[0]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(protocol[0]["tool_calls"][0]["name"], ECHO_MODEL_NAME);
+        assert_eq!(protocol[1]["role"], "tool");
+        assert_eq!(protocol[1]["tool_call_id"], "call_1");
+        assert_eq!(protocol[1]["content"], "hi");
+    }
+
+    #[tokio::test]
+    async fn consecutive_tool_rounds_end_with_final_text() {
+        let state = test_state();
+        enable_echo(&state);
+        allow_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            tool_round("call_1", 0, None),
+            tool_round("call_2", 0, None),
+            text_round("完成"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("主循环应成功");
+
+        assert_eq!(sink.count("toolApprovalRequired"), 0);
+        assert_eq!(sink.count("toolCallFinished"), 2);
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.content, "完成");
+        assert_eq!(stored.tool_calls.len(), 2);
+        assert_eq!(stored.tool_calls[0].status, ToolCallStatus::Success);
+        assert_eq!(stored.tool_calls[1].status, ToolCallStatus::Success);
+        assert_eq!(
+            stored.generation_meta["protocol_messages"]
+                .as_array()
+                .expect("协议消息应为数组")
+                .len(),
+            4
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_round_limit_reports_error_and_keeps_content() {
+        let state = test_state();
+        enable_echo(&state);
+        allow_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let steps = (1..=MAX_TOOL_ROUNDS)
+            .map(|round| tool_round(&format!("call_{round}"), 0, Some(&format!("轮{round}"))))
+            .collect::<Vec<_>>();
+        let provider = FakeProvider::new(steps);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("主循环应返回结果");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Error);
+        assert_eq!(stored.content, format!("轮{MAX_TOOL_ROUNDS}"));
+        assert_eq!(stored.tool_calls.len(), MAX_TOOL_ROUNDS);
+        let message = stored.error_message.expect("应有错误信息");
+        assert!(message.contains("工具调用轮次超过上限"));
+        assert_eq!(sink.types().last().map(String::as_str), Some("error"));
+        assert_eq!(sink.count("done"), 0);
+        assert_eq!(provider.remaining_steps(), 0);
+    }
+
+    #[tokio::test]
+    async fn denied_tool_is_not_executed_and_loop_continues() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider =
+            FakeProvider::new(vec![tool_round("call_1", 0, None), text_round("换个方式")]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        let (result, _) = tokio::join!(
+            run_agent(agent_run(
+                &state,
+                &provider,
+                &conversation_id,
+                "req-1",
+                node,
+                cancel,
+                &sink,
+            )),
+            resolve_pending(
+                &state,
+                &conversation_id,
+                ToolApprovalDecision::Deny,
+                1,
+                false
+            ),
+        );
+        result.expect("拒绝后循环应继续");
+
+        let finished = sink
+            .json_events()
+            .into_iter()
+            .find(|event| event["type"] == "toolCallFinished")
+            .expect("应有工具结束事件");
+        assert_eq!(finished["status"], "denied");
+        assert!(finished["resultPreview"].is_null());
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.content, "换个方式");
+        assert_eq!(stored.tool_calls[0].status, ToolCallStatus::Denied);
+        assert!(stored.tool_calls[0].result_preview.is_none());
+        let protocol = stored.generation_meta["protocol_messages"]
+            .as_array()
+            .expect("协议消息应为数组");
+        assert_eq!(protocol[1]["role"], "tool");
+        assert_eq!(protocol[1]["content"], "用户拒绝执行该工具（call_1）");
+    }
+
+    #[tokio::test]
+    async fn deny_rule_skips_approval_and_continues_without_executing() {
+        let state = test_state();
+        enable_echo(&state);
+        deny_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider =
+            FakeProvider::new(vec![tool_round("call_1", 0, None), text_round("换个方式")]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("拒绝策略下循环应继续");
+
+        assert_eq!(sink.count("toolApprovalRequired"), 0);
+        let finished = sink
+            .json_events()
+            .into_iter()
+            .find(|event| event["type"] == "toolCallFinished")
+            .expect("应有工具结束事件");
+        assert_eq!(finished["status"], "denied");
+        assert!(finished["resultPreview"].is_null());
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.content, "换个方式");
+        assert_eq!(stored.tool_calls.len(), 1);
+        assert_eq!(stored.tool_calls[0].status, ToolCallStatus::Denied);
+        assert!(stored.tool_calls[0].result_preview.is_none());
+        let protocol = stored.generation_meta["protocol_messages"]
+            .as_array()
+            .expect("协议消息应为数组");
+        assert_eq!(protocol[1]["role"], "tool");
+        assert_eq!(protocol[1]["content"], "用户拒绝执行该工具（call_1）");
+    }
+
+    #[tokio::test]
+    async fn always_allow_rule_suppresses_second_approval() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            tool_round("call_1", 0, None),
+            tool_round("call_2", 0, None),
+            text_round("好的"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        let (result, _) = tokio::join!(
+            run_agent(agent_run(
+                &state,
+                &provider,
+                &conversation_id,
+                "req-1",
+                node,
+                cancel,
+                &sink,
+            )),
+            resolve_pending(
+                &state,
+                &conversation_id,
+                ToolApprovalDecision::AlwaysAllow,
+                1,
+                true,
+            ),
+        );
+        result.expect("主循环应成功");
+
+        assert_eq!(sink.count("toolApprovalRequired"), 1);
+        assert_eq!(sink.count("toolCallFinished"), 2);
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert!(
+            stored
+                .tool_calls
+                .iter()
+                .all(|view| view.status == ToolCallStatus::Success)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_during_approval_interrupts_and_persists() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![tool_round("call_1", 0, None)]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        let (result, _) = tokio::join!(
+            run_agent(agent_run(
+                &state,
+                &provider,
+                &conversation_id,
+                "req-1",
+                node,
+                cancel.clone(),
+                &sink,
+            )),
+            cancel_on_pending(&state, &conversation_id, "req-1", &cancel),
+        );
+        result.expect("停止不应报错");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Interrupted);
+        assert_eq!(stored.tool_calls.len(), 1);
+        assert_eq!(stored.tool_calls[0].status, ToolCallStatus::Cancelled);
+        assert_eq!(stored.generation_meta["interrupted"], true);
+        assert!(!state.generation.is_running("req-1"));
+        let last = sink.json_events().pop().expect("应有终态事件");
+        assert_eq!(last["type"], "done");
+        assert_eq!(last["status"], "interrupted");
+    }
+
+    #[tokio::test]
+    async fn mid_stream_error_keeps_partial_text() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Events(vec![
+                Ok(ProviderEvent::TextDelta("半".to_string())),
+                Err(AppError::Llm("HTTP 400: bad request".to_string())),
+            ]),
+            text_round("不该被使用"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("错误应落在节点上而不是命令返回");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Error);
+        assert_eq!(stored.content, "半");
+        assert!(stored.error_message.unwrap().contains("400"));
+        assert_eq!(
+            stored.generation_meta["error"],
+            "模型请求失败: HTTP 400: bad request"
+        );
+        assert_eq!(provider.remaining_steps(), 1, "已产出增量后不应重试");
+        let last = sink.json_events().pop().expect("应有终态事件");
+        assert_eq!(last["type"], "error");
+    }
+
+    #[tokio::test]
+    async fn retry_succeeds_after_transport_error_without_increments() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Error(AppError::Llm("HTTP 500: boom".to_string())),
+            text_round("重试成功"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("重试后应成功");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.content, "重试成功");
+        assert_eq!(provider.remaining_steps(), 0);
+    }
+
+    #[tokio::test]
+    async fn retryable_stream_error_after_increment_is_not_retried() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Events(vec![
+                Ok(ProviderEvent::TextDelta("半".to_string())),
+                Err(AppError::Llm("HTTP 503: unavailable".to_string())),
+            ]),
+            text_round("不该被使用"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("错误应落在节点上");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Error);
+        assert_eq!(stored.content, "半");
+        assert_eq!(provider.remaining_steps(), 1);
+    }
+
+    #[tokio::test]
+    async fn non_retryable_status_code_is_not_retried() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Error(AppError::Llm("HTTP 401: unauthorized".to_string())),
+            text_round("不该被使用"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("错误应落在节点上");
+
+        assert_eq!(provider.remaining_steps(), 1);
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Error);
+    }
+
+    #[tokio::test]
+    async fn context_limit_error_forces_compaction_and_retries_once() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Error(AppError::Llm(
+                "This model's maximum context length is 8 tokens".to_string(),
+            )),
+            text_round("压缩后成功"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("上下文超限重试后应成功");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.content, "压缩后成功");
+        assert_eq!(provider.remaining_steps(), 0);
+    }
+
+    #[tokio::test]
+    async fn repeated_context_limit_error_is_not_retried_forever() {
+        let state = test_state();
+        enable_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Error(AppError::Llm("context_length_exceeded".to_string())),
+            ScriptStep::Error(AppError::Llm("context_length_exceeded".to_string())),
+            text_round("不该被使用"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("错误应落在节点上");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Error);
+        assert!(
+            stored
+                .error_message
+                .expect("应有错误信息")
+                .contains("context_length_exceeded")
+        );
+        assert_eq!(provider.remaining_steps(), 1, "强制压缩只允许一次");
+    }
+
+    struct SlotCheckSink<'a> {
+        generation: &'a GenerationRegistry,
+        request_id: &'a str,
+        released_before_terminal: AtomicBool,
+    }
+
+    impl AgentEventSink for SlotCheckSink<'_> {
+        fn emit(&self, event: ChatStreamEvent) {
+            if matches!(
+                event,
+                ChatStreamEvent::Done { .. } | ChatStreamEvent::Error { .. }
+            ) {
+                self.released_before_terminal.store(
+                    !self.generation.is_running(self.request_id),
+                    Ordering::SeqCst,
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_event_is_sent_after_generation_slot_released() {
+        let state = test_state();
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![text_round("回复")]);
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+        let sink = SlotCheckSink {
+            generation: &state.generation,
+            request_id: "req-1",
+            released_before_terminal: AtomicBool::new(false),
+        };
+
+        run_agent(AgentRun {
+            state: &state,
+            provider: &provider,
+            conversation_id: conversation_id.clone(),
+            request_id: "req-1".to_string(),
+            node,
+            model: AgentModel {
+                model: "fake-model".to_string(),
+                temperature: 0.0,
+                max_tokens: None,
+                context_window: 65536,
+                model_config_id: "cfg-test".to_string(),
+            },
+            cancel,
+            sink: &sink,
+        })
+        .await
+        .expect("主循环应成功");
+
+        assert!(
+            sink.released_before_terminal.load(Ordering::SeqCst),
+            "Done 发出时应已释放会话占用"
+        );
+    }
+}

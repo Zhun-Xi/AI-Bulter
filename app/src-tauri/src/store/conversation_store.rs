@@ -1,10 +1,10 @@
 //! 会话仓储：纯 SQL，不做业务编排。
 
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
-use super::models::{shorten_preview, ConversationNode, ConversationSummary};
+use super::models::{ConversationNode, ConversationSummary, shorten_preview};
 use super::node_store;
 
 const SUMMARY_SELECT: &str = "SELECT c.id, c.title, c.is_pinned, c.created_at, c.updated_at, c.last_message_at, \
@@ -288,12 +288,14 @@ mod tests {
     fn search_matches_title_or_node_content() {
         let database = setup();
         let (work, life) = database
-            .with_conn(|conn| -> AppResult<(ConversationSummary, ConversationSummary)> {
-                Ok((
-                    create_conversation_in_db(conn, "工作")?,
-                    create_conversation_in_db(conn, "生活")?,
-                ))
-            })
+            .with_conn(
+                |conn| -> AppResult<(ConversationSummary, ConversationSummary)> {
+                    Ok((
+                        create_conversation_in_db(conn, "工作")?,
+                        create_conversation_in_db(conn, "生活")?,
+                    ))
+                },
+            )
             .expect("创建会话失败");
         insert_node(&database, &work.id, "项目进度", NodeStatus::Complete);
         insert_node(&database, &life.id, "晚饭吃什么", NodeStatus::Complete);
@@ -315,12 +317,14 @@ mod tests {
     fn list_puts_pinned_first() {
         let database = setup();
         let (first, second) = database
-            .with_conn(|conn| -> AppResult<(ConversationSummary, ConversationSummary)> {
-                Ok((
-                    create_conversation_in_db(conn, "较早")?,
-                    create_conversation_in_db(conn, "较晚")?,
-                ))
-            })
+            .with_conn(
+                |conn| -> AppResult<(ConversationSummary, ConversationSummary)> {
+                    Ok((
+                        create_conversation_in_db(conn, "较早")?,
+                        create_conversation_in_db(conn, "较晚")?,
+                    ))
+                },
+            )
             .expect("创建会话失败");
         // 会话列表只展示有消息的会话。
         insert_node(&database, &first.id, "较早的内容", NodeStatus::Complete);

@@ -12,6 +12,7 @@ import {
   DEFAULT_CONVERSATION_TITLE,
   deletePersistentConversation,
   findConversationRecord,
+  findMockPendingApproval,
   findTempSession,
   isMockConversationGenerating,
   listAllSummaries,
@@ -157,6 +158,7 @@ export function createSnapshot(record: MockConversationRecord): ConversationSnap
     conversation: { ...record.summary },
     nodes: record.nodes,
     activeNodeId: record.activeNodeId,
+    pendingApproval: findMockPendingApproval(record.summary.id),
   };
 }
 

@@ -3,12 +3,17 @@ import type {
   ChatStreamEvent,
   ConversationNode,
   ConversationSummary,
+  McpServerView,
   ModelConfigView,
+  ToolApprovalDecision,
+  ToolApprovalRequest,
 } from "@/types/domain";
 
 export const MOCK_STORAGE_KEY = "ai-bulter:mock:v1";
 export const DEFAULT_CONVERSATION_TITLE = "新会话";
 export const TEMP_ID_PREFIX = "tmp_";
+export const BUILTIN_ECHO_SERVER_ID = "builtin-echo";
+export const BUILTIN_ECHO_SERVER_NAME = "内置 Echo（联调）";
 
 export type MockArgs = Record<string, unknown>;
 export type MockHandler = (args: MockArgs) => unknown;
@@ -29,10 +34,14 @@ export interface MockConversationRecord {
   activeNodeId: string | null;
 }
 
+type MockToolApprovalPolicy = "allow" | "deny";
+
 interface MockDatabase {
   version: 1;
   conversations: MockConversationRecord[];
   model_configs: ModelConfigView[];
+  mcp_servers: McpServerView[];
+  tool_approval_rules: Record<string, MockToolApprovalPolicy>;
 }
 
 export function createMockError(code: string, message: string): MockErrorPayload {
@@ -75,6 +84,19 @@ export function shortenPreview(text: string): string {
     return flattened;
   }
   return `${chars.slice(0, 80).join("")}…`;
+}
+
+/** 迁移预置的内置 Echo：与后端 `0003_agent_core.sql` 保持一致，默认停用。 */
+export function createBuiltinEchoServer(now = Date.now()): McpServerView {
+  return {
+    id: BUILTIN_ECHO_SERVER_ID,
+    name: BUILTIN_ECHO_SERVER_NAME,
+    transport: { kind: "builtin", provider: "echo" },
+    enabled: false,
+    isBuiltin: true,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 let database_cache: MockDatabase | null = null;
@@ -140,7 +162,22 @@ function buildSeedDatabase(): MockDatabase {
     version: 1,
     conversations: [first_conversation],
     model_configs: [],
+    mcp_servers: [createBuiltinEchoServer(now)],
+    tool_approval_rules: {},
   };
+}
+
+function sanitizeApprovalRules(value: unknown): Record<string, MockToolApprovalPolicy> {
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+  const rules: Record<string, MockToolApprovalPolicy> = {};
+  for (const [key, policy] of Object.entries(value as Record<string, unknown>)) {
+    if (policy === "allow" || policy === "deny") {
+      rules[key] = policy;
+    }
+  }
+  return rules;
 }
 
 function readStoredDatabase(): MockDatabase | null {
@@ -153,7 +190,20 @@ function readStoredDatabase(): MockDatabase | null {
     if (parsed.version !== 1 || !Array.isArray(parsed.conversations) || !Array.isArray(parsed.model_configs)) {
       return null;
     }
-    return parsed as MockDatabase;
+    const needs_defaults =
+      !Array.isArray(parsed.mcp_servers) || !parsed.tool_approval_rules;
+    const database: MockDatabase = {
+      version: 1,
+      conversations: parsed.conversations,
+      model_configs: parsed.model_configs,
+      mcp_servers: Array.isArray(parsed.mcp_servers) ? parsed.mcp_servers : [],
+      tool_approval_rules: sanitizeApprovalRules(parsed.tool_approval_rules),
+    };
+    if (needs_defaults) {
+      // 旧数据缺 MCP 字段：补默认值后立即写回，与迁移预置保持一致。
+      writeStoredDatabase(database);
+    }
+    return database;
   } catch {
     return null;
   }
@@ -189,9 +239,10 @@ export function loadMockDatabase(): MockDatabase {
 }
 
 /**
- * 载入本地数据时做两件事：
+ * 载入本地数据时做三件事：
  * 1. 丢弃没有任何节点的空会话（空会话不应落库）；
- * 2. 把上次刷新/关闭时残留的流式节点标记为中断，避免界面卡在“生成中”。
+ * 2. 把上次刷新/关闭时残留的流式节点标记为中断，工具调用同步标记为取消；
+ * 3. 补齐内置 Echo 条目，保证任一版本数据都有与后端一致的预置项。
  */
 function repairStoredDatabase(database: MockDatabase): MockDatabase {
   let changed = false;
@@ -204,16 +255,34 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
   });
   for (const record of conversations) {
     record.nodes = record.nodes.map((node) => {
-      if (node.status !== "streaming") {
+      const has_unfinished_tool = node.toolCalls.some(
+        (call) => call.status === "running" || call.status === "awaiting_approval",
+      );
+      if (node.status !== "streaming" && !has_unfinished_tool) {
         return node;
       }
       changed = true;
-      return { ...node, status: "interrupted" };
+      return {
+        ...node,
+        status: node.status === "streaming" ? "interrupted" : node.status,
+        toolCalls: node.toolCalls.map((call) =>
+          call.status === "running" || call.status === "awaiting_approval"
+            ? { ...call, status: "cancelled", finishedAt: call.finishedAt ?? Date.now() }
+            : call,
+        ),
+      };
     });
     record.summary = { ...record.summary, hasMessages: record.nodes.length > 0 };
   }
+
+  let mcp_servers = database.mcp_servers;
+  if (!mcp_servers.some((server) => server.id === BUILTIN_ECHO_SERVER_ID)) {
+    mcp_servers = [createBuiltinEchoServer(), ...mcp_servers];
+    changed = true;
+  }
+
   if (changed) {
-    const repaired: MockDatabase = { ...database, conversations };
+    const repaired: MockDatabase = { ...database, conversations, mcp_servers };
     writeStoredDatabase(repaired);
     return repaired;
   }
@@ -352,6 +421,75 @@ export function isMockConversationGenerating(conversation_id: string): boolean {
     }
   }
   return false;
+}
+
+interface MockApprovalWaiter {
+  request: ToolApprovalRequest;
+  wake: (decision: ToolApprovalDecision) => void;
+}
+
+/** 已解决键的保留上限：仅用于把「重复决策」与「从未存在」区分开。 */
+const RESOLVED_APPROVAL_LIMIT = 512;
+const pending_approvals = new Map<string, MockApprovalWaiter>();
+const resolved_approval_keys = new Set<string>();
+
+function buildApprovalKey(request_id: string, tool_call_id: string): string {
+  return `${request_id}::${tool_call_id}`;
+}
+
+/** 登记等待者；key 与后端 `(request_id, tool_call_id)` 一致。 */
+export function registerMockApproval(
+  request: ToolApprovalRequest,
+  wake: (decision: ToolApprovalDecision) => void,
+): void {
+  pending_approvals.set(buildApprovalKey(request.requestId, request.toolCallId), {
+    request,
+    wake,
+  });
+}
+
+/** 停止生成或异常退出时撤销登记；已解决的键不受影响。 */
+export function removeMockApproval(request_id: string, tool_call_id: string): void {
+  pending_approvals.delete(buildApprovalKey(request_id, tool_call_id));
+}
+
+/** 快照恢复：从内存登记中读取该会话的待审批项。 */
+export function findMockPendingApproval(conversation_id: string): ToolApprovalRequest | null {
+  for (const waiter of pending_approvals.values()) {
+    if (waiter.request.conversationId === conversation_id) {
+      return { ...waiter.request };
+    }
+  }
+  return null;
+}
+
+/**
+ * 提交决策：不存在报 `notFound`，重复决策报 `invalidInput`；
+ * 返回被唤醒的请求，供调用方在「始终允许」时写规则。
+ */
+export function resolveMockApproval(
+  request_id: string,
+  tool_call_id: string,
+  decision: ToolApprovalDecision,
+): ToolApprovalRequest {
+  const key = buildApprovalKey(request_id, tool_call_id);
+  const pending = pending_approvals.get(key);
+  if (!pending) {
+    if (resolved_approval_keys.has(key)) {
+      throw createMockError(
+        "invalidInput",
+        `审批请求 ${request_id}/${tool_call_id} 已处理，不能重复决策`,
+      );
+    }
+    throw createMockError("notFound", `审批请求 ${request_id}/${tool_call_id} 不存在`);
+  }
+  pending_approvals.delete(key);
+  if (resolved_approval_keys.size >= RESOLVED_APPROVAL_LIMIT) {
+    resolved_approval_keys.clear();
+  }
+  resolved_approval_keys.add(key);
+  pending.wake(decision);
+  return pending.request;
 }
 
 export function generateTempId(): string {

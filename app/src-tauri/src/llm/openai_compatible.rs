@@ -1,18 +1,22 @@
 //! OpenAI 兼容协议实现：`base_url` + `api_key` + `model`，SSE 流式解析。
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::stream::{self, BoxStream};
 use futures_util::StreamExt;
+use futures_util::stream;
 use reqwest_eventsource::retry::Never;
 use reqwest_eventsource::{Event, EventSource};
 use serde_json::json;
 
 use crate::error::{AppError, AppResult};
+use crate::store::models::ChatRole;
 
-use super::provider::{ChatProvider, ChatRequest, ChatTokenStream};
+use super::provider::{
+    ChatEventStream, ChatMessage, ChatProvider, ChatRequest, ProviderEvent, ProviderToolCall,
+};
 
 pub const PROVIDER_ID: &str = "openai-compatible";
 const RESPONSE_BODY_PREVIEW_CHARS: usize = 200;
@@ -38,24 +42,236 @@ impl OpenAiCompatibleProvider {
 
     /// 兼容 `base_url` 末尾有无斜杠两种写法。
     fn chat_completions_url(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.base_url.trim_end_matches('/')
-        )
+        format!("{}/chat/completions", self.base_url.trim_end_matches('/'))
     }
 
     fn build_body(&self, request: &ChatRequest) -> serde_json::Value {
         let mut body = json!({
             "model": request.model,
-            "messages": request.messages,
+            "messages": build_wire_messages(&request.messages),
             "temperature": request.temperature,
             "stream": request.stream,
         });
         if let Some(max_tokens) = request.max_tokens {
             body["max_tokens"] = json!(max_tokens);
         }
+        if let Some(tools) = &request.tools
+            && !tools.is_empty()
+        {
+            body["tools"] = json!(
+                tools
+                    .iter()
+                    .map(|tool| json!({
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.parameters,
+                        },
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Some(tool_choice) = &request.tool_choice {
+            body["tool_choice"] = json!(tool_choice);
+        }
         body
     }
+}
+
+/// 把消息序列化成 OpenAI 线格式，`None` 字段一律不输出。
+fn build_wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
+    messages.iter().map(build_wire_message).collect()
+}
+
+fn build_wire_message(message: &ChatMessage) -> serde_json::Value {
+    let mut wire = serde_json::Map::new();
+    wire.insert("role".into(), json!(message.role.as_str()));
+    match &message.content {
+        Some(content) => {
+            wire.insert("content".into(), json!(content));
+        }
+        None if message.role == ChatRole::Assistant => {
+            // 部分服务端要求 assistant 消息必须有 content 字段，仅调工具时显式 null。
+            wire.insert("content".into(), serde_json::Value::Null);
+        }
+        None => {}
+    }
+    if let Some(tool_calls) = &message.tool_calls
+        && !tool_calls.is_empty()
+    {
+        wire.insert(
+            "tool_calls".into(),
+            json!(
+                tool_calls
+                    .iter()
+                    .map(|call| json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": call.arguments,
+                        },
+                    }))
+                    .collect::<Vec<_>>()
+            ),
+        );
+    }
+    if let Some(tool_call_id) = &message.tool_call_id {
+        wire.insert("tool_call_id".into(), json!(tool_call_id));
+    }
+    serde_json::Value::Object(wire)
+}
+
+/// 一条 SSE 里的工具调用分片；只有首片带 `id`，`name` 与 `arguments` 可能被拆开。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolCallFragment {
+    pub index: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arguments_fragment: Option<String>,
+}
+
+/// 单条 SSE `data` 的解析结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StreamChunk {
+    text_delta: Option<String>,
+    tool_call_fragments: Vec<ToolCallFragment>,
+    finish_reason: Option<String>,
+}
+
+/// 按 `index` 累积工具调用分片，流结束后产出完整调用。
+#[derive(Debug, Default)]
+pub struct ToolCallAccumulator {
+    calls: Vec<AccumulatedToolCall>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AccumulatedToolCall {
+    index: usize,
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+impl ToolCallAccumulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 累积一片工具调用增量，并把该分片原样包装成事件。
+    pub fn apply_fragment(&mut self, fragment: ToolCallFragment) -> ProviderEvent {
+        let slot = match self
+            .calls
+            .iter_mut()
+            .find(|call| call.index == fragment.index)
+        {
+            Some(slot) => slot,
+            None => {
+                self.calls.push(AccumulatedToolCall {
+                    index: fragment.index,
+                    ..AccumulatedToolCall::default()
+                });
+                self.calls.last_mut().expect("刚插入的调用必然存在")
+            }
+        };
+        if let Some(id) = fragment.id.as_ref().filter(|id| !id.is_empty()) {
+            slot.id = id.clone();
+        }
+        if let Some(name) = &fragment.name {
+            slot.name.push_str(name);
+        }
+        if let Some(arguments) = &fragment.arguments_fragment {
+            slot.arguments.push_str(arguments);
+        }
+        ProviderEvent::ToolCallDelta {
+            index: fragment.index,
+            id: fragment.id,
+            name: fragment.name,
+            arguments_fragment: fragment.arguments_fragment,
+        }
+    }
+
+    /// 流结束后按 `index` 顺序输出完整调用；缺少 `id` 时补一个稳定占位。
+    pub fn into_tool_calls(mut self) -> Vec<ProviderToolCall> {
+        self.calls.sort_by_key(|call| call.index);
+        self.calls
+            .into_iter()
+            .map(|call| ProviderToolCall {
+                id: if call.id.is_empty() {
+                    format!("call_{}", call.index)
+                } else {
+                    call.id
+                },
+                name: call.name,
+                arguments: call.arguments,
+            })
+            .collect()
+    }
+}
+
+/// 解析一条 SSE `data`；非 JSON（心跳等）返回 `None`。
+fn parse_stream_chunk(data: &str) -> Option<StreamChunk> {
+    let value: serde_json::Value = serde_json::from_str(data).ok()?;
+    let choice = value.pointer("/choices/0")?;
+    let mut chunk = StreamChunk {
+        text_delta: choice
+            .pointer("/delta/content")
+            .and_then(|content| content.as_str())
+            .map(str::to_string),
+        finish_reason: choice
+            .pointer("/finish_reason")
+            .and_then(|reason| reason.as_str())
+            .map(str::to_string),
+        ..StreamChunk::default()
+    };
+    if let Some(tool_calls) = choice
+        .pointer("/delta/tool_calls")
+        .and_then(|calls| calls.as_array())
+    {
+        for call in tool_calls {
+            chunk.tool_call_fragments.push(ToolCallFragment {
+                index: call
+                    .pointer("/index")
+                    .and_then(|index| index.as_u64())
+                    .unwrap_or(0) as usize,
+                id: call
+                    .pointer("/id")
+                    .and_then(|id| id.as_str())
+                    .map(str::to_string),
+                name: call
+                    .pointer("/function/name")
+                    .and_then(|name| name.as_str())
+                    .map(str::to_string),
+                arguments_fragment: call
+                    .pointer("/function/arguments")
+                    .and_then(|arguments| arguments.as_str())
+                    .map(str::to_string),
+            });
+        }
+    }
+    Some(chunk)
+}
+
+/// 流式读取过程中的可变状态：待发事件队列 + 分片累积器。
+struct StreamRuntime {
+    event_source: EventSource,
+    accumulator: ToolCallAccumulator,
+    pending: VecDeque<ProviderEvent>,
+    finish_reason: Option<String>,
+    completed_emitted: bool,
+}
+
+/// 结束前产出且仅产出一次 `Completed`。
+fn complete_stream(
+    mut runtime: StreamRuntime,
+) -> AppResult<Option<(ProviderEvent, StreamRuntime)>> {
+    if runtime.completed_emitted {
+        return Ok(None);
+    }
+    runtime.completed_emitted = true;
+    let finish_reason = runtime.finish_reason.take();
+    Ok(Some((ProviderEvent::Completed { finish_reason }, runtime)))
 }
 
 impl ChatProvider for OpenAiCompatibleProvider {
@@ -66,7 +282,7 @@ impl ChatProvider for OpenAiCompatibleProvider {
     fn send_stream(
         &self,
         request: ChatRequest,
-    ) -> Pin<Box<dyn Future<Output = AppResult<ChatTokenStream>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = AppResult<ChatEventStream>> + Send + '_>> {
         Box::pin(async move {
             let url = self.chat_completions_url();
             let builder = self
@@ -79,20 +295,39 @@ impl ChatProvider for OpenAiCompatibleProvider {
             // 关闭自动重连：失败即上报，由前端决定是否重试。
             event_source.set_retry_policy(Box::new(Never));
 
-            let stream: BoxStream<'static, AppResult<String>> =
-                Box::pin(stream::try_unfold(event_source, |mut event_source| async move {
+            let stream: ChatEventStream = Box::pin(stream::try_unfold(
+                StreamRuntime {
+                    event_source,
+                    accumulator: ToolCallAccumulator::new(),
+                    pending: VecDeque::new(),
+                    finish_reason: None,
+                    completed_emitted: false,
+                },
+                |mut runtime| async move {
                     loop {
-                        match event_source.next().await {
+                        if let Some(event) = runtime.pending.pop_front() {
+                            return Ok(Some((event, runtime)));
+                        }
+                        match runtime.event_source.next().await {
                             Some(Ok(Event::Open)) => continue,
                             Some(Ok(Event::Message(message))) => {
                                 if message.data.trim() == "[DONE]" {
-                                    event_source.close();
-                                    return Ok(None);
+                                    runtime.event_source.close();
+                                    return complete_stream(runtime);
                                 }
-                                if let Some(text) = parse_delta_content(&message.data)
-                                    && !text.is_empty()
-                                {
-                                    return Ok(Some((text, event_source)));
+                                if let Some(chunk) = parse_stream_chunk(&message.data) {
+                                    if let Some(text) =
+                                        chunk.text_delta.filter(|text| !text.is_empty())
+                                    {
+                                        runtime.pending.push_back(ProviderEvent::TextDelta(text));
+                                    }
+                                    for fragment in chunk.tool_call_fragments {
+                                        let event = runtime.accumulator.apply_fragment(fragment);
+                                        runtime.pending.push_back(event);
+                                    }
+                                    if let Some(reason) = chunk.finish_reason {
+                                        runtime.finish_reason = Some(reason);
+                                    }
                                 }
                             }
                             Some(Err(reqwest_eventsource::Error::InvalidStatusCode(
@@ -120,10 +355,11 @@ impl ChatProvider for OpenAiCompatibleProvider {
                             Some(Err(err)) => {
                                 return Err(AppError::Llm(format!("流式请求失败: {err}")));
                             }
-                            None => return Ok(None),
+                            None => return complete_stream(runtime),
                         }
                     }
-                }));
+                },
+            ));
             Ok(stream)
         })
     }
@@ -159,15 +395,6 @@ impl ChatProvider for OpenAiCompatibleProvider {
     }
 }
 
-/// 解析 `choices[0].delta.content`；解析失败或没有增量时返回 `None`（忽略内部心跳等）。
-fn parse_delta_content(data: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(data).ok()?;
-    value
-        .pointer("/choices/0/delta/content")
-        .and_then(|content| content.as_str())
-        .map(str::to_string)
-}
-
 fn truncate_text(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= max_chars {
@@ -179,6 +406,16 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::provider::ToolSpec;
+
+    fn user_message(content: &str) -> ChatMessage {
+        ChatMessage {
+            role: ChatRole::User,
+            content: Some(content.to_string()),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
 
     #[test]
     fn chat_url_tolerates_trailing_slash() {
@@ -195,11 +432,228 @@ mod tests {
     }
 
     #[test]
-    fn parse_delta_content_reads_choice_delta() {
-        let data = r#"{"choices":[{"delta":{"content":"你好"}}]}"#;
-        assert_eq!(parse_delta_content(data), Some("你好".to_string()));
-        assert_eq!(parse_delta_content(r#"{"choices":[{"delta":{}}]}"#), None);
-        assert_eq!(parse_delta_content("not-json"), None);
+    fn parse_stream_chunk_reads_text_delta_and_finish_reason() {
+        let chunk = parse_stream_chunk(
+            r#"{"choices":[{"delta":{"content":"你好"},"finish_reason":null}]}"#,
+        )
+        .expect("应解析成功");
+        assert_eq!(chunk.text_delta, Some("你好".to_string()));
+        assert!(chunk.tool_call_fragments.is_empty());
+        assert_eq!(chunk.finish_reason, None);
+
+        let chunk = parse_stream_chunk(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+            .expect("应解析成功");
+        assert_eq!(chunk.text_delta, None);
+        assert_eq!(chunk.finish_reason.as_deref(), Some("stop"));
+
+        assert!(parse_stream_chunk("not-json").is_none());
+        assert!(parse_stream_chunk(r#"{"choices":[{"delta":{}}]}"#).is_some());
+    }
+
+    #[test]
+    fn tool_call_accumulator_merges_fragments_in_index_order() {
+        let mut accumulator = ToolCallAccumulator::new();
+        let first = parse_stream_chunk(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"echo","arguments":"{\"te"}},{"index":1,"id":"call_b","type":"function","function":{"name":"echo","arguments":"{}"}}]},"finish_reason":null}]}"#,
+        )
+        .expect("应解析成功");
+        assert_eq!(first.tool_call_fragments.len(), 2);
+        let events = first
+            .tool_call_fragments
+            .into_iter()
+            .map(|fragment| accumulator.apply_fragment(fragment))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events[0],
+            ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some("call_a".to_string()),
+                name: Some("echo".to_string()),
+                arguments_fragment: Some("{\"te".to_string()),
+            }
+        );
+
+        let second = parse_stream_chunk(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"_tool","arguments":"xt\":\"hi\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        )
+        .expect("应解析成功");
+        let events = second
+            .tool_call_fragments
+            .into_iter()
+            .map(|fragment| accumulator.apply_fragment(fragment))
+            .collect::<Vec<_>>();
+        // 后续分片不再携带 id。
+        assert_eq!(
+            events[0],
+            ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: None,
+                name: Some("_tool".to_string()),
+                arguments_fragment: Some("xt\":\"hi\"}".to_string()),
+            }
+        );
+
+        let calls = accumulator.into_tool_calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0],
+            ProviderToolCall {
+                id: "call_a".to_string(),
+                name: "echo_tool".to_string(),
+                arguments: "{\"text\":\"hi\"}".to_string(),
+            }
+        );
+        assert_eq!(
+            calls[1],
+            ProviderToolCall {
+                id: "call_b".to_string(),
+                name: "echo".to_string(),
+                arguments: "{}".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn tool_call_accumulator_keeps_order_by_index() {
+        let mut accumulator = ToolCallAccumulator::new();
+        for (index, id) in [(1usize, "call_b"), (0, "call_a")] {
+            accumulator.apply_fragment(ToolCallFragment {
+                index,
+                id: Some(id.to_string()),
+                name: Some("echo".to_string()),
+                arguments_fragment: Some("{}".to_string()),
+            });
+        }
+        let calls = accumulator.into_tool_calls();
+        assert_eq!(calls[0].id, "call_a");
+        assert_eq!(calls[1].id, "call_b");
+    }
+
+    #[test]
+    fn build_body_serializes_plain_messages_unchanged() {
+        let provider = OpenAiCompatibleProvider::new("https://api.example.com/v1", "key").unwrap();
+        let request = ChatRequest {
+            model: "deepseek-chat".to_string(),
+            messages: vec![
+                ChatMessage {
+                    role: ChatRole::System,
+                    content: Some("系统提示".to_string()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+                user_message("你好"),
+            ],
+            temperature: 0.7,
+            max_tokens: Some(64),
+            stream: true,
+            tools: None,
+            tool_choice: None,
+        };
+        let body = provider.build_body(&request);
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role": "system", "content": "系统提示"},
+                {"role": "user", "content": "你好"},
+            ])
+        );
+        assert!(body.get("tools").is_none());
+        assert!(body.get("tool_choice").is_none());
+        assert_eq!(body["max_tokens"], 64);
+    }
+
+    #[test]
+    fn build_body_serializes_tool_protocol_and_tools() {
+        let provider = OpenAiCompatibleProvider::new("https://api.example.com/v1", "key").unwrap();
+        let parameters = json!({
+            "type": "object",
+            "properties": { "text": { "type": "string" } },
+            "required": ["text"],
+        });
+        let request = ChatRequest {
+            model: "deepseek-chat".to_string(),
+            messages: vec![
+                ChatMessage {
+                    role: ChatRole::System,
+                    content: Some("系统提示".to_string()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+                user_message("回显 hi"),
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: None,
+                    tool_calls: Some(vec![ProviderToolCall {
+                        id: "call_a".to_string(),
+                        name: "echo".to_string(),
+                        arguments: "{\"text\":\"hi\"}".to_string(),
+                    }]),
+                    tool_call_id: None,
+                },
+                ChatMessage {
+                    role: ChatRole::Tool,
+                    content: Some("hi".to_string()),
+                    tool_calls: None,
+                    tool_call_id: Some("call_a".to_string()),
+                },
+            ],
+            temperature: 0.2,
+            max_tokens: None,
+            stream: true,
+            tools: Some(vec![ToolSpec {
+                name: "echo".to_string(),
+                description: "回显文本".to_string(),
+                parameters: parameters.clone(),
+            }]),
+            tool_choice: Some("auto".to_string()),
+        };
+        let body = provider.build_body(&request);
+        let messages = body["messages"].as_array().expect("messages 应为数组");
+
+        // assistant 仅调工具：content 显式 null，tool_calls 为 OpenAI 线格式。
+        assert_eq!(
+            messages[2],
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_a",
+                    "type": "function",
+                    "function": {
+                        "name": "echo",
+                        "arguments": "{\"text\":\"hi\"}",
+                    },
+                }],
+            })
+        );
+        // tool 消息带 tool_call_id。
+        assert_eq!(
+            messages[3],
+            json!({
+                "role": "tool",
+                "content": "hi",
+                "tool_call_id": "call_a",
+            })
+        );
+        // 普通消息不输出 None 字段。
+        assert!(messages[0].get("tool_calls").is_none());
+        assert!(messages[0].get("tool_call_id").is_none());
+        assert!(messages[1].get("tool_calls").is_none());
+        assert!(messages[1].get("tool_call_id").is_none());
+        assert!(body.get("max_tokens").is_none());
+
+        assert_eq!(
+            body["tools"],
+            json!([{
+                "type": "function",
+                "function": {
+                    "name": "echo",
+                    "description": "回显文本",
+                    "parameters": parameters,
+                },
+            }])
+        );
+        assert_eq!(body["tool_choice"], "auto");
     }
 
     #[test]

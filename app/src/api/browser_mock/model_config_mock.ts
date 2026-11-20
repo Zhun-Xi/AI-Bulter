@@ -8,6 +8,9 @@ import {
 } from "./mock_state";
 import type { MockArgs, MockHandler } from "./mock_state";
 
+const DEFAULT_CONTEXT_WINDOW = 65536;
+const MIN_CONTEXT_WINDOW = 1024;
+
 function listModelConfigs(): ModelConfigView[] {
   return loadMockDatabase().model_configs.map((config) => ({ ...config }));
 }
@@ -33,6 +36,15 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
   }
   if (input.maxTokens != null && input.maxTokens <= 0) {
     throw createMockError("invalidInput", "max_tokens 必须为正整数");
+  }
+  if (
+    input.contextWindow != null &&
+    (!Number.isInteger(input.contextWindow) || input.contextWindow < MIN_CONTEXT_WINDOW)
+  ) {
+    throw createMockError(
+      "invalidInput",
+      `上下文窗口需为不小于 ${MIN_CONTEXT_WINDOW} 的整数`,
+    );
   }
 
   const database = loadMockDatabase();
@@ -72,6 +84,8 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
     model,
     temperature,
     maxTokens: input.maxTokens ?? existing?.maxTokens ?? null,
+    contextWindow:
+      input.contextWindow ?? existing?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     isDefault: is_default,
     hasApiKey: has_api_key,
     createdAt: existing?.createdAt ?? now,
