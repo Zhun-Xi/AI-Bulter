@@ -135,26 +135,9 @@ function buildSeedDatabase(): MockDatabase {
   };
   refreshConversationSummary(first_conversation);
 
-  const second_created_at = now - 26 * 60 * 60 * 1000;
-  const second_id = generateId();
-  const second_conversation: MockConversationRecord = {
-    summary: {
-      id: second_id,
-      title: "阶段一评审要点",
-      isPinned: false,
-      isTemp: false,
-      preview: "",
-      lastMessageAt: second_created_at,
-      createdAt: second_created_at,
-      updatedAt: second_created_at,
-    },
-    nodes: [],
-    activeNodeId: null,
-  };
-
   return {
     version: 1,
-    conversations: [first_conversation, second_conversation],
+    conversations: [first_conversation],
     model_configs: [],
   };
 }
@@ -195,13 +178,44 @@ export function loadMockDatabase(): MockDatabase {
   }
   const stored = readStoredDatabase();
   if (stored) {
-    database_cache = stored;
-    return stored;
+    database_cache = repairStoredDatabase(stored);
+    return database_cache;
   }
   const seeded = buildSeedDatabase();
   database_cache = seeded;
   saveMockDatabase();
   return seeded;
+}
+
+/**
+ * 载入本地数据时做两件事：
+ * 1. 丢弃没有任何节点的空会话（空会话不应落库）；
+ * 2. 把上次刷新/关闭时残留的流式节点标记为中断，避免界面卡在“生成中”。
+ */
+function repairStoredDatabase(database: MockDatabase): MockDatabase {
+  let changed = false;
+  const conversations = database.conversations.filter((record) => {
+    if (record.nodes.length > 0) {
+      return true;
+    }
+    changed = true;
+    return false;
+  });
+  for (const record of conversations) {
+    record.nodes = record.nodes.map((node) => {
+      if (node.status !== "streaming") {
+        return node;
+      }
+      changed = true;
+      return { ...node, status: "interrupted" };
+    });
+  }
+  if (changed) {
+    const repaired: MockDatabase = { ...database, conversations };
+    writeStoredDatabase(repaired);
+    return repaired;
+  }
+  return database;
 }
 
 const temp_sessions = new Map<string, MockConversationRecord>();

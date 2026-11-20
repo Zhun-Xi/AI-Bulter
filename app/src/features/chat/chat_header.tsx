@@ -11,6 +11,8 @@ import { useSessionStore } from "@/stores/session_store";
 export interface ChatHeaderProps {
   conversation: ConversationSummary | null;
   is_loading: boolean;
+  /** 生成中禁止转为正式，避免流式节点被写入正式会话后永久停在生成中。 */
+  is_generating: boolean;
   on_open_branch_tree: () => void;
   is_branch_tree_available: boolean;
 }
@@ -19,6 +21,7 @@ export interface ChatHeaderProps {
 export function ChatHeader({
   conversation,
   is_loading,
+  is_generating,
   on_open_branch_tree,
   is_branch_tree_available,
 }: ChatHeaderProps) {
@@ -28,7 +31,7 @@ export function ChatHeader({
   const [is_converting, setConverting] = useState(false);
 
   async function handleConvertTemp(): Promise<void> {
-    if (!conversation || !conversation.isTemp || is_converting) {
+    if (!conversation || !conversation.isTemp || is_converting || is_generating) {
       return;
     }
     setConverting(true);
@@ -79,7 +82,8 @@ export function ChatHeader({
           <Button
             size="sm"
             variant="secondary"
-            disabled={is_converting}
+            disabled={is_converting || is_generating}
+            title={is_generating ? "生成结束后才能转为正式会话" : undefined}
             onClick={() => void handleConvertTemp()}
             className="max-md:h-11"
           >

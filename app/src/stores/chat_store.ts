@@ -48,16 +48,20 @@ export interface ChatState {
   /** 最近一次错误的错误码，供 `notConfigured` 等场景分支处理。 */
   last_error_code: string | null;
   loadConversation: (conversation_id: string) => Promise<void>;
+  /** 仅重新拉取当前会话快照，不清空界面。 */
+  refreshSnapshot: () => Promise<void>;
   clear: () => void;
-  sendMessage: (content: string, options?: SendMessageOptions) => Promise<void>;
+  /** 返回是否发送成功；失败时调用方负责回填草稿。 */
+  sendMessage: (content: string, options?: SendMessageOptions) => Promise<boolean>;
   stopGeneration: () => Promise<void>;
   regenerateMessage: (
     assistant_node_id: string,
     options?: SendMessageOptions,
   ) => Promise<void>;
-  editNode: (node_id: string, content: string) => Promise<void>;
-  deleteNode: (node_id: string) => Promise<void>;
-  activateNode: (node_id: string) => Promise<void>;
+  /** 以下编辑类操作返回是否成功，供调用方决定是否提示成功。 */
+  editNode: (node_id: string, content: string) => Promise<boolean>;
+  deleteNode: (node_id: string) => Promise<boolean>;
+  activateNode: (node_id: string) => Promise<boolean>;
 }
 
 function buildNodeIndex(nodes: ConversationNode[]): Record<string, ConversationNode> {
@@ -72,6 +76,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
   let stream_buffer = "";
   /** 只允许最后一次快照请求落地，避免 started/done 两次刷新乱序。 */
   let snapshot_token = 0;
+  /** 只允许最后一次会话加载落地，避免快速切换时慢响应覆盖当前会话。 */
+  let load_token = 0;
 
   function reportError(error: unknown, fallback: string): string {
     const message = readErrorMessage(error, fallback);
@@ -154,6 +160,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
         stream_buffer = "";
         set({ assistant_node_id: event.assistantNodeId, request_id: event.requestId });
         void reloadSnapshot();
+        // 首条用户消息已落库，立即刷新列表，避免要等整段生成结束才出现在侧栏。
+        void useSessionStore.getState().refresh();
         break;
       }
       case "delta": {
@@ -214,6 +222,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (get().is_generating && active_request) {
         void stopGenerationApi(active_request).catch(() => undefined);
       }
+      const token = (load_token += 1);
       stream_buffer = "";
       set({
         conversation_id,
@@ -230,9 +239,15 @@ export const useChatStore = create<ChatState>()((set, get) => {
       });
       try {
         const snapshot = await getConversation(conversation_id);
+        if (token !== load_token) {
+          return;
+        }
         applySnapshot(snapshot);
         set({ is_loading: false });
       } catch (error) {
+        if (token !== load_token) {
+          return;
+        }
         set({
           is_loading: false,
           last_error: readErrorMessage(error, "加载会话失败"),
@@ -240,7 +255,16 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
     },
 
+    refreshSnapshot: async () => {
+      await reloadSnapshot();
+    },
+
     clear: () => {
+      const active_request = get().request_id;
+      if (get().is_generating && active_request) {
+        void stopGenerationApi(active_request).catch(() => undefined);
+      }
+      load_token += 1;
       stream_buffer = "";
       set({
         conversation_id: null,
@@ -261,7 +285,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       const conversation_id = get().conversation_id;
       const trimmed = content.trim();
       if (!conversation_id || !trimmed || get().is_generating) {
-        return;
+        return false;
       }
       const request_id = generateId();
       stream_buffer = "";
@@ -272,6 +296,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         last_error: null,
         last_error_code: null,
       });
+      let succeeded = true;
       try {
         await sendMessageApi({
           conversationId: conversation_id,
@@ -282,6 +307,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           onEvent: (event) => handleStreamEvent(event, conversation_id),
         });
       } catch (error) {
+        succeeded = false;
         reportError(error, "发送消息失败");
       } finally {
         set({ is_generating: false, request_id: null, assistant_node_id: null });
@@ -290,6 +316,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
         void useSessionStore.getState().refresh();
       }
+      return succeeded;
     },
 
     stopGeneration: async () => {
@@ -341,41 +368,48 @@ export const useChatStore = create<ChatState>()((set, get) => {
     editNode: async (node_id, content) => {
       const conversation_id = get().conversation_id;
       if (!conversation_id || !content.trim()) {
-        return;
+        return false;
       }
       try {
         const snapshot = await editNodeApi(conversation_id, node_id, content);
         applySnapshot(snapshot);
         void useSessionStore.getState().refresh();
+        return true;
       } catch (error) {
         reportError(error, "编辑消息失败");
+        return false;
       }
     },
 
     deleteNode: async (node_id) => {
       const conversation_id = get().conversation_id;
       if (!conversation_id) {
-        return;
+        return false;
       }
       try {
         const snapshot = await deleteNodeApi(conversation_id, node_id);
         applySnapshot(snapshot);
         void useSessionStore.getState().refresh();
+        return true;
       } catch (error) {
         reportError(error, "删除消息失败");
+        return false;
       }
     },
 
     activateNode: async (node_id) => {
       const conversation_id = get().conversation_id;
       if (!conversation_id) {
-        return;
+        return false;
       }
       try {
         const snapshot = await activateNodeApi(conversation_id, node_id);
         applySnapshot(snapshot);
+        useSessionStore.getState().select(conversation_id);
+        return true;
       } catch (error) {
         reportError(error, "切换分支失败");
+        return false;
       }
     },
   };

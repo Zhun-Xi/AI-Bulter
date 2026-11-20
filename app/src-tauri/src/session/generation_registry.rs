@@ -10,7 +10,12 @@ use std::sync::{Arc, Mutex};
 use crate::error::{AppError, AppResult};
 
 pub struct GenerationRegistry {
-    tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    tasks: Mutex<HashMap<String, GenerationTask>>,
+}
+
+struct GenerationTask {
+    stop_flag: Arc<AtomicBool>,
+    conversation_id: String,
 }
 
 impl Default for GenerationRegistry {
@@ -26,7 +31,7 @@ impl GenerationRegistry {
         }
     }
 
-    pub fn register(&self, request_id: &str) -> AppResult<Arc<AtomicBool>> {
+    pub fn register(&self, request_id: &str, conversation_id: &str) -> AppResult<Arc<AtomicBool>> {
         let mut tasks = self
             .tasks
             .lock()
@@ -37,15 +42,21 @@ impl GenerationRegistry {
             )));
         }
         let stop_flag = Arc::new(AtomicBool::new(false));
-        tasks.insert(request_id.to_string(), stop_flag.clone());
+        tasks.insert(
+            request_id.to_string(),
+            GenerationTask {
+                stop_flag: stop_flag.clone(),
+                conversation_id: conversation_id.to_string(),
+            },
+        );
         Ok(stop_flag)
     }
 
     pub fn request_stop(&self, request_id: &str) -> bool {
         match self.tasks.lock() {
             Ok(tasks) => match tasks.get(request_id) {
-                Some(stop_flag) => {
-                    stop_flag.store(true, Ordering::SeqCst);
+                Some(task) => {
+                    task.stop_flag.store(true, Ordering::SeqCst);
                     true
                 }
                 None => false,
@@ -66,6 +77,18 @@ impl GenerationRegistry {
             .map(|tasks| tasks.contains_key(request_id))
             .unwrap_or(false)
     }
+
+    /// 该会话是否仍有进行中的生成，用于判断流式节点是否已失去归属。
+    pub fn is_conversation_running(&self, conversation_id: &str) -> bool {
+        self.tasks
+            .lock()
+            .map(|tasks| {
+                tasks
+                    .values()
+                    .any(|task| task.conversation_id == conversation_id)
+            })
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(test)]
@@ -75,14 +98,17 @@ mod tests {
     #[test]
     fn register_and_stop_generation_task() {
         let registry = GenerationRegistry::new();
-        let stop_flag = registry.register("req-1").expect("注册失败");
+        let stop_flag = registry.register("req-1", "conv-1").expect("注册失败");
         assert!(registry.is_running("req-1"));
+        assert!(registry.is_conversation_running("conv-1"));
+        assert!(!registry.is_conversation_running("conv-2"));
         assert!(!stop_flag.load(Ordering::SeqCst));
         assert!(registry.request_stop("req-1"));
         assert!(stop_flag.load(Ordering::SeqCst));
         assert!(!registry.request_stop("missing"));
         registry.remove("req-1");
         assert!(!registry.is_running("req-1"));
-        assert!(registry.register("req-1").is_ok());
+        assert!(!registry.is_conversation_running("conv-1"));
+        assert!(registry.register("req-1", "conv-1").is_ok());
     }
 }

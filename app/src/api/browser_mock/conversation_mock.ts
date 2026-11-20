@@ -302,6 +302,11 @@ function convertTempSession(
   if (!temp) {
     throw createMockError("notFound", `临时会话 ${temp_conversation_id} 不存在`);
   }
+  // 与桌面端一致：生成中或没有任何消息的临时会话不允许转正。
+  ensureNotStreaming(temp);
+  if (temp.nodes.length === 0) {
+    throw createMockError("invalidInput", "临时会话还没有消息，无需转为正式会话");
+  }
   const now = Date.now();
   const new_id = generateId();
   const resolved_title = title?.trim() || temp.summary.title;

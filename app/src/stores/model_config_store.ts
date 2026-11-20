@@ -18,7 +18,7 @@ interface ModelConfigState {
   refresh: () => Promise<void>;
   save: (input: ModelConfigInput) => Promise<ModelConfigView | null>;
   remove: (config_id: string) => Promise<void>;
-  setDefault: (config_id: string) => Promise<void>;
+  setDefault: (config_id: string) => Promise<boolean>;
   test: (config_id: string) => Promise<TestModelResult | null>;
 }
 
@@ -75,8 +75,10 @@ export const useModelConfigStore = create<ModelConfigState>()((set, get) => {
       try {
         const configs = await setDefaultModelConfig(config_id);
         set({ configs });
+        return true;
       } catch (error) {
         reportError(error, "设置默认模型失败");
+        return false;
       }
     },
     test: async (config_id) => {

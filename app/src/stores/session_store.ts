@@ -22,11 +22,12 @@ interface SessionState {
   refresh: (query?: string) => Promise<void>;
   create: (title?: string) => Promise<ConversationSummary | null>;
   createTemp: (title?: string) => Promise<ConversationSummary | null>;
-  rename: (conversation_id: string, title: string) => Promise<void>;
-  remove: (conversation_id: string) => Promise<void>;
-  togglePin: (conversation_id: string) => Promise<void>;
+  /** 以下操作返回是否成功，调用方据此决定是否提示成功或跳转。 */
+  rename: (conversation_id: string, title: string) => Promise<boolean>;
+  remove: (conversation_id: string) => Promise<boolean>;
+  togglePin: (conversation_id: string) => Promise<boolean>;
   convertTemp: (temp_id: string, title?: string) => Promise<string | null>;
-  discardTemp: (temp_id: string) => Promise<void>;
+  discardTemp: (temp_id: string) => Promise<boolean>;
   select: (conversation_id: string | null) => void;
 }
 
@@ -84,8 +85,10 @@ export const useSessionStore = create<SessionState>()((set, get) => {
       try {
         await renameConversation(conversation_id, title);
         await get().refresh();
+        return true;
       } catch (error) {
         reportError(error, "重命名会话失败");
+        return false;
       }
     },
     remove: async (conversation_id) => {
@@ -95,8 +98,10 @@ export const useSessionStore = create<SessionState>()((set, get) => {
           set({ current_conversation_id: null });
         }
         await get().refresh();
+        return true;
       } catch (error) {
         reportError(error, "删除会话失败");
+        return false;
       }
     },
     togglePin: async (conversation_id) => {
@@ -104,13 +109,15 @@ export const useSessionStore = create<SessionState>()((set, get) => {
         (conversation) => conversation.id === conversation_id,
       );
       if (!current) {
-        return;
+        return false;
       }
       try {
         await setConversationPinned(conversation_id, !current.isPinned);
         await get().refresh();
+        return true;
       } catch (error) {
         reportError(error, "更新置顶状态失败");
+        return false;
       }
     },
     convertTemp: async (temp_id, title) => {
@@ -131,8 +138,10 @@ export const useSessionStore = create<SessionState>()((set, get) => {
           set({ current_conversation_id: null });
         }
         await get().refresh();
+        return true;
       } catch (error) {
         reportError(error, "丢弃临时会话失败");
+        return false;
       }
     },
     select: (conversation_id) => {

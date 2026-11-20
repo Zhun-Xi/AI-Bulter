@@ -88,7 +88,7 @@ pub async fn send_message(
     let model = resolve_active_model(app_state, model_config_id.as_deref())?;
     let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
 
-    let stop_flag = app_state.generation.register(&request_id)?;
+    let stop_flag = app_state.generation.register(&request_id, &conversation_id)?;
     let prepared = with_conversation_repo(app_state, &conversation_id, |repo| {
         conversation_tree::ensure_conversation_not_streaming(repo, &conversation_id)?;
         let user_node = conversation_tree::append_message(
@@ -160,7 +160,7 @@ pub async fn regenerate_message(
     let model = resolve_active_model(app_state, model_config_id.as_deref())?;
     let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
 
-    let stop_flag = app_state.generation.register(&request_id)?;
+    let stop_flag = app_state.generation.register(&request_id, &conversation_id)?;
     let prepared = with_conversation_repo(app_state, &conversation_id, |repo| {
         let node =
             conversation_tree::regenerate_sibling(repo, &conversation_id, &assistant_node_id)?;

@@ -63,15 +63,28 @@ export function ChatPage() {
   }, [refreshModelConfigs]);
 
   useEffect(() => {
+    const selectConversation = useSessionStore.getState().select;
     if (!conversationId) {
       clearConversation();
+      selectConversation(null);
       return;
     }
+    selectConversation(conversationId);
     if (useChatStore.getState().conversation_id === conversationId) {
       return;
     }
-    void loadConversation(conversationId);
-  }, [conversationId, loadConversation, clearConversation]);
+    void (async () => {
+      await loadConversation(conversationId);
+      // 临时会话只存在内存，刷新或重启后必然找不到，温和退回新会话页。
+      if (conversationId.startsWith("tmp_") && !useChatStore.getState().conversation) {
+        selectConversation(null);
+        useAppStore
+          .getState()
+          .pushToast("临时会话不会保存，已为你回到新会话页", "info");
+        navigate("/chat", { replace: true });
+      }
+    })();
+  }, [conversationId, loadConversation, clearConversation, navigate]);
 
   useEffect(() => {
     if (configs.length === 0) {
@@ -104,6 +117,23 @@ export function ChatPage() {
     }
   }, [conversationId, has_messages, resetDraftMode]);
 
+  const has_streaming_node = useChatStore((state) =>
+    state.nodes.some((node) => node.status === "streaming"),
+  );
+  const refreshSnapshot = useChatStore((state) => state.refreshSnapshot);
+
+  // 刷新后本地已失去流式事件通道：若后台任务仍在生成，轮询快照收尾，
+  // 避免界面永远停在“生成中”；后台任务已结束时后端会在加载时修复节点状态。
+  useEffect(() => {
+    if (is_generating || !has_streaming_node) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refreshSnapshot();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [is_generating, has_streaming_node, refreshSnapshot]);
+
   const composer_binding: ComposerBindingProps = {
     is_generating,
     is_demo_tool_enabled,
@@ -114,34 +144,35 @@ export function ChatPage() {
     on_select_config: setSelectedConfigId,
   };
 
-  function handleSend(content: string): void {
-    void sendMessage(content, {
+  async function handleSend(content: string): Promise<boolean> {
+    return sendMessage(content, {
       modelConfigId: selected_config_id,
       demoToolCall: is_demo_tool_enabled ? createDemoToolCall() : null,
     });
   }
 
-  async function handleStartConversation(content: string): Promise<void> {
+  async function handleStartConversation(content: string): Promise<boolean> {
     const should_create_temp = draft_mode === "temp";
     const summary = should_create_temp
       ? await createTempConversation()
       : await createConversation();
     if (!summary) {
       setDraftText(content);
-      return;
+      return false;
     }
     await loadConversation(summary.id);
     navigate(`/chat/${summary.id}`, { replace: true });
-    await useChatStore.getState().sendMessage(content, {
+    const sent = await useChatStore.getState().sendMessage(content, {
       modelConfigId: selected_config_id,
       demoToolCall: is_demo_tool_enabled ? createDemoToolCall() : null,
     });
     // 首条消息没落库时（例如未配置模型），不留下空会话，回到新会话页并还原草稿。
-    if (useChatStore.getState().nodes.length === 0) {
+    if (!sent && useChatStore.getState().nodes.length === 0) {
       await removeConversation(summary.id);
       setDraftText(content);
       navigate("/chat", { replace: true });
     }
+    return sent;
   }
 
   if (!conversationId) {
@@ -149,7 +180,7 @@ export function ChatPage() {
       <div className="flex h-full min-h-0 flex-col bg-bg">
         <HeroTopBar />
         <ChatHero
-          on_send={(content) => void handleStartConversation(content)}
+          on_send={handleStartConversation}
           binding={composer_binding}
           draft_text={draft_text}
           on_draft_change={setDraftText}
@@ -167,6 +198,7 @@ export function ChatPage() {
         <ChatHeader
           conversation={conversation}
           is_loading={is_loading}
+          is_generating={is_generating}
           on_open_branch_tree={() => setBranchTreeOpen(true)}
           is_branch_tree_available={Boolean(conversation) && !is_loading}
         />
@@ -272,7 +304,7 @@ function ChatHero({
   on_draft_change,
   is_inverted = false,
 }: {
-  on_send: (content: string) => void;
+  on_send: (content: string) => boolean | Promise<boolean>;
   binding: ComposerBindingProps;
   draft_text?: string;
   on_draft_change?: (text: string) => void;

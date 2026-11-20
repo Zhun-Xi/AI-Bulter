@@ -153,6 +153,17 @@ pub fn reset_streaming_nodes_to_interrupted(conn: &mut Connection) -> AppResult<
     Ok(count)
 }
 
+/// 清理没有任何消息的会话：空会话只在首条消息落地前短暂存在，
+/// 不应长期留在库里，也不应出现在列表中。
+pub fn delete_empty_conversations(conn: &Connection) -> AppResult<usize> {
+    let count = conn.execute(
+        "DELETE FROM conversations WHERE NOT EXISTS ( \
+             SELECT 1 FROM conversation_nodes n WHERE n.conversation_id = conversations.id)",
+        [],
+    )?;
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -52,6 +52,10 @@ pub fn run() {
                 if repaired > 0 {
                     tracing::info!(count = repaired, "已把残留的流式节点标记为中断");
                 }
+                let removed = store::conversation_store::delete_empty_conversations(conn)?;
+                if removed > 0 {
+                    tracing::info!(count = removed, "已清理没有消息的空会话");
+                }
                 Ok(())
             })?;
 

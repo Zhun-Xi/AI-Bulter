@@ -184,7 +184,10 @@ export function ModelConfigPage() {
   }
 
   async function handleSetDefault(config: ModelConfigView): Promise<void> {
-    await setDefault(config.id);
+    const succeeded = await setDefault(config.id);
+    if (!succeeded) {
+      return;
+    }
     pushToast(`已将「${config.name}」设为默认配置`);
   }
 

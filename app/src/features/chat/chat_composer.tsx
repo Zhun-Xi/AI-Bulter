@@ -21,7 +21,8 @@ export interface ChatComposerProps {
   is_generating: boolean;
   is_demo_tool_enabled: boolean;
   on_toggle_demo_tool: (enabled: boolean) => void;
-  on_send: (content: string) => void;
+  /** 返回 `false` 表示发送失败，此时会把内容回填到输入框。 */
+  on_send: (content: string) => boolean | Promise<boolean>;
   on_stop: () => void;
   configs: ModelConfigView[];
   selected_config_id: string | null;
@@ -73,12 +74,22 @@ export function ChatComposer({
     element.style.height = `${Math.min(element.scrollHeight, 192)}px`;
   }, [draft]);
 
-  function handleSend(): void {
+  async function handleSend(): Promise<void> {
     if (!can_send) {
       return;
     }
-    on_send(trimmed);
+    const content = trimmed;
+    // 先清空避免重复提交；失败时回填，草稿是空会话场景下的唯一副本。
     updateDraft("");
+    let succeeded = false;
+    try {
+      succeeded = await on_send(content);
+    } catch {
+      succeeded = false;
+    }
+    if (!succeeded) {
+      updateDraft(content);
+    }
   }
 
   function applySuggestion(prompt: string): void {
@@ -169,7 +180,8 @@ export function ChatComposer({
               title="停止生成，已生成内容会保留"
               onClick={on_stop}
               className={cn(
-                "inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
+                "relative inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
+                "after:absolute after:-inset-1.5 after:content-['']",
                 is_inverted
                   ? "bg-white/10 text-white hover:bg-white/15"
                   : "bg-hover text-fg hover:bg-line",
@@ -185,7 +197,8 @@ export function ChatComposer({
               disabled={!can_send}
               onClick={handleSend}
               className={cn(
-                "inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
+                "relative inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
+                "after:absolute after:-inset-1.5 after:content-['']",
                 can_send
                   ? "bg-accent-soft text-accent-fg hover:bg-[#b6efd0] active:bg-[#a9ebc8]"
                   : is_inverted

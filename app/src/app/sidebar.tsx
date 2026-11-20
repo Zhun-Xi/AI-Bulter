@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -61,8 +61,21 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
     (state) => state.current_conversation_id,
   );
   const [is_settings_expanded, setSettingsExpanded] = useState(false);
+  const is_first_query_run = useRef(true);
   const navigate = useNavigate();
   const location = useLocation();
+
+  // 搜索防抖：停止输入 250ms 后才请求，避免每个按键都打一次列表接口。
+  useEffect(() => {
+    if (is_first_query_run.current) {
+      is_first_query_run.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refresh(query);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [query, refresh]);
 
   const pinned = conversations.filter(
     (conversation) => conversation.isPinned && !conversation.isTemp,
@@ -145,7 +158,6 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
               )}
               onChange={(event) => {
                 setQuery(event.target.value);
-                void refresh(event.target.value);
               }}
             />
           </div>
@@ -417,7 +429,7 @@ function RailEntry({
         aria-label={label}
         data-active={is_active ? "true" : "false"}
         className={cn(
-          "inline-flex size-9 items-center justify-center rounded-control transition-colors",
+          "inline-flex size-11 items-center justify-center rounded-control transition-colors",
           is_active
             ? "bg-bg text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]"
             : "text-[#3f444b] hover:bg-white/70 hover:text-fg",

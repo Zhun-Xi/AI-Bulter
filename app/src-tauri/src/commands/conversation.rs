@@ -8,8 +8,8 @@ use crate::session::conversion;
 use crate::session::repository::{ConversationRepo, SqliteConversationRepo};
 use crate::session::session_registry::SessionRegistry;
 use crate::session::{derive_title_from_content, DEFAULT_CONVERSATION_TITLE};
-use crate::store::models::{ConversationSnapshot, ConversationSummary};
 use crate::store::conversation_store;
+use crate::store::models::{ConversationSnapshot, ConversationSummary, NodeStatus};
 use crate::AppState;
 
 use super::with_conversation_repo;
@@ -99,6 +99,13 @@ pub fn get_conversation(
     state: State<'_, AppState>,
     conversation_id: String,
 ) -> AppResult<ConversationSnapshot> {
+    // 刷新后旧事件通道失效：若该会话已没有进行中的生成任务，
+    // 残留的流式节点先标记为中断，避免界面永远停在“生成中”。
+    if !state.generation.is_conversation_running(&conversation_id) {
+        let _ = with_conversation_repo(state.inner(), &conversation_id, |repo| {
+            conversation_tree::interrupt_streaming_nodes(repo, &conversation_id)
+        });
+    }
     with_conversation_repo(state.inner(), &conversation_id, |repo| {
         repo.load_snapshot(&conversation_id)
     })
@@ -157,6 +164,20 @@ pub fn convert_temp_session(
     temp_conversation_id: String,
     title: Option<String>,
 ) -> AppResult<ConversationSnapshot> {
+    let current = state.temp_sessions.find_session(&temp_conversation_id)?;
+    // 生成中转换会把 streaming 节点写进正式会话，正式会话将永久卡在生成中。
+    if current
+        .nodes
+        .iter()
+        .any(|node| node.status == NodeStatus::Streaming)
+    {
+        return Err(AppError::GenerationInProgress);
+    }
+    if current.nodes.is_empty() {
+        return Err(AppError::InvalidInput(
+            "临时会话还没有消息，无需转为正式会话".into(),
+        ));
+    }
     let temp = state.temp_sessions.take_session(&temp_conversation_id)?;
     let new_id = uuid::Uuid::new_v4().to_string();
     let title = title

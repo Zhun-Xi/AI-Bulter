@@ -1,7 +1,12 @@
 import { AppRouter } from "@/app/router";
+import { ErrorBoundary } from "@/shared/ui/error_boundary";
 
 function App() {
-  return <AppRouter />;
+  return (
+    <ErrorBoundary>
+      <AppRouter />
+    </ErrorBoundary>
+  );
 }
 
 export default App;

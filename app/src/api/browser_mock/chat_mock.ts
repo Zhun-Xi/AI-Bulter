@@ -13,6 +13,7 @@ import {
   loadMockDatabase,
   persistConversationRecord,
   readEventChannel,
+  readOptionalString,
   readString,
   refreshConversationSummary,
 } from "./mock_state";
@@ -32,11 +33,20 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-function ensureDefaultModelConfigured(): void {
-  const has_default = loadMockDatabase().model_configs.some(
-    (config) => config.isDefault && config.hasApiKey,
-  );
-  if (!has_default) {
+function ensureActiveModelConfigured(args: MockArgs): void {
+  const config_id = readOptionalString(args, "modelConfigId");
+  const configs = loadMockDatabase().model_configs;
+  // 与桌面端 `resolve_active_model` 保持一致：指定配置必须存在，且必须已配置 API Key。
+  const config = config_id
+    ? configs.find((item) => item.id === config_id)
+    : configs.find((item) => item.isDefault);
+  if (!config) {
+    if (config_id) {
+      throw createMockError("notFound", `模型配置 ${config_id} 不存在`);
+    }
+    throw createMockError("notConfigured", "尚未配置可用的模型，请先在设置中完成模型配置");
+  }
+  if (!config.hasApiKey) {
     throw createMockError("notConfigured", "尚未配置可用的模型，请先在设置中完成模型配置");
   }
 }
@@ -144,7 +154,7 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
 
   const record = findConversationRecord(conversation_id);
   ensureNotStreaming(record);
-  ensureDefaultModelConfigured();
+  ensureActiveModelConfigured(args);
 
   const user_node = appendMessageRecord(record, "user", content, "complete");
   const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
@@ -184,7 +194,7 @@ async function handleRegenerateMessage(args: MockArgs): Promise<void> {
 
   const record = findConversationRecord(conversation_id);
   ensureNotStreaming(record);
-  ensureDefaultModelConfigured();
+  ensureActiveModelConfigured(args);
 
   const original = findNodeInRecord(record, assistant_node_id);
   if (original.role !== "assistant") {

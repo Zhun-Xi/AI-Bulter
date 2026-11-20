@@ -78,22 +78,31 @@ export function MessageActions({
 
   async function handleEditConfirm(content: string): Promise<void> {
     setActionPending(true);
-    await editNode(node.id, content);
+    const succeeded = await editNode(node.id, content);
     setActionPending(false);
+    if (!succeeded) {
+      return;
+    }
     setEditOpen(false);
     pushToast("已保存为新支线，可在顶部「分支结构」查看原支线与复制出的内容");
   }
 
   async function handleDeleteConfirm(): Promise<void> {
     setActionPending(true);
-    await deleteNode(node.id);
+    const succeeded = await deleteNode(node.id);
     setActionPending(false);
+    if (!succeeded) {
+      return;
+    }
     setDeleteOpen(false);
     pushToast("已删除该消息及其后续内容");
   }
 
   async function handleFork(): Promise<void> {
-    await activateNode(node.id);
+    const succeeded = await activateNode(node.id);
+    if (!succeeded) {
+      return;
+    }
     pushToast("已切换到此节点，发送新消息将形成新支线");
   }
 

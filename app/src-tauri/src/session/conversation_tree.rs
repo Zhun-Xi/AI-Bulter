@@ -213,6 +213,28 @@ pub fn ensure_conversation_not_streaming(
     Ok(())
 }
 
+/// 把该会话里已失去生成任务的流式节点标记为中断。
+///
+/// 前端刷新后旧的事件通道已失效，若对应生成任务不复存在，
+/// 节点会永远停在“生成中”，因此加载会话前先做一次修复。
+pub fn interrupt_streaming_nodes(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+) -> AppResult<()> {
+    let nodes = repo.load_nodes(conversation_id)?;
+    let now = now_millis();
+    for node in nodes
+        .iter()
+        .filter(|node| node.status == NodeStatus::Streaming)
+    {
+        let mut repaired = node.clone();
+        repaired.status = NodeStatus::Interrupted;
+        repaired.updated_at = now;
+        repo.save_node(conversation_id, &repaired)?;
+    }
+    Ok(())
+}
+
 fn find_node<'a>(nodes: &'a [ConversationNode], node_id: &str) -> AppResult<&'a ConversationNode> {
     nodes
         .iter()

@@ -110,12 +110,17 @@ export function ConversationItem({
       setRenameOpen(false);
       return;
     }
-    await rename(conversation.id, next_title);
-    setRenameOpen(false);
+    const succeeded = await rename(conversation.id, next_title);
+    if (succeeded) {
+      setRenameOpen(false);
+    }
   }
 
   async function handleDelete(): Promise<void> {
-    await remove(conversation.id);
+    const succeeded = await remove(conversation.id);
+    if (!succeeded) {
+      return;
+    }
     setDeleteOpen(false);
     if (location.pathname === `/chat/${conversation.id}`) {
       navigate("/chat");
@@ -175,7 +180,7 @@ export function ConversationItem({
               onPointerDown={(event) => event.stopPropagation()}
               className={cn(
                 "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-canvas hover:text-fg",
-                "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100",
+                "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 max-md:size-11 max-md:opacity-100",
               )}
             >
               <Ellipsis size={13} />
