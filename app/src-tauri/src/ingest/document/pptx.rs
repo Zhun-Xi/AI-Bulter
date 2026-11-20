@@ -102,11 +102,13 @@ fn parse_slide_xml(xml: &[u8], part_name: &str) -> AppResult<(String, Vec<String
     let mut raw_text = String::new();
     let mut embed_ids = Vec::new();
     let mut in_text_run = false;
+    let mut started_element_count = 0usize;
     let mut open_element_count = 0usize;
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(start)) => {
+                started_element_count += 1;
                 open_element_count += 1;
                 match start.local_name().as_ref() {
                     "t" => in_text_run = true,
@@ -119,15 +121,18 @@ fn parse_slide_xml(xml: &[u8], part_name: &str) -> AppResult<(String, Vec<String
                     _ => {}
                 }
             }
-            Ok(Event::Empty(empty)) => match empty.local_name().as_ref() {
-                "br" => raw_text.push('\n'),
-                "blip" => {
-                    if let Some(embed_id) = attr_value(&empty, "embed") {
-                        embed_ids.push(embed_id);
+            Ok(Event::Empty(empty)) => {
+                started_element_count += 1;
+                match empty.local_name().as_ref() {
+                    "br" => raw_text.push('\n'),
+                    "blip" => {
+                        if let Some(embed_id) = attr_value(&empty, "embed") {
+                            embed_ids.push(embed_id);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Ok(Event::End(end)) => {
                 open_element_count = open_element_count.saturating_sub(1);
                 match end.local_name().as_ref() {
@@ -145,13 +150,18 @@ fn parse_slide_xml(xml: &[u8], part_name: &str) -> AppResult<(String, Vec<String
                     raw_text.push_str(&unescaped);
                 }
             }
+            Ok(Event::CData(cdata)) => {
+                if in_text_run {
+                    raw_text.push_str(cdata.as_ref());
+                }
+            }
             Ok(Event::Eof) => {
-                ooxml::ensure_all_elements_closed(open_element_count, part_name)?;
+                ooxml::ensure_xml_complete(started_element_count, open_element_count, part_name)?;
                 break;
             }
             Ok(_) => {}
             Err(err) => {
-                return Err(AppError::Document(format!("解析幻灯片 XML 失败: {err}")));
+                return Err(ooxml::xml_parse_error(part_name, err));
             }
         }
     }
@@ -351,6 +361,39 @@ mod tests {
         let error = extract(&path, DocumentFormat::Pptx).expect_err("截断的幻灯片不应被当成成功");
         assert!(matches!(&error, AppError::Document(_)), "{error}");
         assert!(error.to_string().contains("不完整"), "{error}");
+    }
+
+    #[test]
+    fn xml_declaration_only_returns_document_error() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        let truncated = br#"<?xml version="1.0" encoding="UTF-8"?>"#;
+        let path = create_zip(
+            &dir,
+            "declaration-only.pptx",
+            &[("ppt/slides/slide1.xml", truncated)],
+        );
+
+        let error = extract(&path, DocumentFormat::Pptx).expect_err("缺少根元素应报错");
+        assert!(matches!(&error, AppError::Document(_)), "{error}");
+        assert!(error.to_string().contains("缺少根元素"), "{error}");
+    }
+
+    #[test]
+    fn cdata_text_is_extracted() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        let slide = slide_xml_with_text("<![CDATA[CDATA 正文]]>");
+        let path = create_zip(
+            &dir,
+            "cdata.pptx",
+            &[("ppt/slides/slide1.xml", slide.as_bytes())],
+        );
+
+        let material = extract_material(&path);
+        assert!(
+            material.texts[0].text.contains("CDATA 正文"),
+            "CDATA 文本丢失: {}",
+            material.texts[0].text
+        );
     }
 
     #[test]

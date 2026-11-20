@@ -91,8 +91,15 @@ pub async fn extract_document(path: &Path) -> AppResult<DocumentMaterial> {
 
 /// 同步实现，只在阻塞线程池内部与单元测试中使用，不得从异步上下文直接调用。
 pub(crate) fn extract_document_blocking(path: &Path) -> AppResult<DocumentMaterial> {
-    // 先按扩展名确定格式，再做文件本身校验：不支持的格式无论文件是否为空，
-    // 错误信息都必须包含扩展名（spec 要求）。
+    // 先探测文件是否存在，让「文件不存在」优先于格式判断；再做格式分派，
+    // 最后校验文件类型、空文件与体积。已存在的空 .txt 仍会报格式错误。
+    let metadata = std::fs::metadata(path).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => {
+            AppError::Document(format!("文件不存在: {}", path.display()))
+        }
+        _ => AppError::Document(format!("无法读取文件信息（{}）: {err}", path.display())),
+    })?;
+
     let format = match get_file_extension(path).as_str() {
         "docx" => DocumentFormat::Docx,
         "pptx" => DocumentFormat::Pptx,
@@ -112,12 +119,6 @@ pub(crate) fn extract_document_blocking(path: &Path) -> AppResult<DocumentMateri
         other => return Err(AppError::Document(format!("不支持的文档格式: .{other}"))),
     };
 
-    let metadata = std::fs::metadata(path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => {
-            AppError::Document(format!("文件不存在: {}", path.display()))
-        }
-        _ => AppError::Document(format!("无法读取文件信息（{}）: {err}", path.display())),
-    })?;
     if !metadata.is_file() {
         return Err(AppError::Document(format!(
             "不是普通文件: {}",
@@ -226,6 +227,14 @@ mod tests {
         let message = error_message(&write_file(&dir, "empty.txt", b""));
         assert!(message.contains("不支持的文档格式: .txt"), "{message}");
         assert!(!message.contains("文件为空"), "{message}");
+    }
+
+    #[test]
+    fn missing_unsupported_extension_reports_missing_file() {
+        // 文件不存在时优先报「文件不存在」，而不是格式不支持。
+        let message = error_message(Path::new("no-such-note.txt"));
+        assert!(message.contains("文件不存在"), "{message}");
+        assert!(!message.contains("不支持的文档格式"), "{message}");
     }
 
     #[test]

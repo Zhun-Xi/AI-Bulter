@@ -138,20 +138,36 @@ pub(crate) fn local_name(event: &Event<'_>) -> Option<String> {
     Some(name.into_inner().to_string())
 }
 
-/// 校验 XML 事件流读到 EOF 时所有元素都已闭合。
+/// 校验 XML 事件流读到 EOF 时的完整性。
 ///
-/// quick-xml 在输入被截断时只返回 `Eof`，不会主动报错；若此时仍有未闭合元素，
-/// 说明文档内容不完整（被截断或结构损坏），按结构损坏报错而不是静默返回部分文本。
-pub(crate) fn ensure_all_elements_closed(
+/// quick-xml 在输入被截断时只返回 `Eof`，不会主动报错。这里要求：
+/// 1. 至少出现过根元素，避免「只剩 XML 声明」的空前缀被当成合法空文档；
+/// 2. EOF 时所有元素都已闭合。
+///
+/// 合法的空正文（根元素存在但没有任何文本节点）仍视为完整。
+pub(crate) fn ensure_xml_complete(
+    started_element_count: usize,
     open_element_count: usize,
     part_name: &str,
 ) -> AppResult<()> {
+    if started_element_count == 0 {
+        return Err(AppError::Document(format!(
+            "{part_name} 内容不完整（缺少根元素），文件可能已被截断或损坏"
+        )));
+    }
     if open_element_count > 0 {
         return Err(AppError::Document(format!(
             "{part_name} 内容不完整（仍有 {open_element_count} 个元素未闭合），文件可能已被截断或损坏"
         )));
     }
     Ok(())
+}
+
+/// 把 quick-xml 的解析错误包装成统一文案，避免截断位置不同导致提示口径不一致。
+pub(crate) fn xml_parse_error(part_name: &str, error: impl std::fmt::Display) -> AppError {
+    AppError::Document(format!(
+        "解析 {part_name} 失败（内容可能不完整或已损坏）: {error}"
+    ))
 }
 
 /// 按本地名读取属性值，自动忽略命名空间前缀（如 `r:embed` 对 `embed`）。
@@ -187,7 +203,7 @@ pub(crate) fn parse_rels(xml: &[u8]) -> AppResult<HashMap<String, String>> {
             Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(err) => {
-                return Err(AppError::Document(format!("解析 rels 失败: {err}")));
+                return Err(xml_parse_error("rels", err));
             }
         }
     }

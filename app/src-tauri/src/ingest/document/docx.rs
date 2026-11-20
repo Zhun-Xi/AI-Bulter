@@ -51,14 +51,16 @@ fn extract_body_text(xml: &[u8]) -> AppResult<String> {
     let mut text = String::new();
     let mut text_depth = 0usize;
     let mut deleted_depth = 0usize;
+    let mut started_element_count = 0usize;
     let mut open_element_count = 0usize;
 
     loop {
         let event = reader
             .read_event()
-            .map_err(|err| AppError::Document(format!("解析 {DOCUMENT_XML_PATH} 失败: {err}")))?;
+            .map_err(|err| ooxml::xml_parse_error(DOCUMENT_XML_PATH, err))?;
         match event {
             Event::Start(start) => {
+                started_element_count += 1;
                 open_element_count += 1;
                 match start.local_name().as_ref() {
                     "t" => text_depth += 1,
@@ -68,11 +70,14 @@ fn extract_body_text(xml: &[u8]) -> AppResult<String> {
                     _ => {}
                 }
             }
-            Event::Empty(empty) => match empty.local_name().as_ref() {
-                "tab" => push_visible(&mut text, "\t", deleted_depth),
-                "br" | "cr" => push_visible(&mut text, "\n", deleted_depth),
-                _ => {}
-            },
+            Event::Empty(empty) => {
+                started_element_count += 1;
+                match empty.local_name().as_ref() {
+                    "tab" => push_visible(&mut text, "\t", deleted_depth),
+                    "br" | "cr" => push_visible(&mut text, "\n", deleted_depth),
+                    _ => {}
+                }
+            }
             Event::End(end) => {
                 open_element_count = open_element_count.saturating_sub(1);
                 match end.local_name().as_ref() {
@@ -103,7 +108,11 @@ fn extract_body_text(xml: &[u8]) -> AppResult<String> {
                 }
             }
             Event::Eof => {
-                ooxml::ensure_all_elements_closed(open_element_count, DOCUMENT_XML_PATH)?;
+                ooxml::ensure_xml_complete(
+                    started_element_count,
+                    open_element_count,
+                    DOCUMENT_XML_PATH,
+                )?;
                 break;
             }
             _ => {}
@@ -275,6 +284,37 @@ mod tests {
         let error = extract(&path, DocumentFormat::Docx).expect_err("截断的正文不应被当成成功");
         assert!(matches!(error, AppError::Document(_)), "{error}");
         assert!(error.to_string().contains("不完整"), "{error}");
+    }
+
+    #[test]
+    fn xml_declaration_only_returns_document_error() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        // 只有 XML 声明、没有根元素：不能当成「合法的空正文」。
+        let truncated = br#"<?xml version="1.0" encoding="UTF-8"?>"#;
+        let path = create_docx(&dir, &[("word/document.xml", truncated)]);
+
+        let error = extract(&path, DocumentFormat::Docx).expect_err("缺少根元素应报错");
+        assert!(matches!(error, AppError::Document(_)), "{error}");
+        assert!(error.to_string().contains("缺少根元素"), "{error}");
+    }
+
+    #[test]
+    fn self_closing_empty_document_is_valid() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        // 根元素存在但没有文本节点：属于合法空正文，只写 warning 不报错。
+        let body = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#;
+        let path = create_docx(&dir, &[("word/document.xml", body)]);
+
+        let material = extract(&path, DocumentFormat::Docx).expect("空正文应当解析成功");
+        assert!(material.texts[0].text.is_empty());
+        assert!(
+            material
+                .warnings
+                .iter()
+                .any(|warning| warning.contains(EMPTY_TEXT_WARNING)),
+            "{:?}",
+            material.warnings
+        );
     }
 
     #[test]
