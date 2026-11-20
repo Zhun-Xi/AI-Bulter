@@ -78,8 +78,40 @@ pub struct DocumentMaterial {
     pub warnings: Vec<String>,
 }
 
-/// 按扩展名（大小写不敏感）分派到对应解析器；失败返回明确原因，不返回部分结果。
-pub fn extract_document(path: &Path) -> AppResult<DocumentMaterial> {
+/// 按扩展名（大小写不敏感）提取文档。
+///
+/// 这是模块唯一公开入口：PDF 渲染、LibreOffice 转换与解压都是同步重活，
+/// 直接在 tokio worker 上执行会阻塞运行时，因此统一丢到阻塞线程池。
+pub async fn extract_document(path: &Path) -> AppResult<DocumentMaterial> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_document_blocking(&path))
+        .await
+        .map_err(|err| AppError::Internal(format!("文档提取线程异常终止: {err}")))?
+}
+
+/// 同步实现，只在阻塞线程池内部与单元测试中使用，不得从异步上下文直接调用。
+pub(crate) fn extract_document_blocking(path: &Path) -> AppResult<DocumentMaterial> {
+    // 先按扩展名确定格式，再做文件本身校验：不支持的格式无论文件是否为空，
+    // 错误信息都必须包含扩展名（spec 要求）。
+    let format = match get_file_extension(path).as_str() {
+        "docx" => DocumentFormat::Docx,
+        "pptx" => DocumentFormat::Pptx,
+        "xlsx" => DocumentFormat::Xlsx,
+        // .xls 由 calamine 直接读取，不需要经由 LibreOffice 转换。
+        "xls" => DocumentFormat::Xls,
+        "ods" => DocumentFormat::Ods,
+        "pdf" => DocumentFormat::Pdf,
+        "doc" => DocumentFormat::Doc,
+        "ppt" => DocumentFormat::Ppt,
+        "" => {
+            return Err(AppError::Document(format!(
+                "不支持的文档格式（无扩展名）: {}",
+                path.display()
+            )));
+        }
+        other => return Err(AppError::Document(format!("不支持的文档格式: .{other}"))),
+    };
+
     let metadata = std::fs::metadata(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => {
             AppError::Document(format!("文件不存在: {}", path.display()))
@@ -104,21 +136,14 @@ pub fn extract_document(path: &Path) -> AppResult<DocumentMaterial> {
         )));
     }
 
-    match get_file_extension(path).as_str() {
-        "docx" => docx::extract(path, DocumentFormat::Docx),
-        "pptx" => pptx::extract(path, DocumentFormat::Pptx),
-        "xlsx" => spreadsheet::extract(path, DocumentFormat::Xlsx),
-        // .xls 由 calamine 直接读取，不需要经由 LibreOffice 转换。
-        "xls" => spreadsheet::extract(path, DocumentFormat::Xls),
-        "ods" => spreadsheet::extract(path, DocumentFormat::Ods),
-        "pdf" => pdf::extract(path, DocumentFormat::Pdf),
-        "doc" => legacy::extract(path, DocumentFormat::Doc),
-        "ppt" => legacy::extract(path, DocumentFormat::Ppt),
-        "" => Err(AppError::Document(format!(
-            "不支持的文档格式（无扩展名）: {}",
-            path.display()
-        ))),
-        other => Err(AppError::Document(format!("不支持的文档格式: .{other}"))),
+    match format {
+        DocumentFormat::Docx => docx::extract(path, format),
+        DocumentFormat::Pptx => pptx::extract(path, format),
+        DocumentFormat::Xlsx | DocumentFormat::Xls | DocumentFormat::Ods => {
+            spreadsheet::extract(path, format)
+        }
+        DocumentFormat::Pdf => pdf::extract(path, format),
+        DocumentFormat::Doc | DocumentFormat::Ppt => legacy::extract(path, format),
     }
 }
 
@@ -156,7 +181,7 @@ mod tests {
     }
 
     fn error_message(path: &Path) -> String {
-        extract_document(path)
+        extract_document_blocking(path)
             .expect_err("该用例应当失败")
             .to_string()
     }
@@ -166,12 +191,16 @@ mod tests {
         let dir = TempDir::new().expect("创建临时目录失败");
         for name in ["a.PDF", "a.Pdf", "a.pdf"] {
             let path = copy_fixture(&dir, "sample.pdf", name);
-            let material = extract_document(&path).expect("大写扩展名的 PDF 应当解析成功");
-            assert_eq!(material.format, DocumentFormat::Pdf, "{name} 未进入 pdf 分支");
+            let material = extract_document_blocking(&path).expect("大写扩展名的 PDF 应当解析成功");
+            assert_eq!(
+                material.format,
+                DocumentFormat::Pdf,
+                "{name} 未进入 pdf 分支"
+            );
         }
 
         let path = copy_fixture(&dir, "sample.docx", "b.DOCX");
-        let material = extract_document(&path).expect("大写扩展名的 docx 应当解析成功");
+        let material = extract_document_blocking(&path).expect("大写扩展名的 docx 应当解析成功");
         assert_eq!(material.format, DocumentFormat::Docx);
         assert!(
             material
@@ -188,6 +217,15 @@ mod tests {
         let dir = TempDir::new().expect("创建临时目录失败");
         let message = error_message(&write_file(&dir, "note.txt", b"hello"));
         assert!(message.contains("不支持的文档格式: .txt"), "{message}");
+    }
+
+    #[test]
+    fn empty_unsupported_extension_still_reports_extension() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        // 扩展名与空文件同时不满足时，格式错误优先，确保错误信息含扩展名。
+        let message = error_message(&write_file(&dir, "empty.txt", b""));
+        assert!(message.contains("不支持的文档格式: .txt"), "{message}");
+        assert!(!message.contains("文件为空"), "{message}");
     }
 
     #[test]

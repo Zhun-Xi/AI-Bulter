@@ -6,7 +6,7 @@ use std::path::Path;
 
 use quick_xml::events::Event;
 
-use super::ooxml::{ZipReader, attr_value, collect_images, normalize_part_path, parse_rels};
+use super::ooxml::{self, ZipReader, attr_value, collect_images, normalize_part_path, parse_rels};
 use super::{DocumentFormat, DocumentMaterial, DocumentTextSection};
 use crate::error::{AppError, AppResult};
 
@@ -45,7 +45,7 @@ pub(crate) fn extract(path: &Path, format: DocumentFormat) -> AppResult<Document
     let mut rel_warnings = Vec::new();
     for (section_index, (slide_number, entry_name)) in slides.iter().enumerate() {
         let (raw_text, embed_ids) = match reader.read_entry(entry_name)? {
-            Some(bytes) => parse_slide_xml(&bytes)?,
+            Some(bytes) => parse_slide_xml(&bytes, entry_name)?,
             None => (String::new(), Vec::new()),
         };
 
@@ -97,24 +97,28 @@ fn parse_slide_number(entry_name: &str) -> Option<u32> {
 }
 
 /// 解析一页幻灯片：按 `t` 收集文本，`br` 与段落结束换行，同时收集 `blip` 的 `embed`。
-fn parse_slide_xml(xml: &[u8]) -> AppResult<(String, Vec<String>)> {
+fn parse_slide_xml(xml: &[u8], part_name: &str) -> AppResult<(String, Vec<String>)> {
     let mut reader = quick_xml::Reader::from_reader(xml);
     let mut raw_text = String::new();
     let mut embed_ids = Vec::new();
     let mut in_text_run = false;
+    let mut open_element_count = 0usize;
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(start)) => match start.local_name().as_ref() {
-                "t" => in_text_run = true,
-                "br" => raw_text.push('\n'),
-                "blip" => {
-                    if let Some(embed_id) = attr_value(&start, "embed") {
-                        embed_ids.push(embed_id);
+            Ok(Event::Start(start)) => {
+                open_element_count += 1;
+                match start.local_name().as_ref() {
+                    "t" => in_text_run = true,
+                    "br" => raw_text.push('\n'),
+                    "blip" => {
+                        if let Some(embed_id) = attr_value(&start, "embed") {
+                            embed_ids.push(embed_id);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Ok(Event::Empty(empty)) => match empty.local_name().as_ref() {
                 "br" => raw_text.push('\n'),
                 "blip" => {
@@ -124,11 +128,14 @@ fn parse_slide_xml(xml: &[u8]) -> AppResult<(String, Vec<String>)> {
                 }
                 _ => {}
             },
-            Ok(Event::End(end)) => match end.local_name().as_ref() {
-                "t" => in_text_run = false,
-                "p" => raw_text.push('\n'),
-                _ => {}
-            },
+            Ok(Event::End(end)) => {
+                open_element_count = open_element_count.saturating_sub(1);
+                match end.local_name().as_ref() {
+                    "t" => in_text_run = false,
+                    "p" => raw_text.push('\n'),
+                    _ => {}
+                }
+            }
             Ok(Event::Text(text)) => {
                 if in_text_run {
                     let content = text.xml10_content();
@@ -138,7 +145,10 @@ fn parse_slide_xml(xml: &[u8]) -> AppResult<(String, Vec<String>)> {
                     raw_text.push_str(&unescaped);
                 }
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) => {
+                ooxml::ensure_all_elements_closed(open_element_count, part_name)?;
+                break;
+            }
             Ok(_) => {}
             Err(err) => {
                 return Err(AppError::Document(format!("解析幻灯片 XML 失败: {err}")));
@@ -319,6 +329,28 @@ mod tests {
             "{:?}",
             material.warnings
         );
+    }
+
+    #[test]
+    fn truncated_slide_xml_returns_document_error() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        // 模拟幻灯片 XML 在 `<a:t>abc` 处被截断，应识别为内容不完整而不是成功返回部分文本。
+        let truncated = r#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:txBody>
+          <a:p><a:r><a:t>abc"#;
+        let path = create_zip(
+            &dir,
+            "truncated.pptx",
+            &[("ppt/slides/slide1.xml", truncated.as_bytes())],
+        );
+
+        let error = extract(&path, DocumentFormat::Pptx).expect_err("截断的幻灯片不应被当成成功");
+        assert!(matches!(&error, AppError::Document(_)), "{error}");
+        assert!(error.to_string().contains("不完整"), "{error}");
     }
 
     #[test]

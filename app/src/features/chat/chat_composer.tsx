@@ -190,6 +190,8 @@ export function ChatComposer({
                 onClick={() => applySuggestion(suggestion.prompt)}
                 className={cn(
                   "inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-bg px-3.5",
+                  // 窄屏把气泡补到 44px 触控目标，桌面端保持紧凑。
+                  "max-md:h-11 max-md:px-4",
                   "text-[12px] text-fg transition-colors hover:border-line-strong hover:bg-canvas",
                 )}
               >

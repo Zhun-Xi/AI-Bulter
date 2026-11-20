@@ -138,6 +138,22 @@ pub(crate) fn local_name(event: &Event<'_>) -> Option<String> {
     Some(name.into_inner().to_string())
 }
 
+/// 校验 XML 事件流读到 EOF 时所有元素都已闭合。
+///
+/// quick-xml 在输入被截断时只返回 `Eof`，不会主动报错；若此时仍有未闭合元素，
+/// 说明文档内容不完整（被截断或结构损坏），按结构损坏报错而不是静默返回部分文本。
+pub(crate) fn ensure_all_elements_closed(
+    open_element_count: usize,
+    part_name: &str,
+) -> AppResult<()> {
+    if open_element_count > 0 {
+        return Err(AppError::Document(format!(
+            "{part_name} 内容不完整（仍有 {open_element_count} 个元素未闭合），文件可能已被截断或损坏"
+        )));
+    }
+    Ok(())
+}
+
 /// 按本地名读取属性值，自动忽略命名空间前缀（如 `r:embed` 对 `embed`）。
 pub(crate) fn attr_value(start: &BytesStart<'_>, local_attr_name: &str) -> Option<String> {
     start.attributes().flatten().find_map(|attribute| {

@@ -51,35 +51,42 @@ fn extract_body_text(xml: &[u8]) -> AppResult<String> {
     let mut text = String::new();
     let mut text_depth = 0usize;
     let mut deleted_depth = 0usize;
+    let mut open_element_count = 0usize;
 
     loop {
         let event = reader
             .read_event()
             .map_err(|err| AppError::Document(format!("解析 {DOCUMENT_XML_PATH} 失败: {err}")))?;
         match event {
-            Event::Start(start) => match start.local_name().as_ref() {
-                "t" => text_depth += 1,
-                "delText" => deleted_depth += 1,
-                "tab" => push_visible(&mut text, "\t", deleted_depth),
-                "br" | "cr" => push_visible(&mut text, "\n", deleted_depth),
-                _ => {}
-            },
+            Event::Start(start) => {
+                open_element_count += 1;
+                match start.local_name().as_ref() {
+                    "t" => text_depth += 1,
+                    "delText" => deleted_depth += 1,
+                    "tab" => push_visible(&mut text, "\t", deleted_depth),
+                    "br" | "cr" => push_visible(&mut text, "\n", deleted_depth),
+                    _ => {}
+                }
+            }
             Event::Empty(empty) => match empty.local_name().as_ref() {
                 "tab" => push_visible(&mut text, "\t", deleted_depth),
                 "br" | "cr" => push_visible(&mut text, "\n", deleted_depth),
                 _ => {}
             },
-            Event::End(end) => match end.local_name().as_ref() {
-                "t" => text_depth = text_depth.saturating_sub(1),
-                "delText" => deleted_depth = deleted_depth.saturating_sub(1),
-                // 单元格内段落结尾会留下换行，先去掉再补制表符，保证单元格以 \t 相连。
-                "tc" => {
-                    trim_trailing_newlines(&mut text);
-                    text.push('\t');
+            Event::End(end) => {
+                open_element_count = open_element_count.saturating_sub(1);
+                match end.local_name().as_ref() {
+                    "t" => text_depth = text_depth.saturating_sub(1),
+                    "delText" => deleted_depth = deleted_depth.saturating_sub(1),
+                    // 单元格内段落结尾会留下换行，先去掉再补制表符，保证单元格以 \t 相连。
+                    "tc" => {
+                        trim_trailing_newlines(&mut text);
+                        text.push('\t');
+                    }
+                    "tr" | "p" => text.push('\n'),
+                    _ => {}
                 }
-                "tr" | "p" => text.push('\n'),
-                _ => {}
-            },
+            }
             Event::Text(value) => {
                 if text_depth > 0 && deleted_depth == 0 {
                     text.push_str(value.as_ref());
@@ -95,7 +102,10 @@ fn extract_body_text(xml: &[u8]) -> AppResult<String> {
                     push_reference(&mut text, &reference);
                 }
             }
-            Event::Eof => break,
+            Event::Eof => {
+                ooxml::ensure_all_elements_closed(open_element_count, DOCUMENT_XML_PATH)?;
+                break;
+            }
             _ => {}
         }
     }
@@ -253,6 +263,18 @@ mod tests {
         let error = extract(&path, DocumentFormat::Docx).expect_err("缺少正文应报错");
         assert!(matches!(error, AppError::Document(_)), "{error}");
         assert!(error.to_string().contains(DOCUMENT_XML_PATH), "{error}");
+    }
+
+    #[test]
+    fn truncated_document_xml_returns_document_error() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        // 模拟文件在 `<w:t>abc` 处被截断：quick-xml 只会返回 Eof，必须由解析器识别未闭合元素。
+        let truncated = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>abc"#;
+        let path = create_docx(&dir, &[("word/document.xml", truncated)]);
+
+        let error = extract(&path, DocumentFormat::Docx).expect_err("截断的正文不应被当成成功");
+        assert!(matches!(error, AppError::Document(_)), "{error}");
+        assert!(error.to_string().contains("不完整"), "{error}");
     }
 
     #[test]

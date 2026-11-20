@@ -31,8 +31,9 @@ fn fixture_path(name: &str) -> PathBuf {
     fixture_dir().join(name)
 }
 
-fn extract_fixture(name: &str) -> DocumentMaterial {
+async fn extract_fixture(name: &str) -> DocumentMaterial {
     extract_document(&fixture_path(name))
+        .await
         .unwrap_or_else(|err| panic!("提取 {name} 失败: {err}"))
 }
 
@@ -67,9 +68,9 @@ fn snapshot_fixture_files() -> BTreeMap<String, (u64, SystemTime)> {
     snapshot
 }
 
-#[test]
-fn docx_extracts_paragraphs_table_and_image() {
-    let material = extract_fixture("sample.docx");
+#[tokio::test]
+async fn docx_extracts_paragraphs_table_and_image() {
+    let material = extract_fixture("sample.docx").await;
 
     assert_eq!(material.format, DocumentFormat::Docx);
     assert_eq!(material.texts.len(), 1, "{:?}", material.texts);
@@ -102,9 +103,9 @@ fn docx_extracts_paragraphs_table_and_image() {
     assert!(material.warnings.is_empty(), "{:?}", material.warnings);
 }
 
-#[test]
-fn pptx_extracts_two_slides_and_section_image() {
-    let material = extract_fixture("sample.pptx");
+#[tokio::test]
+async fn pptx_extracts_two_slides_and_section_image() {
+    let material = extract_fixture("sample.pptx").await;
 
     assert_eq!(material.format, DocumentFormat::Pptx);
     assert_eq!(material.texts.len(), 2, "{:?}", material.texts);
@@ -132,9 +133,9 @@ fn pptx_extracts_two_slides_and_section_image() {
     assert_eq!(material.images[0].file_name, "ppt/media/image1.png");
 }
 
-#[test]
-fn xlsx_extracts_sheets_and_cells() {
-    let material = extract_fixture("sample.xlsx");
+#[tokio::test]
+async fn xlsx_extracts_sheets_and_cells() {
+    let material = extract_fixture("sample.xlsx").await;
 
     assert_eq!(material.format, DocumentFormat::Xlsx);
     assert_eq!(material.texts.len(), 2, "{:?}", material.texts);
@@ -174,9 +175,9 @@ fn xlsx_extracts_sheets_and_cells() {
     assert_eq!(material.images[0].mime_type, "image/png");
 }
 
-#[test]
-fn ods_extracts_tables() {
-    let material = extract_fixture("sample.ods");
+#[tokio::test]
+async fn ods_extracts_tables() {
+    let material = extract_fixture("sample.ods").await;
 
     assert_eq!(material.format, DocumentFormat::Ods);
     assert!(!material.texts.is_empty(), "ods 未解析出任何 section");
@@ -191,9 +192,9 @@ fn ods_extracts_tables() {
     assert!(all_text.contains("AI-Bulter 文档提取"), "{all_text}");
 }
 
-#[test]
-fn pdf_extracts_text_and_renders_png() {
-    let material = extract_fixture("sample.pdf");
+#[tokio::test]
+async fn pdf_extracts_text_and_renders_png() {
+    let material = extract_fixture("sample.pdf").await;
 
     assert_eq!(material.format, DocumentFormat::Pdf);
     assert_eq!(material.texts.len(), 1, "{:?}", material.texts);
@@ -214,9 +215,9 @@ fn pdf_extracts_text_and_renders_png() {
     assert!(material.warnings.is_empty(), "{:?}", material.warnings);
 }
 
-#[test]
-fn scanned_pdf_returns_images_and_warning() {
-    let material = extract_fixture("scanned.pdf");
+#[tokio::test]
+async fn scanned_pdf_returns_images_and_warning() {
+    let material = extract_fixture("scanned.pdf").await;
 
     assert_eq!(material.format, DocumentFormat::Pdf);
     assert!(
@@ -239,34 +240,52 @@ fn scanned_pdf_returns_images_and_warning() {
     );
 }
 
-#[test]
-fn unsupported_extension_returns_document_error() {
+#[tokio::test]
+async fn unsupported_extension_returns_document_error() {
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("note.txt");
     std::fs::write(&path, b"plain text").expect("写入临时文件失败");
 
-    let error = extract_document(&path).expect_err("不支持的扩展名应当失败");
+    let error = extract_document(&path)
+        .await
+        .expect_err("不支持的扩展名应当失败");
     assert!(matches!(error, AppError::Document(_)), "{error}");
     assert_eq!(error.code(), "documentError");
     assert!(error.to_string().contains(".txt"), "{error}");
 }
 
-#[test]
-fn missing_file_returns_document_error() {
-    let error =
-        extract_document(Path::new("no-such-fixture.docx")).expect_err("不存在的文件应当失败");
+#[tokio::test]
+async fn empty_unsupported_extension_error_contains_extension() {
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("empty.txt");
+    std::fs::write(&path, b"").expect("写入空文件失败");
+
+    let error = extract_document(&path)
+        .await
+        .expect_err("空的不支持格式应当失败");
+    assert_eq!(error.code(), "documentError");
+    assert!(error.to_string().contains(".txt"), "{error}");
+    assert!(!error.to_string().contains("文件为空"), "{error}");
+}
+
+#[tokio::test]
+async fn missing_file_returns_document_error() {
+    let error = extract_document(Path::new("no-such-fixture.docx"))
+        .await
+        .expect_err("不存在的文件应当失败");
     assert!(matches!(error, AppError::Document(_)), "{error}");
     assert_eq!(error.code(), "documentError");
     assert!(error.to_string().contains("文件不存在"), "{error}");
 }
 
-#[test]
-fn extraction_keeps_fixtures_read_only() {
+#[tokio::test]
+async fn extraction_keeps_fixtures_read_only() {
     let before_files = list_fixture_names();
     let before_snapshot = snapshot_fixture_files();
 
     for name in FIXTURE_NAMES {
         extract_document(&fixture_path(name))
+            .await
             .unwrap_or_else(|err| panic!("提取 {name} 失败: {err}"));
     }
 
@@ -282,15 +301,17 @@ fn extraction_keeps_fixtures_read_only() {
     );
 }
 
-#[test]
-fn legacy_doc_without_libreoffice_returns_readable_error() {
+#[tokio::test]
+async fn legacy_doc_without_libreoffice_returns_readable_error() {
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("legacy.doc");
     // 非空但不合法的 OLE 字节：没有 LibreOffice 时报缺依赖，有 LibreOffice 时转换失败，
     // 两种情况错误信息都应指向 LibreOffice。
     std::fs::write(&path, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1garbage").expect("写入临时文件失败");
 
-    let error = extract_document(&path).expect_err(".doc 应当返回错误");
+    let error = extract_document(&path)
+        .await
+        .expect_err(".doc 应当返回错误");
     assert!(matches!(&error, AppError::Document(_)), "{error}");
     assert_eq!(error.code(), "documentError");
     assert!(error.to_string().contains("LibreOffice"), "{error}");
