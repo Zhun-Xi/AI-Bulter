@@ -22,6 +22,9 @@ pub enum AppError {
     /// MCP 连接、列工具或调工具失败。与 `Llm` 分开便于前端区分错误来源。
     #[error("MCP 操作失败: {0}")]
     Mcp(String),
+    /// 文档解析失败。信息由提取层给出，包含具体原因（格式不支持、结构损坏、超限等）。
+    #[error("文档解析失败: {0}")]
+    Document(String),
     #[error("文件读写失败: {0}")]
     Io(#[from] std::io::Error),
     #[error("数据库操作失败: {0}")]
@@ -41,6 +44,7 @@ impl AppError {
             AppError::GenerationInProgress => "generationInProgress",
             AppError::Llm(_) => "llmError",
             AppError::Mcp(_) => "mcpError",
+            AppError::Document(_) => "documentError",
             AppError::Io(_) => "ioError",
             AppError::Db(_) => "dbError",
             AppError::Secret(_) => "secretError",
@@ -70,5 +74,47 @@ impl From<keyring::Error> for AppError {
 impl From<reqwest::Error> for AppError {
     fn from(err: reqwest::Error) -> Self {
         AppError::Llm(err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn to_json(error: &AppError) -> Value {
+        serde_json::to_value(error).expect("AppError 应可序列化")
+    }
+
+    #[test]
+    fn document_error_serializes_with_document_code() {
+        let value = to_json(&AppError::Document("文件为空".into()));
+        assert_eq!(
+            value,
+            json!({ "code": "documentError", "message": "文档解析失败: 文件为空" })
+        );
+    }
+
+    #[test]
+    fn existing_error_codes_stay_unchanged() {
+        let cases = [
+            (AppError::NotFound("x".into()), "notFound"),
+            (AppError::InvalidInput("x".into()), "invalidInput"),
+            (AppError::NotConfigured, "notConfigured"),
+            (AppError::GenerationInProgress, "generationInProgress"),
+            (AppError::Llm("x".into()), "llmError"),
+            (AppError::Mcp("x".into()), "mcpError"),
+            (AppError::Io(std::io::Error::other("x")), "ioError"),
+            (AppError::Db(rusqlite::Error::InvalidQuery), "dbError"),
+            (AppError::Secret("x".into()), "secretError"),
+            (AppError::Internal("x".into()), "internalError"),
+        ];
+
+        for (error, expected_code) in cases {
+            let value = to_json(&error);
+            assert_eq!(value["code"], expected_code);
+            assert_eq!(value["message"], error.to_string());
+        }
     }
 }

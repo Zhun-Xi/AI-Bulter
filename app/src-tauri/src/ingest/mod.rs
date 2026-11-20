@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod document;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestAttachment {
