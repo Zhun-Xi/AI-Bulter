@@ -75,7 +75,7 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     label: "OpenCode Go",
     base_url: "https://opencode.ai/zen/go/v1",
     model: "glm-5.3",
-    context_window: 1048576,
+    context_window: 1000000,
     reasoning_dialect: "none",
     reasoning_effort: "off",
   },

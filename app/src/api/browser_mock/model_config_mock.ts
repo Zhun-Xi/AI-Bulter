@@ -282,7 +282,39 @@ async function listAvailableModels(args: MockArgs): Promise<string[]> {
   } else if (base_url.includes("bigmodel.cn")) {
     demo = ["glm-4-plus", "glm-4-air", "glm-4-flash"];
   } else if (base_url.includes("opencode.ai")) {
-    demo = ["glm-5.3", "kimi-k3", "deepseek-v4-flash"];
+    // 与 OpenCode Go 的 /zen/go/v1/models 实际返回保持同源，避免预览与桌面端数量不一致。
+    demo = [
+      "deepseek-v4.1-flash",
+      "deepseek-v4-pro",
+      "glm-5.3",
+      "grok-4.7",
+      "muse-spark-1.2-contributor",
+      "muse-spark-1.3-contributor",
+      "glm-5.3-flash",
+      "gpt-5.6-luna",
+      "gpt-6-luna",
+      "claude-haiku-5-5",
+      "hy3",
+      "hy4-preview",
+      "kimi-k2.7-code",
+      "kimi-k3",
+      "mimo-v2.6-flash",
+      "mimo-v2.6-pro",
+      "minimax-m3",
+      "minimax-m3.1-flash",
+      "step-5-preview",
+      "beam-free",
+      "qwen3.8-max",
+      "qwen3.8-flash",
+      "qwen3.7-plus",
+      "kimi-k3.1-pro",
+      "iceman-contributor-free",
+      "gemini-4-argon",
+      "hy4",
+      "hy4-flash-free",
+      "qwen4-max",
+      "longcat-2.5",
+    ];
   } else if (base_url.includes("siliconflow.cn")) {
     demo = ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"];
   } else {
