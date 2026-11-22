@@ -23,6 +23,25 @@ function parseInput(args: MockArgs): ModelConfigInput {
   return value as ModelConfigInput;
 }
 
+// 与桌面端 `validate_base_url` 同规则：仅 http/https，且必须有主机名。
+function validateBaseUrl(base_url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(base_url);
+  } catch {
+    throw createMockError("invalidInput", "base_url 不是合法的 URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw createMockError(
+      "invalidInput",
+      `base_url 仅支持 http 或 https，当前为 ${parsed.protocol.replace(":", "")}`,
+    );
+  }
+  if (!parsed.hostname) {
+    throw createMockError("invalidInput", "base_url 缺少主机名");
+  }
+}
+
 function saveModelConfig(input: ModelConfigInput): ModelConfigView {
   const name = (input.name ?? "").trim();
   const base_url = (input.baseUrl ?? "").trim();
@@ -30,6 +49,7 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
   if (!name || !base_url || !model) {
     throw createMockError("invalidInput", "名称、base_url 与模型名都不能为空");
   }
+  validateBaseUrl(base_url);
   const temperature = input.temperature ?? 0.7;
   if (temperature < 0 || temperature > 2) {
     throw createMockError("invalidInput", "temperature 需在 0 到 2 之间");

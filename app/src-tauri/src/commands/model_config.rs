@@ -23,6 +23,28 @@ pub fn list_model_configs(state: State<'_, AppState>) -> AppResult<Vec<ModelConf
     })
 }
 
+/// 校验 `base_url`：仅允许 http/https，且必须包含主机名。
+///
+/// 允许本机与内网地址（本地模型常用），因此不限制 host 的具体取值；
+/// 其他 scheme（file、ftp、javascript 等）一律拒绝。前端保留同名校验做即时反馈，
+/// 这里是最终裁决，mock 与桌面端共用同一套规则文案。
+fn validate_base_url(base_url: &str) -> AppResult<()> {
+    let parsed = reqwest::Url::parse(base_url)
+        .map_err(|_| AppError::InvalidInput("base_url 不是合法的 URL".into()))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(AppError::InvalidInput(format!(
+                "base_url 仅支持 http 或 https，当前为 {other}"
+            )));
+        }
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(AppError::InvalidInput("base_url 缺少主机名".into()));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn save_model_config(
     state: State<'_, AppState>,
@@ -36,6 +58,7 @@ pub fn save_model_config(
             "名称、base_url 与模型名都不能为空".into(),
         ));
     }
+    validate_base_url(&base_url)?;
     let temperature = input.temperature.unwrap_or(0.7);
     if !(0.0..=2.0).contains(&temperature) {
         return Err(AppError::InvalidInput(
@@ -140,21 +163,29 @@ pub fn save_model_config(
     };
     if let Err(err) = persisted {
         // 数据库失败时补偿钥匙串，避免留下孤儿 secret。
+        // 补偿本身失败会与数据库不一致，必须随错误一起回传，不能只写日志。
+        let mut error = err;
         if api_key.is_some() {
             match &previous_key {
                 Some(old_key) => {
                     if let Err(restore_err) = state.secrets.set_api_key(&config_id, old_key) {
                         tracing::warn!(config_id = %config_id, error = %restore_err, "回滚钥匙串旧 Key 失败");
+                        error = error.with_note(format!(
+                            "补偿失败：钥匙串回滚旧 API Key 失败（{restore_err}），请检查系统钥匙串中的 API Key 是否与配置一致"
+                        ));
                     }
                 }
                 None => {
                     if let Err(remove_err) = state.secrets.delete_api_key(&config_id) {
                         tracing::warn!(config_id = %config_id, error = %remove_err, "清理钥匙串新 Key 失败");
+                        error = error.with_note(format!(
+                            "补偿失败：钥匙串清理新 API Key 失败（{remove_err}），请检查系统钥匙串中是否残留该配置的 API Key"
+                        ));
                     }
                 }
             }
         }
-        return Err(err);
+        return Err(error);
     }
 
     state
@@ -182,12 +213,16 @@ pub fn delete_model_config(state: State<'_, AppState>, config_id: String) -> App
         .db
         .with_conn(|conn| model_config_store::delete_model_config_row(conn, &config_id))
     {
+        let mut error = err;
         if let Some(old_key) = previous_key
             && let Err(restore_err) = state.secrets.set_api_key(&config_id, &old_key)
         {
             tracing::warn!(config_id = %config_id, error = %restore_err, "删除失败后回滚钥匙串 Key 失败");
+            error = error.with_note(format!(
+                "补偿失败：钥匙串恢复 API Key 失败（{restore_err}），请检查系统钥匙串中的 API Key 是否与配置一致"
+            ));
         }
-        return Err(err);
+        return Err(error);
     }
     Ok(())
 }
@@ -266,4 +301,58 @@ pub async fn test_model_config(
             latency_ms,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_base_url;
+    use crate::error::AppError;
+
+    fn assert_valid(base_url: &str) {
+        assert!(
+            validate_base_url(base_url).is_ok(),
+            "{base_url} 应通过校验"
+        );
+    }
+
+    fn assert_invalid(base_url: &str) {
+        assert!(
+            matches!(validate_base_url(base_url), Err(AppError::InvalidInput(_))),
+            "{base_url} 应被拒绝"
+        );
+    }
+
+    #[test]
+    fn accepts_http_and_https_including_local_and_private_hosts() {
+        for url in [
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:8080/v1",
+            "http://192.168.1.10:8000/v1",
+            "http://10.0.0.5/v1",
+            "https://api.openai.com/v1",
+            "https://example.com",
+            "https://[::1]:8080/v1",
+        ] {
+            assert_valid(url);
+        }
+    }
+
+    #[test]
+    fn rejects_other_schemes() {
+        for url in [
+            "ftp://example.com/v1",
+            "file:///etc/passwd",
+            "ws://example.com/v1",
+            "javascript:alert(1)",
+        ] {
+            assert_invalid(url);
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_or_hostless_urls() {
+        for url in ["not a url", "http://", "https://:8080/v1"] {
+            assert_invalid(url);
+        }
+    }
 }

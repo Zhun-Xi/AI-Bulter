@@ -173,23 +173,22 @@ impl<'a> PersistingSink<'a> {
 
 impl AgentEventSink for PersistingSink<'_> {
     fn emit(&self, event: ChatStreamEvent) {
-        if let ChatStreamEvent::Delta { text } = &event {
-            if !text.is_empty() {
-                let mut partial = self
-                    .partial
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                partial.accumulated.push_str(text);
-                partial.pending_bytes += text.len();
-                if should_flush_streaming_partial(partial.last_flush.elapsed(), partial.pending_bytes)
-                {
-                    Self::flush(
-                        self.state,
-                        &self.conversation_id,
-                        &self.node_id,
-                        &mut partial,
-                    );
-                }
+        if let ChatStreamEvent::Delta { text } = &event
+            && !text.is_empty()
+        {
+            let mut partial = self
+                .partial
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            partial.accumulated.push_str(text);
+            partial.pending_bytes += text.len();
+            if should_flush_streaming_partial(partial.last_flush.elapsed(), partial.pending_bytes) {
+                Self::flush(
+                    self.state,
+                    &self.conversation_id,
+                    &self.node_id,
+                    &mut partial,
+                );
             }
         }
         self.inner.emit(event);
@@ -222,12 +221,15 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
     )
     .await;
 
-    // 增量落库覆盖了跨轮次的全部可见文本；没有 delta 时退回本轮结果。
+    // 增量落库覆盖了跨轮次的全部可见文本。
+    // 正常完成/出错沿用本轮结果（与既有语义一致：助手节点只保留最终轮文本）；
+    // 被停止时本轮可能只产出了增量、`outcome.content` 尚未更新，用累计文本兜底，
+    // 保证强制停止后已生成内容不丢。
     let (partial_content, partial_writes) = persisting.finish();
-    let final_content = if partial_content.is_empty() {
-        outcome.content.clone()
-    } else {
+    let final_content = if outcome.status == NodeStatus::Interrupted && !partial_content.is_empty() {
         partial_content
+    } else {
+        outcome.content.clone()
     };
 
     node.content = final_content.clone();
@@ -1974,5 +1976,119 @@ mod tests {
             sink.released_before_terminal.load(Ordering::SeqCst),
             "Done 发出时应已释放会话占用"
         );
+    }
+
+    #[test]
+    fn flush_threshold_triggers_on_time_or_bytes() {
+        assert!(!should_flush_streaming_partial(Duration::from_millis(100), 10));
+        assert!(should_flush_streaming_partial(Duration::from_millis(500), 10));
+        assert!(!should_flush_streaming_partial(Duration::from_millis(0), 2047));
+        assert!(should_flush_streaming_partial(Duration::from_millis(0), 2048));
+    }
+
+    /// 典型速度：每 50ms 一个 20 字节 delta，30 秒共 600 个 / 12KB。
+    /// 时间阈值（500ms）主导，预期恰好 60 次写入，即平均 2 次/秒。
+    #[test]
+    fn flush_write_amplification_at_typical_delta_rate() {
+        let mut last_flush_ms = 0u64;
+        let mut pending = 0usize;
+        let mut writes = 0u64;
+        for step in 0..600u64 {
+            let now_ms = (step + 1) * 50;
+            pending += 20;
+            if should_flush_streaming_partial(
+                Duration::from_millis(now_ms - last_flush_ms),
+                pending,
+            ) {
+                writes += 1;
+                last_flush_ms = now_ms;
+                pending = 0;
+            }
+        }
+        if pending > 0 {
+            writes += 1;
+        }
+        assert_eq!(writes, 60, "30s / 500ms 应为 60 次写入");
+    }
+
+    /// 字节阈值路径：每 50ms 一个 512 字节 delta，200 个 / 100KB，
+    /// 每累计 2048 字节落一次，预期 50 次写入（每 4 个 delta）。
+    #[test]
+    fn flush_write_amplification_under_byte_threshold() {
+        let mut last_flush_ms = 0u64;
+        let mut pending = 0usize;
+        let mut writes = 0u64;
+        for step in 0..200u64 {
+            let now_ms = (step + 1) * 50;
+            pending += 512;
+            if should_flush_streaming_partial(
+                Duration::from_millis(now_ms - last_flush_ms),
+                pending,
+            ) {
+                writes += 1;
+                last_flush_ms = now_ms;
+                pending = 0;
+            }
+        }
+        if pending > 0 {
+            writes += 1;
+        }
+        assert_eq!(writes, 50, "每 2048 字节落一次，应远少于 delta 数量");
+    }
+
+    /// 在工具轮结束后取消：本轮已产出的增量必须随中断状态完整落库。
+    struct CancelOnToolFinishedSink {
+        cancel: CancellationToken,
+    }
+
+    impl AgentEventSink for CancelOnToolFinishedSink {
+        fn emit(&self, event: ChatStreamEvent) {
+            if matches!(event, ChatStreamEvent::ToolCallFinished { .. }) {
+                self.cancel.cancel();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_run_persists_partial_deltas() {
+        let state = test_state();
+        enable_echo(&state);
+        allow_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            tool_round("call_1", 0, Some("前半段")),
+            text_round("不该继续"),
+        ]);
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+        let sink = CancelOnToolFinishedSink {
+            cancel: cancel.clone(),
+        };
+
+        run_agent(AgentRun {
+            state: &state,
+            provider: &provider,
+            conversation_id: conversation_id.clone(),
+            request_id: "req-1".to_string(),
+            node,
+            model: AgentModel {
+                model: "fake-model".to_string(),
+                temperature: 0.0,
+                max_tokens: None,
+                context_window: 65536,
+                model_config_id: "cfg-test".to_string(),
+            },
+            cancel,
+            sink: &sink,
+        })
+        .await
+        .expect("中断不应报错");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Interrupted);
+        assert_eq!(stored.content, "前半段", "中断后必须保留已生成的增量");
+        assert_eq!(provider.remaining_steps(), 1, "取消后不应再发起下一轮");
     }
 }

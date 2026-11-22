@@ -3,6 +3,7 @@ import {
   convertTempSession,
   deleteConversation,
   discardTempSession,
+  getConversation,
   listConversations,
   renameConversation,
   toggleConversationPinned,
@@ -34,6 +35,31 @@ export const useSessionStore = create<SessionState>()((set, get) => {
     const message = readErrorMessage(error, fallback);
     set({ last_error: message });
     useAppStore.getState().pushToast(message, "error");
+  }
+
+  /**
+   * 删除会话是显式停止入口：先停止其后台生成，再等流式节点落成终态，
+   * 避免删除与生成收尾竞争。最多等约 3 秒，超时仍继续删除，
+   * 由后端互斥校验返回与现状一致的错误。
+   */
+  async function stopGenerationAndWait(conversation_id: string): Promise<void> {
+    const { stopGenerationForConversation } = await import("@/stores/chat_store");
+    const stopped = await stopGenerationForConversation(conversation_id);
+    if (!stopped) {
+      return;
+    }
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      try {
+        const snapshot = await getConversation(conversation_id);
+        if (!snapshot.nodes.some((node) => node.status === "streaming")) {
+          return;
+        }
+      } catch {
+        // 会话已不存在（如临时会话被并发丢弃），直接交给后续删除流程。
+        return;
+      }
+    }
   }
 
   return {
@@ -76,6 +102,8 @@ export const useSessionStore = create<SessionState>()((set, get) => {
     },
     remove: async (conversation_id) => {
       try {
+        // 删除即显式停止：后台生成中的会话先停止并等待收尾，再删除。
+        await stopGenerationAndWait(conversation_id);
         await deleteConversation(conversation_id);
         if (get().current_conversation_id === conversation_id) {
           set({ current_conversation_id: null });
@@ -110,6 +138,8 @@ export const useSessionStore = create<SessionState>()((set, get) => {
     },
     discardTemp: async (temp_id) => {
       try {
+        // 临时会话没有后端删除保护，丢弃前必须显式停止并等待收尾。
+        await stopGenerationAndWait(temp_id);
         await discardTempSession(temp_id);
         if (get().current_conversation_id === temp_id) {
           set({ current_conversation_id: null });

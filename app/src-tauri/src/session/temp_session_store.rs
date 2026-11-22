@@ -265,12 +265,12 @@ impl TempSessionStore {
         content: &str,
     ) -> AppResult<()> {
         self.update_session(conversation_id, |session| {
-            if let Some(node) = session.nodes.iter_mut().find(|node| node.id == node_id) {
-                if node.status == NodeStatus::Streaming {
-                    node.content = content.to_string();
-                    node.updated_at = now_millis();
-                    refresh_summary(session);
-                }
+            if let Some(node) = session.nodes.iter_mut().find(|node| node.id == node_id)
+                && node.status == NodeStatus::Streaming
+            {
+                node.content = content.to_string();
+                node.updated_at = now_millis();
+                refresh_summary(session);
             }
         })
     }

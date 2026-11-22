@@ -27,6 +27,7 @@ import {
 } from "@/shared/ui/dialog";
 import { Button } from "@/shared/ui/button";
 import { TextInput } from "@/shared/ui/text_input";
+import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
 
 const LONG_PRESS_MS = 500;
@@ -49,6 +50,10 @@ export function ConversationItem({
   const remove = useSessionStore((state) => state.remove);
   const togglePin = useSessionStore((state) => state.togglePin);
   const convertTemp = useSessionStore((state) => state.convertTemp);
+  // 后台生成标记：切走后仍保留，侧栏一眼能看出哪个会话在生成。
+  const is_generating = useChatStore(
+    (state) => state.generating_conversation_id === conversation.id,
+  );
 
   const [is_menu_open, setMenuOpen] = useState(false);
   const [is_rename_open, setRenameOpen] = useState(false);
@@ -162,6 +167,14 @@ export function ConversationItem({
         )}
       >
         <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
+        {is_generating ? (
+          <span
+            role="status"
+            aria-label="正在生成回复"
+            title="正在生成回复"
+            className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent-fg"
+          />
+        ) : null}
         {conversation.isTemp ? (
           <span className="shrink-0 rounded-full border border-line bg-canvas px-1.5 text-[10px] leading-4 text-muted">
             临时

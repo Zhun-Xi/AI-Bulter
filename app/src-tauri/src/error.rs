@@ -33,6 +33,13 @@ pub enum AppError {
     Secret(String),
     #[error("内部错误: {0}")]
     Internal(String),
+    /// 操作失败后补偿（如回滚钥匙串）也失败。保留原始错误码，消息中追加补偿说明，
+    /// 保证前端仍按原错误类型分支，同时不会静默吞掉不一致状态。
+    #[error("{message}")]
+    WithNote {
+        code: &'static str,
+        message: String,
+    },
 }
 
 impl AppError {
@@ -49,6 +56,18 @@ impl AppError {
             AppError::Db(_) => "dbError",
             AppError::Secret(_) => "secretError",
             AppError::Internal(_) => "internalError",
+            AppError::WithNote { code, .. } => code,
+        }
+    }
+
+    /// 在原错误消息后追加一条说明（保留原始错误码）。
+    ///
+    /// 典型用途：保存/删除模型配置失败后，补偿钥匙串也失败时，把「请检查系统钥匙串」
+    /// 一并回传，避免只写日志导致界面静默。
+    pub fn with_note(self, note: impl Into<String>) -> Self {
+        AppError::WithNote {
+            code: self.code(),
+            message: format!("{}；{}", self, note.into()),
         }
     }
 }
@@ -94,6 +113,17 @@ mod tests {
             value,
             json!({ "code": "documentError", "message": "文档解析失败: 文件为空" })
         );
+    }
+
+    #[test]
+    fn with_note_keeps_original_code_and_appends_message() {
+        let error =
+            AppError::Db(rusqlite::Error::InvalidQuery).with_note("钥匙串回滚失败，请检查系统钥匙串");
+        let value = to_json(&error);
+        assert_eq!(value["code"], "dbError");
+        let message = value["message"].as_str().expect("message 应为字符串");
+        assert!(message.contains("数据库操作失败"));
+        assert!(message.contains("钥匙串回滚失败，请检查系统钥匙串"));
     }
 
     #[test]
