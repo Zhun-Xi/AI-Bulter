@@ -165,6 +165,9 @@ pub struct ConversationNode {
     pub parent_id: Option<String>,
     pub role: ChatRole,
     pub content: String,
+    /// 思考/推理内容，与正文分开持久化与展示；旧数据为空串。
+    #[serde(default)]
+    pub reasoning_content: String,
     pub status: NodeStatus,
     pub origin: NodeOrigin,
     pub copied_from_node_id: Option<String>,
@@ -332,6 +335,7 @@ mod tests {
             parent_id: None,
             role: ChatRole::Assistant,
             content: "hi".into(),
+            reasoning_content: "想过".into(),
             status: NodeStatus::Complete,
             origin: NodeOrigin::EditedCopy,
             copied_from_node_id: Some("n0".into()),

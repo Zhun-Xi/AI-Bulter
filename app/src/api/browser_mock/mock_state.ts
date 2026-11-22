@@ -115,6 +115,7 @@ function buildSeedDatabase(): MockDatabase {
     parentId: null,
     role: "user",
     content: "AI-Bulter 这个项目主要做什么？",
+    reasoningContent: "",
     status: "complete",
     errorMessage: null,
     origin: "generated",
@@ -132,6 +133,7 @@ function buildSeedDatabase(): MockDatabase {
     role: "assistant",
     content:
       "AI-Bulter 是一个以对话为核心的个人助手原型：会话以节点树保存，任意一条消息都能编辑或重新生成；后续阶段会逐步接入记忆库、日程与外部渠道。当前阶段先打磨界面和节点级会话内核。",
+    reasoningContent: "",
     status: "complete",
     errorMessage: null,
     origin: "generated",
@@ -218,6 +220,8 @@ function readStoredDatabase(): MockDatabase | null {
       summary: { ...record.summary, folderId: record.summary.folderId ?? null },
       nodes: record.nodes.map((node) => ({
         ...node,
+        reasoningContent:
+          typeof node.reasoningContent === "string" ? node.reasoningContent : "",
         attachments: Array.isArray(node.attachments) ? node.attachments : [],
       })),
     }));

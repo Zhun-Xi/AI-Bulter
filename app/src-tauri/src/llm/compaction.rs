@@ -573,6 +573,7 @@ mod tests {
             parent_id: None,
             role,
             content: content.into(),
+            reasoning_content: String::new(),
             status: NodeStatus::Complete,
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,

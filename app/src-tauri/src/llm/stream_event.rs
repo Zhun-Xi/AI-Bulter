@@ -28,6 +28,10 @@ pub enum ChatStreamEvent {
     Delta {
         text: String,
     },
+    /// 思考增量；前端单独累积到可折叠思考块，不并入正文。
+    ReasoningDelta {
+        text: String,
+    },
     #[serde(rename_all = "camelCase")]
     ToolCallStarted {
         tool_call_id: String,
@@ -62,6 +66,8 @@ pub enum ChatStreamEvent {
     Done {
         status: NodeStatus,
         content: String,
+        /// 与正文分开持久化的思考内容。
+        reasoning_content: String,
         tool_calls: Vec<ToolCallView>,
     },
     Error {
@@ -91,16 +97,23 @@ mod tests {
         let done = serde_json::to_value(ChatStreamEvent::Done {
             status: NodeStatus::Interrupted,
             content: "半截".into(),
+            reasoning_content: "想过".into(),
             tool_calls: Vec::new(),
         })
         .unwrap();
         assert_eq!(done["type"], "done");
         assert_eq!(done["status"], "interrupted");
+        assert_eq!(done["reasoningContent"], "想过");
         assert_eq!(done["toolCalls"], serde_json::json!([]));
 
         let delta = serde_json::to_value(ChatStreamEvent::Delta { text: "x".into() }).unwrap();
         assert_eq!(delta["type"], "delta");
         assert_eq!(delta["text"], "x");
+
+        let reasoning =
+            serde_json::to_value(ChatStreamEvent::ReasoningDelta { text: "想".into() }).unwrap();
+        assert_eq!(reasoning["type"], "reasoningDelta");
+        assert_eq!(reasoning["text"], "想");
     }
 
     #[test]

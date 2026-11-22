@@ -82,6 +82,15 @@ function extraParamValuePlaceholder(value_type: ModelExtraParamType): string {
   }
 }
 
+/**
+ * 判断字段是否仍是「空值或上一厂商的自动填充值」。
+ * 只有这类字段允许被新厂商的预设覆盖，用户手填的内容必须保留。
+ */
+function isAutoValue(current: string, auto: string | null): boolean {
+  const trimmed = current.trim();
+  return trimmed === "" || (auto !== null && trimmed === auto.trim());
+}
+
 interface ModelConfigFormState {
   provider_id: string;
   name: string;
@@ -594,7 +603,7 @@ function ModelConfigDialog({
   const [errors, setErrors] = useState<ModelConfigFieldErrors>({});
   const [model_options, setModelOptions] = useState<string[]>([]);
   const [model_fetch_state, setModelFetchState] = useState<
-    "idle" | "loading" | "error"
+    "idle" | "loading" | "error" | "empty"
   >("idle");
 
   useEffect(() => {
@@ -631,7 +640,8 @@ function ModelConfigDialog({
             return;
           }
           setModelOptions(models.slice(0, 100));
-          setModelFetchState("idle");
+          // 成功返回空数组时明确提示，避免下拉框静默为空。
+          setModelFetchState(models.length === 0 ? "empty" : "idle");
         })
         .catch(() => {
           if (cancelled) {
@@ -650,21 +660,62 @@ function ModelConfigDialog({
   function handleProviderChange(provider_id: string): void {
     const preset = find_provider_preset(provider_id);
     setForm((previous) => {
-      if (!preset || preset.id === CUSTOM_PROVIDER_ID) {
+      if (!preset) {
         return { ...previous, provider_id };
       }
+      const previous_preset = find_provider_preset(previous.provider_id);
+      const previous_base_url = previous_preset?.base_url ?? null;
+      const previous_model = previous_preset?.model ?? null;
+      const previous_name = previous_preset?.label ?? null;
+      const previous_context =
+        previous_preset?.context_window != null
+          ? String(previous_preset.context_window)
+          : String(DEFAULT_CONTEXT_WINDOW);
+      const previous_dialect = previous_preset?.reasoning_dialect ?? null;
+      const previous_effort = previous_preset?.reasoning_effort ?? null;
+
+      if (preset.id === CUSTOM_PROVIDER_ID) {
+        // 自定义不提供推荐值：只清掉上一厂商的自动填充，保留用户手填内容。
+        return {
+          ...previous,
+          provider_id,
+          base_url: isAutoValue(previous.base_url, previous_base_url)
+            ? ""
+            : previous.base_url,
+          model: isAutoValue(previous.model, previous_model) ? "" : previous.model,
+          reasoning_dialect:
+            previous_dialect !== null && previous.reasoning_dialect === previous_dialect
+              ? "none"
+              : previous.reasoning_dialect,
+          reasoning_effort:
+            previous_effort !== null && previous.reasoning_effort === previous_effort
+              ? "off"
+              : previous.reasoning_effort,
+        };
+      }
+
       return {
         ...previous,
         provider_id,
-        name: previous.name.trim() ? previous.name : preset.label,
-        base_url: preset.base_url,
-        model: preset.model,
+        // 名称、Base URL、模型名、上下文长度只覆盖仍为空或自动填充的字段。
+        name: isAutoValue(previous.name, previous_name) ? preset.label : previous.name,
+        base_url: isAutoValue(previous.base_url, previous_base_url)
+          ? preset.base_url
+          : previous.base_url,
+        model: isAutoValue(previous.model, previous_model) ? preset.model : previous.model,
         context_window:
+          isAutoValue(previous.context_window, previous_context) &&
           preset.context_window !== null
             ? String(preset.context_window)
             : previous.context_window,
-        reasoning_dialect: preset.reasoning_dialect,
-        reasoning_effort: preset.reasoning_effort,
+        reasoning_dialect:
+          previous_dialect !== null && previous.reasoning_dialect === previous_dialect
+            ? preset.reasoning_dialect
+            : previous.reasoning_dialect,
+        reasoning_effort:
+          previous_effort !== null && previous.reasoning_effort === previous_effort
+            ? preset.reasoning_effort
+            : previous.reasoning_effort,
       };
     });
     setErrors((previous) => {
@@ -798,9 +849,11 @@ function ModelConfigDialog({
                 ? "正在获取模型列表…"
                 : model_fetch_state === "error"
                   ? "无法自动获取模型列表，可手动填写"
-                  : model_options.length > 0
-                    ? `已获取 ${model_options.length} 个候选，仍可手动填写`
-                    : undefined
+                  : model_fetch_state === "empty"
+                    ? "接口未返回任何模型，可手动填写模型名"
+                    : model_options.length > 0
+                      ? `已获取 ${model_options.length} 个候选，仍可手动填写`
+                      : undefined
             }
           >
             <TextInput

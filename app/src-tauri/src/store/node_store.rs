@@ -9,7 +9,8 @@ use super::models::{
 };
 
 const NODE_COLUMNS: &str = "id, conversation_id, parent_id, role, content, status, origin, \
-    copied_from_node_id, tool_calls, generation_meta, created_at, updated_at, seq, attachments";
+    copied_from_node_id, tool_calls, generation_meta, created_at, updated_at, seq, attachments, \
+    reasoning_content";
 
 fn invalid_text(index: usize, column: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidColumnType(index, column.to_string(), rusqlite::types::Type::Text)
@@ -34,6 +35,7 @@ fn map_node(row: &Row<'_>) -> rusqlite::Result<ConversationNode> {
         parent_id: row.get(2)?,
         role: ChatRole::from_db(&role_text).ok_or_else(|| invalid_text(3, "role"))?,
         content: row.get(4)?,
+        reasoning_content: row.get(14)?,
         status: NodeStatus::from_db(&status_text).ok_or_else(|| invalid_text(5, "status"))?,
         origin: NodeOrigin::from_db(&origin_text).ok_or_else(|| invalid_text(6, "origin"))?,
         copied_from_node_id: row.get(7)?,
@@ -56,8 +58,8 @@ pub fn insert_nodes_in_tx(
     let mut stmt = tx.prepare(
         "INSERT INTO conversation_nodes \
          (id, conversation_id, parent_id, role, content, status, origin, copied_from_node_id, \
-          tool_calls, generation_meta, created_at, updated_at, seq, attachments) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+          tool_calls, generation_meta, created_at, updated_at, seq, attachments, reasoning_content) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?;
     for node in nodes {
         let tool_calls = serde_json::to_string(&node.tool_calls).unwrap_or_else(|_| "[]".into());
@@ -79,6 +81,7 @@ pub fn insert_nodes_in_tx(
             node.updated_at,
             node.seq,
             attachments,
+            node.reasoning_content,
         ])?;
     }
     Ok(())
@@ -180,11 +183,13 @@ pub fn max_seq_among_siblings(
 pub fn update_node_after_stream(conn: &Connection, node: &ConversationNode) -> AppResult<()> {
     let affected = conn.execute(
         "UPDATE conversation_nodes \
-         SET content = ?2, status = ?3, tool_calls = ?4, generation_meta = ?5, updated_at = ?6 \
+         SET content = ?2, reasoning_content = ?3, status = ?4, tool_calls = ?5, \
+             generation_meta = ?6, updated_at = ?7 \
          WHERE id = ?1",
         params![
             node.id,
             node.content,
+            node.reasoning_content,
             node.status.as_str(),
             serde_json::to_string(&node.tool_calls).unwrap_or_else(|_| "[]".into()),
             node.generation_meta.to_string(),
@@ -197,7 +202,7 @@ pub fn update_node_after_stream(conn: &Connection, node: &ConversationNode) -> A
     Ok(())
 }
 
-/// 流式过程中节流写入已生成内容，只更新内容与时间，不改变节点状态。
+/// 流式过程中节流写入已生成内容与思考内容，只更新时间，不改变节点状态。
 ///
 /// 节点已经结束时（status 不再是 streaming）更新 0 行视为正常，不报错。
 pub fn update_streaming_node_content(
@@ -205,14 +210,17 @@ pub fn update_streaming_node_content(
     conversation_id: &str,
     node_id: &str,
     content: &str,
+    reasoning_content: &str,
 ) -> AppResult<()> {
     conn.execute(
-        "UPDATE conversation_nodes SET content = ?3, updated_at = ?4 \
+        "UPDATE conversation_nodes \
+         SET content = ?3, reasoning_content = ?4, updated_at = ?5 \
          WHERE id = ?2 AND conversation_id = ?1 AND status = 'streaming'",
         params![
             conversation_id,
             node_id,
             content,
+            reasoning_content,
             crate::session::now_millis()
         ],
     )?;
@@ -247,6 +255,7 @@ mod tests {
             parent_id: None,
             role: ChatRole::Assistant,
             content: String::new(),
+            reasoning_content: String::new(),
             status: NodeStatus::Error,
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
@@ -283,5 +292,62 @@ mod tests {
         let value = serde_json::to_value(&stored).expect("序列化失败");
         assert_eq!(value["errorMessage"], "网络中断");
         assert_eq!(value["attachments"][0]["name"], "a.txt");
+    }
+
+    #[test]
+    fn streaming_partial_persists_content_and_reasoning_separately() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                migration::run_migrations(conn)?;
+                Ok(())
+            })
+            .expect("迁移失败");
+        let conversation = database
+            .with_conn(|conn| conversation_store::create_conversation_in_db(conn, "思考会话"))
+            .expect("创建会话失败");
+
+        let node = ConversationNode {
+            id: new_node_id(),
+            conversation_id: conversation.id.clone(),
+            parent_id: None,
+            role: ChatRole::Assistant,
+            content: String::new(),
+            reasoning_content: String::new(),
+            status: NodeStatus::Streaming,
+            origin: NodeOrigin::Generated,
+            copied_from_node_id: None,
+            tool_calls: vec![],
+            attachments: vec![],
+            error_message: None,
+            generation_meta: serde_json::Value::Null,
+            created_at: now_millis(),
+            updated_at: now_millis(),
+            seq: 1,
+        };
+        let node_id = node.id.clone();
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                let tx = conn.transaction()?;
+                insert_nodes_in_tx(&tx, &conversation.id, &[node])?;
+                tx.commit()?;
+                Ok(())
+            })
+            .expect("插入节点失败");
+
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                update_streaming_node_content(conn, &conversation.id, &node_id, "正文", "思考")
+            })
+            .expect("流式写入失败");
+
+        let stored = database
+            .with_conn(|conn| find_node_by_id(conn, &conversation.id, &node_id))
+            .expect("读取节点失败")
+            .expect("节点应存在");
+        assert_eq!(stored.content, "正文");
+        assert_eq!(stored.reasoning_content, "思考");
+        // 正文与思考是两列，互不覆盖。
+        assert_ne!(stored.content, stored.reasoning_content);
     }
 }

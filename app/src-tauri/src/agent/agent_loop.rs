@@ -92,6 +92,8 @@ fn should_flush_streaming_partial(elapsed: Duration, pending_bytes: usize) -> bo
 struct PartialStreamState {
     /// 本次生成累计的全部可见文本（跨工具轮次），与前端拼接 delta 的口径一致。
     accumulated: String,
+    /// 思考内容单独累计，不参与正文覆盖写。
+    accumulated_reasoning: String,
     pending_bytes: usize,
     last_flush: Instant,
     writes: u64,
@@ -122,6 +124,7 @@ impl<'a> PersistingSink<'a> {
             node_id: node_id.to_string(),
             partial: Mutex::new(PartialStreamState {
                 accumulated: String::new(),
+                accumulated_reasoning: String::new(),
                 pending_bytes: 0,
                 last_flush: Instant::now(),
                 writes: 0,
@@ -143,6 +146,7 @@ impl<'a> PersistingSink<'a> {
                 conversation_id,
                 node_id,
                 &partial.accumulated,
+                &partial.accumulated_reasoning,
             )
         });
         match result {
@@ -160,8 +164,8 @@ impl<'a> PersistingSink<'a> {
         }
     }
 
-    /// 刷出剩余内容并返回（累计文本, 实际写入次数）。
-    fn finish(self) -> (String, u64) {
+    /// 刷出剩余内容并返回（累计文本, 累计思考, 实际写入次数）。
+    fn finish(self) -> (String, String, u64) {
         let mut partial = self
             .partial
             .into_inner()
@@ -172,20 +176,31 @@ impl<'a> PersistingSink<'a> {
             &self.node_id,
             &mut partial,
         );
-        (partial.accumulated, partial.writes)
+        (
+            partial.accumulated,
+            partial.accumulated_reasoning,
+            partial.writes,
+        )
     }
 }
 
 impl AgentEventSink for PersistingSink<'_> {
     fn emit(&self, event: ChatStreamEvent) {
-        if let ChatStreamEvent::Delta { text } = &event
-            && !text.is_empty()
-        {
+        let delta_text = match &event {
+            ChatStreamEvent::Delta { text } if !text.is_empty() => Some((text, false)),
+            ChatStreamEvent::ReasoningDelta { text } if !text.is_empty() => Some((text, true)),
+            _ => None,
+        };
+        if let Some((text, is_reasoning)) = delta_text {
             let mut partial = self
                 .partial
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            partial.accumulated.push_str(text);
+            if is_reasoning {
+                partial.accumulated_reasoning.push_str(text);
+            } else {
+                partial.accumulated.push_str(text);
+            }
             partial.pending_bytes += text.len();
             if should_flush_streaming_partial(partial.last_flush.elapsed(), partial.pending_bytes) {
                 Self::flush(
@@ -230,14 +245,23 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
     // 正常完成/出错沿用本轮结果（与既有语义一致：助手节点只保留最终轮文本）；
     // 被停止时本轮可能只产出了增量、`outcome.content` 尚未更新，用累计文本兜底，
     // 保证强制停止后已生成内容不丢。
-    let (partial_content, partial_writes) = persisting.finish();
+    let (partial_content, partial_reasoning, partial_writes) = persisting.finish();
     let final_content = if outcome.status == NodeStatus::Interrupted && !partial_content.is_empty() {
         partial_content
     } else {
         outcome.content.clone()
     };
+    // 思考内容与正文各自兜底，停止/中断时互不覆盖。
+    let final_reasoning = if outcome.reasoning.is_empty()
+        || (outcome.status == NodeStatus::Interrupted && !partial_reasoning.is_empty())
+    {
+        partial_reasoning
+    } else {
+        outcome.reasoning.clone()
+    };
 
     node.content = final_content.clone();
+    node.reasoning_content = final_reasoning.clone();
     node.status = outcome.status;
     node.updated_at = now_millis();
     node.tool_calls = outcome.tool_calls.clone();
@@ -266,6 +290,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         &request_id,
         outcome.status,
         final_content,
+        final_reasoning,
         outcome.failure,
         &outcome.tool_calls,
         sink,
@@ -277,6 +302,8 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
 struct RunOutcome {
     status: NodeStatus,
     content: String,
+    /// 跨轮次累计的思考内容。
+    reasoning: String,
     failure: Option<String>,
     tool_calls: Vec<ToolCallView>,
     protocol_messages: Vec<ChatMessage>,
@@ -296,6 +323,7 @@ async fn drive_agent(
     let mut outcome = RunOutcome {
         status: NodeStatus::Complete,
         content: String::new(),
+        reasoning: String::new(),
         failure: None,
         tool_calls: Vec::new(),
         protocol_messages: Vec::new(),
@@ -375,6 +403,7 @@ async fn drive_agent(
             RoundOutcome::Failed {
                 error,
                 partial_text,
+                partial_reasoning,
                 produced_output,
             } => {
                 // 上下文超限且本轮尚无增量：强制摘要压缩后重试一次，与传输层重试互不影响。
@@ -407,15 +436,20 @@ async fn drive_agent(
                     }
                 }
                 outcome.content = partial_text;
+                if !partial_reasoning.is_empty() {
+                    outcome.reasoning.push_str(&partial_reasoning);
+                }
                 outcome.failure = Some(error.to_string());
                 outcome.status = NodeStatus::Error;
                 break;
             }
             RoundOutcome::Assistant {
                 content,
+                reasoning,
                 tool_calls,
             } => {
                 outcome.content = content.clone();
+                outcome.reasoning.push_str(&reasoning);
                 if tool_calls.is_empty() {
                     break;
                 }
@@ -474,12 +508,14 @@ fn emit_compaction_events(sink: &dyn AgentEventSink, events: &[CompactionEvent])
 enum RoundOutcome {
     Assistant {
         content: String,
+        reasoning: String,
         tool_calls: Vec<ProviderToolCall>,
     },
     Failed {
         error: AppError,
         partial_text: String,
-        /// 本轮是否已产出文本或工具调用分片；只有未产出时才允许换压缩策略重试。
+        partial_reasoning: String,
+        /// 本轮是否已产出文本、思考或工具调用分片；只有未产出时才允许换压缩策略重试。
         produced_output: bool,
     },
     Cancelled,
@@ -553,12 +589,14 @@ async fn stream_round(
                     return RoundOutcome::Failed {
                         error: err,
                         partial_text: String::new(),
+                        partial_reasoning: String::new(),
                         produced_output: false,
                     };
                 }
             };
 
         let mut content = String::new();
+        let mut reasoning = String::new();
         let mut slots: Vec<ToolCallSlot> = Vec::new();
         let mut saw_increment = false;
         match consume_stream(
@@ -567,13 +605,14 @@ async fn stream_round(
             sink,
             registry,
             &mut content,
+            &mut reasoning,
             &mut slots,
             &mut saw_increment,
         )
         .await
         {
             ConsumeOutcome::Completed => {
-                return finish_round(content, slots, registry, sink);
+                return finish_round(content, reasoning, slots, registry, sink);
             }
             ConsumeOutcome::Cancelled => return RoundOutcome::Cancelled,
             ConsumeOutcome::Failed(err) => {
@@ -590,6 +629,7 @@ async fn stream_round(
                 return RoundOutcome::Failed {
                     error: err,
                     partial_text: content,
+                    partial_reasoning: reasoning,
                     produced_output: saw_increment,
                 };
             }
@@ -631,12 +671,14 @@ enum ConsumeOutcome {
     Cancelled,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn consume_stream(
     mut stream: ChatEventStream,
     cancel: &CancellationToken,
     sink: &dyn AgentEventSink,
     registry: &ToolRegistry,
     content: &mut String,
+    reasoning: &mut String,
     slots: &mut Vec<ToolCallSlot>,
     saw_increment: &mut bool,
 ) -> ConsumeOutcome {
@@ -653,6 +695,14 @@ async fn consume_stream(
                 *saw_increment = true;
                 content.push_str(&text);
                 sink.emit(ChatStreamEvent::Delta { text });
+            }
+            Some(Ok(ProviderEvent::ReasoningDelta(text))) => {
+                if text.is_empty() {
+                    continue;
+                }
+                *saw_increment = true;
+                reasoning.push_str(&text);
+                sink.emit(ChatStreamEvent::ReasoningDelta { text });
             }
             Some(Ok(ProviderEvent::ToolCallDelta {
                 index,
@@ -681,6 +731,7 @@ async fn consume_stream(
 /// 结束本轮：补齐 Started、统一发 Ready，并产出协议层完整调用。
 fn finish_round(
     content: String,
+    reasoning: String,
     mut slots: Vec<ToolCallSlot>,
     registry: &ToolRegistry,
     sink: &dyn AgentEventSink,
@@ -701,6 +752,7 @@ fn finish_round(
     }
     RoundOutcome::Assistant {
         content,
+        reasoning,
         tool_calls,
     }
 }
@@ -983,11 +1035,13 @@ fn build_generation_meta(
 }
 
 /// 先释放会话占用，再发终态事件：保证「收到 Done/Error 后即可发起新请求」。
+#[allow(clippy::too_many_arguments)]
 fn emit_terminal_event(
     state: &AppState,
     request_id: &str,
     status: NodeStatus,
     content: String,
+    reasoning_content: String,
     failure: Option<String>,
     tool_calls: &[ToolCallView],
     sink: &dyn AgentEventSink,
@@ -1000,6 +1054,7 @@ fn emit_terminal_event(
         _ => sink.emit(ChatStreamEvent::Done {
             status,
             content,
+            reasoning_content,
             tool_calls: tool_calls.to_vec(),
         }),
     }
@@ -1086,6 +1141,7 @@ mod tests {
             parent_id: parent_id.map(str::to_string),
             role,
             content: String::new(),
+            reasoning_content: String::new(),
             status,
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,

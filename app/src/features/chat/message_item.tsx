@@ -1,5 +1,6 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
-import { FileText } from "lucide-react";
+import { Brain, ChevronRight, FileText } from "lucide-react";
 import type {
   ConversationNode,
   ToolApprovalDecision,
@@ -30,6 +31,7 @@ export function MessageItem({
   const is_assistant = node.role === "assistant";
   const is_streaming = node.status === "streaming";
   const has_content = node.content.trim().length > 0;
+  const has_reasoning = is_assistant && (node.reasoningContent ?? "").trim().length > 0;
   const has_tool_calls = node.toolCalls.length > 0;
   const has_error_message = node.status === "error" && Boolean(node.errorMessage);
 
@@ -52,6 +54,9 @@ export function MessageItem({
           is_user && "items-end",
         )}
       >
+        {has_reasoning ? (
+          <ReasoningBlock text={node.reasoningContent} is_streaming={is_streaming} />
+        ) : null}
         <div
           className={cn(
             "max-w-full break-words text-[14px] leading-[1.75]",
@@ -142,6 +147,42 @@ export function MessageItem({
           />
         </div>
       </div>
+    </div>
+  );
+}
+
+function ReasoningBlock({
+  text,
+  is_streaming,
+}: {
+  text: string;
+  is_streaming: boolean;
+}) {
+  const [is_open, setOpen] = useState(false);
+  return (
+    <div className="w-full overflow-hidden rounded-card border border-line bg-canvas/60">
+      <button
+        type="button"
+        aria-expanded={is_open}
+        aria-label={is_open ? "收起思考过程" : "展开思考过程"}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] text-muted transition-colors hover:text-fg"
+      >
+        <ChevronRight
+          size={12}
+          className={cn("shrink-0 transition-transform", is_open && "rotate-90")}
+        />
+        <Brain size={12} className="shrink-0" />
+        <span>{is_streaming ? "思考中…" : "思考过程"}</span>
+        {is_streaming ? (
+          <span className="ml-1 inline-block size-1.5 animate-pulse rounded-full bg-muted" />
+        ) : null}
+      </button>
+      {is_open ? (
+        <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-t border-line/70 px-2.5 py-2 text-[12.5px] leading-[1.7] text-muted">
+          {text}
+        </div>
+      ) : null}
     </div>
   );
 }

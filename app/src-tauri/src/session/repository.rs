@@ -44,6 +44,7 @@ pub trait ConversationRepo: Send + Sync {
         conversation_id: &str,
         node_id: &str,
         content: &str,
+        reasoning_content: &str,
     ) -> AppResult<()>;
 
     fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()>;
@@ -154,9 +155,16 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
         conversation_id: &str,
         node_id: &str,
         content: &str,
+        reasoning_content: &str,
     ) -> AppResult<()> {
         self.db.with_conn(|conn| {
-            node_store::update_streaming_node_content(conn, conversation_id, node_id, content)
+            node_store::update_streaming_node_content(
+                conn,
+                conversation_id,
+                node_id,
+                content,
+                reasoning_content,
+            )
         })
     }
 
@@ -237,9 +245,14 @@ impl ConversationRepo for TempConversationRepo<'_> {
         conversation_id: &str,
         node_id: &str,
         content: &str,
+        reasoning_content: &str,
     ) -> AppResult<()> {
-        self.store
-            .update_streaming_node_content(conversation_id, node_id, content)
+        self.store.update_streaming_node_content(
+            conversation_id,
+            node_id,
+            content,
+            reasoning_content,
+        )
     }
 
     fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()> {

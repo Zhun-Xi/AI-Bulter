@@ -149,6 +149,7 @@ pub struct ToolCallFragment {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct StreamChunk {
     text_delta: Option<String>,
+    reasoning_delta: Option<String>,
     tool_call_fragments: Vec<ToolCallFragment>,
     finish_reason: Option<String>,
 }
@@ -223,47 +224,99 @@ impl ToolCallAccumulator {
     }
 }
 
+/// 从 `delta` 中提取思考增量。
+///
+/// 覆盖：DeepSeek/OpenRouter 的 `reasoning_content`、部分网关的 `reasoning`、
+/// Anthropic 兼容网关的 `thinking`（字符串或 `{ text }`）。
+fn extract_reasoning_delta(delta: Option<&serde_json::Value>) -> Option<String> {
+    let delta = delta?;
+    for pointer in ["/reasoning_content", "/reasoning", "/thinking"] {
+        let Some(value) = delta.pointer(pointer) else {
+            continue;
+        };
+        let text = value
+            .as_str()
+            .or_else(|| value.pointer("/text").and_then(|text| text.as_str()));
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            return Some(text.to_string());
+        }
+    }
+    None
+}
+
 /// 解析一条 SSE `data`；非 JSON（心跳等）返回 `None`。
 fn parse_stream_chunk(data: &str) -> Option<StreamChunk> {
     let value: serde_json::Value = serde_json::from_str(data).ok()?;
-    let choice = value.pointer("/choices/0")?;
-    let mut chunk = StreamChunk {
-        text_delta: choice
-            .pointer("/delta/content")
-            .and_then(|content| content.as_str())
-            .map(str::to_string),
-        finish_reason: choice
-            .pointer("/finish_reason")
+    if let Some(choice) = value.pointer("/choices/0") {
+        let mut chunk = StreamChunk {
+            text_delta: choice
+                .pointer("/delta/content")
+                .and_then(|content| content.as_str())
+                .map(str::to_string),
+            reasoning_delta: extract_reasoning_delta(choice.pointer("/delta")),
+            finish_reason: choice
+                .pointer("/finish_reason")
+                .and_then(|reason| reason.as_str())
+                .map(str::to_string),
+            ..StreamChunk::default()
+        };
+        if let Some(tool_calls) = choice
+            .pointer("/delta/tool_calls")
+            .and_then(|calls| calls.as_array())
+        {
+            for call in tool_calls {
+                chunk.tool_call_fragments.push(ToolCallFragment {
+                    index: call
+                        .pointer("/index")
+                        .and_then(|index| index.as_u64())
+                        .unwrap_or(0) as usize,
+                    id: call
+                        .pointer("/id")
+                        .and_then(|id| id.as_str())
+                        .map(str::to_string),
+                    name: call
+                        .pointer("/function/name")
+                        .and_then(|name| name.as_str())
+                        .map(str::to_string),
+                    arguments_fragment: call
+                        .pointer("/function/arguments")
+                        .and_then(|arguments| arguments.as_str())
+                        .map(str::to_string),
+                });
+            }
+        }
+        return Some(chunk);
+    }
+
+    // Gemini 原生 SSE：candidates[].content.parts[]，thought=true 的 part 属于思考内容。
+    let parts = value
+        .pointer("/candidates/0/content/parts")?
+        .as_array()?;
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    for part in parts {
+        let Some(segment) = part.get("text").and_then(|text| text.as_str()) else {
+            continue;
+        };
+        if part
+            .get("thought")
+            .and_then(|thought| thought.as_bool())
+            .unwrap_or(false)
+        {
+            reasoning.push_str(segment);
+        } else {
+            text.push_str(segment);
+        }
+    }
+    Some(StreamChunk {
+        text_delta: (!text.is_empty()).then_some(text),
+        reasoning_delta: (!reasoning.is_empty()).then_some(reasoning),
+        finish_reason: value
+            .pointer("/candidates/0/finishReason")
             .and_then(|reason| reason.as_str())
             .map(str::to_string),
         ..StreamChunk::default()
-    };
-    if let Some(tool_calls) = choice
-        .pointer("/delta/tool_calls")
-        .and_then(|calls| calls.as_array())
-    {
-        for call in tool_calls {
-            chunk.tool_call_fragments.push(ToolCallFragment {
-                index: call
-                    .pointer("/index")
-                    .and_then(|index| index.as_u64())
-                    .unwrap_or(0) as usize,
-                id: call
-                    .pointer("/id")
-                    .and_then(|id| id.as_str())
-                    .map(str::to_string),
-                name: call
-                    .pointer("/function/name")
-                    .and_then(|name| name.as_str())
-                    .map(str::to_string),
-                arguments_fragment: call
-                    .pointer("/function/arguments")
-                    .and_then(|arguments| arguments.as_str())
-                    .map(str::to_string),
-            });
-        }
-    }
-    Some(chunk)
+    })
 }
 
 /// 流式读取过程中的可变状态：待发事件队列 + 分片累积器。
@@ -329,6 +382,13 @@ impl ChatProvider for OpenAiCompatibleProvider {
                                     return complete_stream(runtime);
                                 }
                                 if let Some(chunk) = parse_stream_chunk(&message.data) {
+                                    if let Some(reasoning) =
+                                        chunk.reasoning_delta.filter(|text| !text.is_empty())
+                                    {
+                                        runtime
+                                            .pending
+                                            .push_back(ProviderEvent::ReasoningDelta(reasoning));
+                                    }
                                     if let Some(text) =
                                         chunk.text_delta.filter(|text| !text.is_empty())
                                     {
@@ -461,6 +521,45 @@ mod tests {
 
         assert!(parse_stream_chunk("not-json").is_none());
         assert!(parse_stream_chunk(r#"{"choices":[{"delta":{}}]}"#).is_some());
+    }
+
+    #[test]
+    fn parse_stream_chunk_separates_reasoning_from_content() {
+        // DeepSeek：思考增量在 reasoning_content，正文仍在 content。
+        let chunk = parse_stream_chunk(
+            r#"{"choices":[{"delta":{"reasoning_content":"先想一下","content":"答案"}}]}"#,
+        )
+        .expect("应解析成功");
+        assert_eq!(chunk.reasoning_delta.as_deref(), Some("先想一下"));
+        assert_eq!(chunk.text_delta.as_deref(), Some("答案"));
+
+        // Anthropic 兼容网关：thinking 可能是字符串，也可能是 { text }。
+        let chunk = parse_stream_chunk(
+            r#"{"choices":[{"delta":{"thinking":"推理中"}}]}"#,
+        )
+        .expect("应解析成功");
+        assert_eq!(chunk.reasoning_delta.as_deref(), Some("推理中"));
+        let chunk = parse_stream_chunk(
+            r#"{"choices":[{"delta":{"thinking":{"type":"thinking_delta","text":"继续推理"}}}]}"#,
+        )
+        .expect("应解析成功");
+        assert_eq!(chunk.reasoning_delta.as_deref(), Some("继续推理"));
+
+        // 没有思考字段时不产生空的思考增量。
+        let chunk = parse_stream_chunk(r#"{"choices":[{"delta":{"content":"正文"}}]}"#)
+            .expect("应解析成功");
+        assert_eq!(chunk.reasoning_delta, None);
+    }
+
+    #[test]
+    fn parse_stream_chunk_reads_gemini_native_thought_parts() {
+        let chunk = parse_stream_chunk(
+            r#"{"candidates":[{"content":{"parts":[{"text":"思考片段","thought":true},{"text":"正文片段"}]},"finishReason":"STOP"}]}"#,
+        )
+        .expect("应解析成功");
+        assert_eq!(chunk.reasoning_delta.as_deref(), Some("思考片段"));
+        assert_eq!(chunk.text_delta.as_deref(), Some("正文片段"));
+        assert_eq!(chunk.finish_reason.as_deref(), Some("STOP"));
     }
 
     #[test]

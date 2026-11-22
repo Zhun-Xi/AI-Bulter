@@ -102,6 +102,8 @@ interface ActiveStream {
   assistant_node_id: string | null;
   /** 快照到达前的增量缓冲；只有当前视图的流会增长。 */
   buffer: string;
+  /** 思考增量的独立缓冲，避免与正文混在一起。 */
+  reasoning_buffer: string;
 }
 
 /** 以会话 id 键控的在跑流；新会话 started 前用空串占位。 */
@@ -315,6 +317,18 @@ export const useChatStore = create<ChatState>()((set, get) => {
     });
   }
 
+  function appendAssistantReasoning(node_id: string, text: string): void {
+    const node = get().node_index[node_id];
+    if (!node) {
+      return;
+    }
+    patchAssistantNode(node_id, {
+      reasoningContent: (node.reasoningContent ?? "") + text,
+      status: "streaming",
+      updatedAt: Date.now(),
+    });
+  }
+
   async function reloadSnapshot(): Promise<void> {
     const conversation_id = get().conversation_id;
     if (!conversation_id) {
@@ -328,12 +342,19 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       applySnapshot(snapshot);
       const stream = active_streams.get(conversation_id);
-      if (stream?.buffer) {
+      if (stream?.buffer || stream?.reasoning_buffer) {
         const buffered = stream.buffer;
+        const buffered_reasoning = stream.reasoning_buffer;
         stream.buffer = "";
+        stream.reasoning_buffer = "";
         const assistant_node_id = stream.assistant_node_id ?? get().assistant_node_id;
         if (assistant_node_id) {
-          appendAssistantText(assistant_node_id, buffered);
+          if (buffered_reasoning) {
+            appendAssistantReasoning(assistant_node_id, buffered_reasoning);
+          }
+          if (buffered) {
+            appendAssistantText(assistant_node_id, buffered);
+          }
         }
       }
       // 后端快照是「是否仍在生成」的唯一真相：断连标记据此增删。
@@ -368,6 +389,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return;
       }
       stream.buffer = "";
+      stream.reasoning_buffer = "";
       set({
         conversation_id: event.conversationId,
         assistant_node_id: event.assistantNodeId,
@@ -390,6 +412,15 @@ export const useChatStore = create<ChatState>()((set, get) => {
           return;
         }
         appendAssistantText(assistant_node_id, event.text);
+        break;
+      }
+      case "reasoningDelta": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id || !get().node_index[assistant_node_id]) {
+          stream.reasoning_buffer += event.text;
+          return;
+        }
+        appendAssistantReasoning(assistant_node_id, event.text);
         break;
       }
       case "toolCallStarted": {
@@ -465,6 +496,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         if (assistant_node_id) {
           patchAssistantNode(assistant_node_id, {
             content: event.content,
+            reasoningContent: event.reasoningContent,
             status: event.status,
             toolCalls: event.toolCalls,
             updatedAt: Date.now(),
@@ -515,6 +547,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       const stream = active_streams.get(conversation_id) ?? null;
       if (stream) {
         stream.buffer = "";
+        stream.reasoning_buffer = "";
       }
       const detached = detached_streams.get(conversation_id);
       set({
@@ -559,10 +592,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
             request_id: stream_after.request_id,
             assistant_node_id,
           });
-          if (assistant_node_id && stream_after.buffer) {
+          if (assistant_node_id && (stream_after.buffer || stream_after.reasoning_buffer)) {
             const buffered = stream_after.buffer;
+            const buffered_reasoning = stream_after.reasoning_buffer;
             stream_after.buffer = "";
-            appendAssistantText(assistant_node_id, buffered);
+            stream_after.reasoning_buffer = "";
+            if (buffered_reasoning) {
+              appendAssistantReasoning(assistant_node_id, buffered_reasoning);
+            }
+            if (buffered) {
+              appendAssistantText(assistant_node_id, buffered);
+            }
           }
         } else {
           // 以快照为唯一判据：activeRequestId 为空时必须无条件清掉断连标记并重算脉冲，
@@ -650,6 +690,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         conversation_id,
         assistant_node_id: null,
         buffer: "",
+        reasoning_buffer: "",
       };
       active_streams.set(key, stream);
       syncStreamState();
@@ -755,6 +796,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         conversation_id,
         assistant_node_id: null,
         buffer: "",
+        reasoning_buffer: "",
       };
       active_streams.set(conversation_id, stream);
       syncStreamState();

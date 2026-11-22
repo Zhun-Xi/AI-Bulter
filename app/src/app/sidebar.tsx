@@ -250,6 +250,7 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
               <IconButton
                 label="新建文件夹"
                 size="sm"
+                className="max-md:size-11"
                 onClick={() => {
                   setNewFolderName("");
                   setCreateFolderOpen(true);
@@ -636,7 +637,13 @@ function FolderGroup({
             <button
               type="button"
               aria-label={`文件夹操作：${folder.name}`}
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted opacity-0 hover:bg-canvas hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
+              className={cn(
+                "relative inline-flex size-5 shrink-0 items-center justify-center rounded text-muted",
+                "hover:bg-canvas hover:text-fg focus-visible:opacity-100 group-hover:opacity-100",
+                "opacity-0 max-md:opacity-100",
+                // 窄屏把触控热区扩到 44×44，视觉尺寸保持不变。
+                "max-md:after:absolute max-md:after:-inset-3 max-md:after:content-['']",
+              )}
             >
               <Ellipsis size={12} />
             </button>

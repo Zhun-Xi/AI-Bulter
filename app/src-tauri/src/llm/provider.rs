@@ -56,6 +56,8 @@ pub struct ChatRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderEvent {
     TextDelta(String),
+    /// 思考/推理增量；与正文分开累积，不进入最终回答。
+    ReasoningDelta(String),
     ToolCallDelta {
         index: usize,
         id: Option<String>,

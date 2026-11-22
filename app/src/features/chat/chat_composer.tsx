@@ -123,7 +123,8 @@ export function ChatComposer({
   }
 
   async function handlePick(): Promise<void> {
-    if (is_extracting) {
+    // 生成中不打开文件选择：本轮回复尚未结束，新附件无法发送。
+    if (is_extracting || is_generating) {
       return;
     }
     setExtracting(true);
@@ -359,8 +360,8 @@ export function ChatComposer({
           <button
             type="button"
             aria-label="添加附件"
-            title="添加附件"
-            disabled={is_extracting}
+            title={is_generating ? "生成中无法添加附件" : "添加附件"}
+            disabled={is_extracting || is_generating}
             onClick={() => void handlePick()}
             className={cn(
               "relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border transition-colors max-md:size-11",
@@ -368,7 +369,7 @@ export function ChatComposer({
               is_inverted
                 ? "border-[#3d4048] text-[#d5d8dd] hover:bg-white/10"
                 : "border-line text-muted hover:bg-canvas hover:text-fg",
-              is_extracting && "cursor-wait opacity-60",
+              (is_extracting || is_generating) && "cursor-not-allowed opacity-60",
             )}
           >
             {is_extracting ? <Loader2 size={15} className="animate-spin" /> : <Plus size={16} />}

@@ -154,6 +154,7 @@ mod tests {
             parent_id: parent_id.map(str::to_string),
             role: ChatRole::User,
             content: content.to_string(),
+            reasoning_content: String::new(),
             status: NodeStatus::Complete,
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,

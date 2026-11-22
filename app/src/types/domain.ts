@@ -71,6 +71,8 @@ export interface ConversationNode {
   parentId: string | null;
   role: ChatRole;
   content: string;
+  /** 思考/推理内容，与正文分开保存与展示；旧数据为空串。 */
+  reasoningContent: string;
   status: NodeStatus;
   /** 生成失败时的可读错误原因；其余状态为 null。 */
   errorMessage: string | null;
@@ -232,6 +234,7 @@ export type ChatStreamEvent =
       assistantNodeId: string;
     }
   | { type: "delta"; text: string }
+  | { type: "reasoningDelta"; text: string }
   | {
       type: "toolCallStarted";
       toolCallId: string;
@@ -254,5 +257,11 @@ export type ChatStreamEvent =
       errorMessage: string | null;
     }
   | { type: "contextCompacted"; kind: ContextCompactionKind; savedTokens: number }
-  | { type: "done"; status: NodeStatus; content: string; toolCalls: ToolCallView[] }
+  | {
+      type: "done";
+      status: NodeStatus;
+      content: string;
+      reasoningContent: string;
+      toolCalls: ToolCallView[];
+    }
   | { type: "error"; message: string };

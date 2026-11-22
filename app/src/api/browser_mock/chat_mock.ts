@@ -101,6 +101,7 @@ function patchNode(
   node_id: string,
   patch: {
     content?: string;
+    reasoningContent?: string;
     status?: NodeStatus;
     updatedAt?: number;
     toolCalls?: ToolCallView[];
@@ -119,6 +120,33 @@ function replaceToolCall(
   return tool_calls.map((call) =>
     call.id === tool_call_id ? { ...call, ...patch } : call,
   );
+}
+
+/** 先流式输出一小段思考内容，再输出正文；两者走独立事件、独立落库。 */
+async function streamReasoning(
+  record: MockConversationRecord,
+  assistant_node_id: string,
+  reasoning: string,
+  generation: MockGenerationHandle,
+  channel: MockEventChannel,
+): Promise<string> {
+  const chars = Array.from(reasoning);
+  let cursor = 0;
+  let accumulated = "";
+  while (cursor < chars.length && !generation.isStopped) {
+    const chunk = chars.slice(cursor, cursor + 12).join("");
+    cursor += 12;
+    if (chunk) {
+      accumulated += chunk;
+      emitEvent(channel, { type: "reasoningDelta", text: chunk });
+    }
+    await delay(40);
+  }
+  patchNode(record, assistant_node_id, {
+    reasoningContent: accumulated,
+    updatedAt: Date.now(),
+  });
+  return accumulated;
 }
 
 async function streamReply(
@@ -166,11 +194,18 @@ function finishGeneration(
   record: MockConversationRecord,
   status: NodeStatus,
   content: string,
+  reasoning_content: string,
   channel: MockEventChannel,
   tool_calls: ToolCallView[],
 ): void {
   persistConversationRecord(record);
-  emitEvent(channel, { type: "done", status, content, toolCalls: tool_calls });
+  emitEvent(channel, {
+    type: "done",
+    status,
+    content,
+    reasoningContent: reasoning_content,
+    toolCalls: tool_calls,
+  });
 }
 
 /** 触发条件只有两条：内置 Echo 已启用，且消息包含 echo（不区分大小写）。 */
@@ -360,6 +395,14 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
   const { record, assistant_node_id, prompt, request_id, generation, channel } = params;
   const tool_calls: ToolCallView[] = [];
   let reply = buildMockReply(prompt);
+  // 浏览器预览没有真实模型，用固定文本演示「思考与正文分开」的流式链路。
+  const reasoning = await streamReasoning(
+    record,
+    assistant_node_id,
+    "先理解用户的问题，再组织一个简洁准确的回答；如果涉及工具，需要先取得结果。",
+    generation,
+    channel,
+  );
 
   if (shouldRunEchoTool(prompt) && !generation.isStopped) {
     const outcome = await runEchoTool(
@@ -384,6 +427,7 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
         type: "done",
         status: "interrupted",
         content: "",
+        reasoningContent: reasoning,
         toolCalls: tool_calls,
       });
       return;
@@ -399,7 +443,7 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
     channel,
     tool_calls,
   );
-  finishGeneration(record, result.status, result.content, channel, tool_calls);
+  finishGeneration(record, result.status, result.content, reasoning, channel, tool_calls);
 }
 
 function createEmptyRecord(conversation_id: string, is_temp: boolean): MockConversationRecord {
