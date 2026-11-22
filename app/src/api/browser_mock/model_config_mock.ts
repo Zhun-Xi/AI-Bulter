@@ -281,6 +281,8 @@ async function listAvailableModels(args: MockArgs): Promise<string[]> {
     demo = ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"];
   } else if (base_url.includes("bigmodel.cn")) {
     demo = ["glm-4-plus", "glm-4-air", "glm-4-flash"];
+  } else if (base_url.includes("opencode.ai")) {
+    demo = ["glm-5.3", "kimi-k3", "deepseek-v4-flash"];
   } else if (base_url.includes("siliconflow.cn")) {
     demo = ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"];
   } else {

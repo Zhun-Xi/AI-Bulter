@@ -71,6 +71,15 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     reasoning_effort: "off",
   },
   {
+    id: "opencode_go",
+    label: "OpenCode Go",
+    base_url: "https://opencode.ai/zen/go/v1",
+    model: "glm-5.3",
+    context_window: 1048576,
+    reasoning_dialect: "none",
+    reasoning_effort: "off",
+  },
+  {
     id: CUSTOM_PROVIDER_ID,
     label: "自定义",
     base_url: "",
