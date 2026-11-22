@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Info, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Check, Info, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import type {
   ModelConfigExtraParam,
   ModelConfigInput,
@@ -28,6 +29,7 @@ import { EmptyState } from "@/shared/ui/empty_state";
 import { Button } from "@/shared/ui/button";
 import { TextInput } from "@/shared/ui/text_input";
 import { Switch } from "@/shared/ui/switch";
+import { cn } from "@/shared/lib/cn";
 import {
   Dialog,
   DialogBody,
@@ -884,17 +886,12 @@ function ModelConfigDialog({
                       : undefined
             }
           >
-            <TextInput
-              list="model-name-options"
+            <ModelNameCombobox
               value={form.model}
+              options={model_options}
               placeholder="例如：gpt-4o-mini"
-              onChange={(event) => updateField("model", event.target.value)}
+              onChange={(value) => updateField("model", value)}
             />
-            <datalist id="model-name-options">
-              {model_options.map((model) => (
-                <option key={model} value={model} />
-              ))}
-            </datalist>
           </FormField>
 
           <FormField
@@ -1112,6 +1109,142 @@ function FormField({
       {children}
       {hint ? <span className="text-[12px] text-muted">{hint}</span> : null}
       {error ? <span className="text-[12px] text-danger">{error}</span> : null}
+    </div>
+  );
+}
+
+/**
+ * 可自由输入的模型名下拉。
+ *
+ * 不使用原生 `datalist`：Chromium 在输入值命中某个候选时会把其余候选一并过滤掉，
+ * 导致「已获取 2 个候选」却只显示当前这一项。这里始终展示全部候选，
+ * 当前值只做选中高亮，输入框仍可任意编辑。
+ */
+function ModelNameCombobox({
+  value,
+  options,
+  placeholder,
+  onChange,
+}: {
+  value: string;
+  options: string[];
+  placeholder?: string;
+  onChange: (value: string) => void;
+}) {
+  const [is_open, setOpen] = useState(false);
+  const [active_index, setActiveIndex] = useState(-1);
+  const container_ref = useRef<HTMLDivElement>(null);
+  const has_options = options.length > 0;
+
+  useEffect(() => {
+    if (!is_open) {
+      return;
+    }
+    function handle_pointer_down(event: PointerEvent): void {
+      if (!container_ref.current?.contains(event.target as Node)) {
+        setOpen(false);
+        setActiveIndex(-1);
+      }
+    }
+    document.addEventListener("pointerdown", handle_pointer_down);
+    return () => document.removeEventListener("pointerdown", handle_pointer_down);
+  }, [is_open]);
+
+  function selectOption(option: string): void {
+    onChange(option);
+    setOpen(false);
+    setActiveIndex(-1);
+  }
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
+    if (!has_options) {
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setOpen(true);
+      setActiveIndex((previous) => (previous + 1) % options.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setOpen(true);
+      setActiveIndex((previous) =>
+        previous <= 0 ? options.length - 1 : previous - 1,
+      );
+    } else if (event.key === "Enter" && is_open && active_index >= 0) {
+      event.preventDefault();
+      selectOption(options[active_index]);
+    } else if (event.key === "Escape") {
+      setOpen(false);
+      setActiveIndex(-1);
+    }
+  }
+
+  return (
+    <div
+      ref={container_ref}
+      className="relative"
+      onBlur={(event) => {
+        if (!container_ref.current?.contains(event.relatedTarget as Node | null)) {
+          setOpen(false);
+          setActiveIndex(-1);
+        }
+      }}
+    >
+      <TextInput
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={is_open && has_options}
+        value={value}
+        placeholder={placeholder}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setOpen(true);
+          setActiveIndex(-1);
+        }}
+        onFocus={() => {
+          if (has_options) {
+            setOpen(true);
+          }
+        }}
+        onClick={() => {
+          if (has_options) {
+            setOpen(true);
+          }
+        }}
+        onKeyDown={handleKeyDown}
+      />
+      {is_open && has_options ? (
+        <ul
+          role="listbox"
+          className="absolute z-50 mt-1 max-h-56 w-full overflow-y-auto rounded-control border border-line bg-bg py-1 shadow-lg"
+        >
+          {options.map((option, index) => {
+            const is_selected = option === value;
+            const is_active = index === active_index;
+            return (
+              <li key={option} role="option" aria-selected={is_selected}>
+                <button
+                  type="button"
+                  // 防止点击候选项时输入框先失焦导致面板关闭。
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => selectOption(option)}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[13px] text-fg",
+                    is_active ? "bg-canvas" : "hover:bg-canvas",
+                    is_selected && "font-medium",
+                  )}
+                >
+                  <span className="truncate">{option}</span>
+                  {is_selected ? (
+                    <Check size={13} className="shrink-0 text-accent-fg" />
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
     </div>
   );
 }
