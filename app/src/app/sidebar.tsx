@@ -622,7 +622,7 @@ function FolderGroup({
         <button
           type="button"
           onClick={on_toggle}
-          className="flex min-w-0 flex-1 items-center gap-1 text-[10.5px] font-medium tracking-wide text-[#6f747c]"
+          className="flex min-w-0 flex-1 items-center gap-1 text-[10.5px] font-medium tracking-wide text-[#6f747c] max-md:min-h-11"
         >
           <ChevronRight
             size={11}

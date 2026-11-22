@@ -82,13 +82,39 @@ function extraParamValuePlaceholder(value_type: ModelExtraParamType): string {
   }
 }
 
+/** 会被厂商预设自动填充的字段。 */
+const AUTO_FILL_FIELDS = [
+  "name",
+  "base_url",
+  "model",
+  "context_window",
+  "reasoning_dialect",
+  "reasoning_effort",
+] as const;
+
+type AutoFillField = (typeof AUTO_FILL_FIELDS)[number];
+
+/** 记录用户是否亲自编辑过字段；不用值比对判断「自动值」。 */
+type FieldEditedState = Record<AutoFillField, boolean>;
+
+function isAutoFillField(key: string): key is AutoFillField {
+  return (AUTO_FILL_FIELDS as readonly string[]).includes(key);
+}
+
 /**
- * 判断字段是否仍是「空值或上一厂商的自动填充值」。
- * 只有这类字段允许被新厂商的预设覆盖，用户手填的内容必须保留。
+ * 编辑已有配置时，已保存的值视为用户数据（脏标记为真）；
+ * 新建时全部视为未编辑，可由预设填充。
  */
-function isAutoValue(current: string, auto: string | null): boolean {
-  const trimmed = current.trim();
-  return trimmed === "" || (auto !== null && trimmed === auto.trim());
+function createFieldEditedState(config: ModelConfigView | null): FieldEditedState {
+  const is_existing = config !== null;
+  return {
+    name: is_existing,
+    base_url: is_existing,
+    model: is_existing,
+    context_window: is_existing,
+    reasoning_dialect: is_existing,
+    reasoning_effort: is_existing,
+  };
 }
 
 interface ModelConfigFormState {
@@ -600,6 +626,9 @@ function ModelConfigDialog({
   const [form, setForm] = useState<ModelConfigFormState>(() =>
     createFormState(config, has_existing_configs),
   );
+  const [field_edited, setFieldEdited] = useState<FieldEditedState>(() =>
+    createFieldEditedState(config),
+  );
   const [errors, setErrors] = useState<ModelConfigFieldErrors>({});
   const [model_options, setModelOptions] = useState<string[]>([]);
   const [model_fetch_state, setModelFetchState] = useState<
@@ -609,6 +638,7 @@ function ModelConfigDialog({
   useEffect(() => {
     if (open) {
       setForm(createFormState(config, has_existing_configs));
+      setFieldEdited(createFieldEditedState(config));
       setErrors({});
       setModelOptions([]);
       setModelFetchState("idle");
@@ -659,65 +689,59 @@ function ModelConfigDialog({
 
   function handleProviderChange(provider_id: string): void {
     const preset = find_provider_preset(provider_id);
-    setForm((previous) => {
-      if (!preset) {
-        return { ...previous, provider_id };
-      }
-      const previous_preset = find_provider_preset(previous.provider_id);
-      const previous_base_url = previous_preset?.base_url ?? null;
-      const previous_model = previous_preset?.model ?? null;
-      const previous_name = previous_preset?.label ?? null;
-      const previous_context =
-        previous_preset?.context_window != null
-          ? String(previous_preset.context_window)
-          : String(DEFAULT_CONTEXT_WINDOW);
-      const previous_dialect = previous_preset?.reasoning_dialect ?? null;
-      const previous_effort = previous_preset?.reasoning_effort ?? null;
+    if (!preset) {
+      setForm((previous) => ({ ...previous, provider_id }));
+      return;
+    }
+    const previous_preset = find_provider_preset(form.provider_id);
+    const previous_name = previous_preset?.label ?? null;
+    // 切到自定义时，名称若仍是上一厂商预设名（或从未编辑）就一并清掉。
+    const should_clear_name =
+      preset.id === CUSTOM_PROVIDER_ID &&
+      (!field_edited.name ||
+        (previous_name !== null && form.name.trim() === previous_name.trim()));
 
+    setForm((previous) => {
       if (preset.id === CUSTOM_PROVIDER_ID) {
-        // 自定义不提供推荐值：只清掉上一厂商的自动填充，保留用户手填内容。
         return {
           ...previous,
           provider_id,
-          base_url: isAutoValue(previous.base_url, previous_base_url)
-            ? ""
-            : previous.base_url,
-          model: isAutoValue(previous.model, previous_model) ? "" : previous.model,
-          reasoning_dialect:
-            previous_dialect !== null && previous.reasoning_dialect === previous_dialect
-              ? "none"
-              : previous.reasoning_dialect,
-          reasoning_effort:
-            previous_effort !== null && previous.reasoning_effort === previous_effort
-              ? "off"
-              : previous.reasoning_effort,
+          name: should_clear_name ? "" : previous.name,
+          base_url: field_edited.base_url ? previous.base_url : "",
+          model: field_edited.model ? previous.model : "",
+          reasoning_dialect: field_edited.reasoning_dialect
+            ? previous.reasoning_dialect
+            : "none",
+          reasoning_effort: field_edited.reasoning_effort
+            ? previous.reasoning_effort
+            : "off",
         };
       }
 
       return {
         ...previous,
         provider_id,
-        // 名称、Base URL、模型名、上下文长度只覆盖仍为空或自动填充的字段。
-        name: isAutoValue(previous.name, previous_name) ? preset.label : previous.name,
-        base_url: isAutoValue(previous.base_url, previous_base_url)
-          ? preset.base_url
-          : previous.base_url,
-        model: isAutoValue(previous.model, previous_model) ? preset.model : previous.model,
+        // 脏标记是唯一判据：用户编辑过的字段一律保留，哪怕值恰好等于预设值。
+        name: field_edited.name ? previous.name : preset.label,
+        base_url: field_edited.base_url ? previous.base_url : preset.base_url,
+        model: field_edited.model ? previous.model : preset.model,
         context_window:
-          isAutoValue(previous.context_window, previous_context) &&
-          preset.context_window !== null
-            ? String(preset.context_window)
-            : previous.context_window,
-        reasoning_dialect:
-          previous_dialect !== null && previous.reasoning_dialect === previous_dialect
-            ? preset.reasoning_dialect
-            : previous.reasoning_dialect,
-        reasoning_effort:
-          previous_effort !== null && previous.reasoning_effort === previous_effort
-            ? preset.reasoning_effort
-            : previous.reasoning_effort,
+          field_edited.context_window || preset.context_window === null
+            ? previous.context_window
+            : String(preset.context_window),
+        reasoning_dialect: field_edited.reasoning_dialect
+          ? previous.reasoning_dialect
+          : preset.reasoning_dialect,
+        reasoning_effort: field_edited.reasoning_effort
+          ? previous.reasoning_effort
+          : preset.reasoning_effort,
       };
     });
+
+    if (should_clear_name) {
+      // 名称已被清空，恢复为「未编辑」，后续切厂商可重新自动填充。
+      setFieldEdited((previous) => ({ ...previous, name: false }));
+    }
     setErrors((previous) => {
       const next_errors = { ...previous };
       delete next_errors.name;
@@ -733,6 +757,10 @@ function ModelConfigDialog({
     value: ModelConfigFormState[Key],
   ): void {
     setForm((previous) => ({ ...previous, [key]: value }));
+    if (typeof key === "string" && isAutoFillField(key)) {
+      // 用户亲手改过该字段，后续切换厂商不得再覆盖。
+      setFieldEdited((previous) => ({ ...previous, [key]: true }));
+    }
     setErrors((previous) => {
       const next_errors = { ...previous };
       delete next_errors[key as ModelConfigField];
