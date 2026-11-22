@@ -189,6 +189,28 @@ pub fn update_node_after_stream(conn: &Connection, node: &ConversationNode) -> A
     Ok(())
 }
 
+/// 流式过程中节流写入已生成内容，只更新内容与时间，不改变节点状态。
+///
+/// 节点已经结束时（status 不再是 streaming）更新 0 行视为正常，不报错。
+pub fn update_streaming_node_content(
+    conn: &Connection,
+    conversation_id: &str,
+    node_id: &str,
+    content: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE conversation_nodes SET content = ?3, updated_at = ?4 \
+         WHERE id = ?2 AND conversation_id = ?1 AND status = 'streaming'",
+        params![
+            conversation_id,
+            node_id,
+            content,
+            crate::session::now_millis()
+        ],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

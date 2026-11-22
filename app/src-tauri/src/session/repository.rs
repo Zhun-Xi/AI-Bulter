@@ -38,6 +38,14 @@ pub trait ConversationRepo: Send + Sync {
     /// 流式结束后一次性回写节点内容与状态。
     fn save_node(&self, conversation_id: &str, node: &ConversationNode) -> AppResult<()>;
 
+    /// 流式过程中节流写入已生成内容；不改变节点状态，节点已结束时静默忽略。
+    fn update_streaming_node_content(
+        &self,
+        conversation_id: &str,
+        node_id: &str,
+        content: &str,
+    ) -> AppResult<()>;
+
     fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()>;
 
     fn load_snapshot(&self, conversation_id: &str) -> AppResult<ConversationSnapshot> {
@@ -140,6 +148,17 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
         })
     }
 
+    fn update_streaming_node_content(
+        &self,
+        conversation_id: &str,
+        node_id: &str,
+        content: &str,
+    ) -> AppResult<()> {
+        self.db.with_conn(|conn| {
+            node_store::update_streaming_node_content(conn, conversation_id, node_id, content)
+        })
+    }
+
     fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()> {
         self.db.with_conn(|conn| {
             conversation_store::rename_conversation_in_db(conn, conversation_id, title)
@@ -210,6 +229,16 @@ impl ConversationRepo for TempConversationRepo<'_> {
             node.status,
         )?;
         self.store.save_node(conversation_id, node)
+    }
+
+    fn update_streaming_node_content(
+        &self,
+        conversation_id: &str,
+        node_id: &str,
+        content: &str,
+    ) -> AppResult<()> {
+        self.store
+            .update_streaming_node_content(conversation_id, node_id, content)
     }
 
     fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()> {

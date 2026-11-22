@@ -9,7 +9,8 @@
 //! - 绝不在 `.await` 期间持有数据库连接；
 //! - 先释放生成槽位，再发终态事件。
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::json;
@@ -40,6 +41,10 @@ pub const MAX_TOOL_ROUNDS: usize = 8;
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// 传输层重试退避：最多 2 次，0.5s / 1.5s。
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
+/// 流式增量最短落库间隔；更频繁的 delta 先攒在内存里。
+const PARTIAL_FLUSH_INTERVAL: Duration = Duration::from_millis(500);
+/// 两次落库之间累计到该字节数时提前落库，避免长 delta 爆发时等待过久。
+const PARTIAL_FLUSH_BYTES: usize = 2048;
 
 /// 主循环需要的模型参数；`model_config_id` 与 `context_window` 供上下文压缩使用。
 #[derive(Debug, Clone)]
@@ -73,6 +78,124 @@ impl AgentEventSink for tauri::ipc::Channel<ChatStreamEvent> {
     }
 }
 
+/// 是否到达流式增量落库阈值。
+fn should_flush_streaming_partial(elapsed: Duration, pending_bytes: usize) -> bool {
+    elapsed >= PARTIAL_FLUSH_INTERVAL || pending_bytes >= PARTIAL_FLUSH_BYTES
+}
+
+#[derive(Debug)]
+struct PartialStreamState {
+    /// 本次生成累计的全部可见文本（跨工具轮次），与前端拼接 delta 的口径一致。
+    accumulated: String,
+    pending_bytes: usize,
+    last_flush: Instant,
+    writes: u64,
+}
+
+/// 在事件出口上挂载节流落库：delta 先累加，按时间/字节阈值写入 streaming 节点。
+///
+/// 写入失败只记日志、不打断生成，后续 delta 会再次尝试。
+struct PersistingSink<'a> {
+    inner: &'a dyn AgentEventSink,
+    state: &'a AppState,
+    conversation_id: String,
+    node_id: String,
+    partial: Mutex<PartialStreamState>,
+}
+
+impl<'a> PersistingSink<'a> {
+    fn new(
+        state: &'a AppState,
+        conversation_id: &str,
+        node_id: &str,
+        inner: &'a dyn AgentEventSink,
+    ) -> Self {
+        Self {
+            inner,
+            state,
+            conversation_id: conversation_id.to_string(),
+            node_id: node_id.to_string(),
+            partial: Mutex::new(PartialStreamState {
+                accumulated: String::new(),
+                pending_bytes: 0,
+                last_flush: Instant::now(),
+                writes: 0,
+            }),
+        }
+    }
+
+    fn flush(
+        state: &AppState,
+        conversation_id: &str,
+        node_id: &str,
+        partial: &mut PartialStreamState,
+    ) {
+        if partial.pending_bytes == 0 {
+            return;
+        }
+        let result = with_conversation_repo(state, conversation_id, |repo| {
+            repo.update_streaming_node_content(
+                conversation_id,
+                node_id,
+                &partial.accumulated,
+            )
+        });
+        match result {
+            Ok(()) => {
+                partial.last_flush = Instant::now();
+                partial.pending_bytes = 0;
+                partial.writes += 1;
+            }
+            Err(err) => tracing::warn!(
+                conversation_id = %conversation_id,
+                node_id = %node_id,
+                error = %err,
+                "流式增量落库失败，将在下个阈值重试"
+            ),
+        }
+    }
+
+    /// 刷出剩余内容并返回（累计文本, 实际写入次数）。
+    fn finish(self) -> (String, u64) {
+        let mut partial = self
+            .partial
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::flush(
+            self.state,
+            &self.conversation_id,
+            &self.node_id,
+            &mut partial,
+        );
+        (partial.accumulated, partial.writes)
+    }
+}
+
+impl AgentEventSink for PersistingSink<'_> {
+    fn emit(&self, event: ChatStreamEvent) {
+        if let ChatStreamEvent::Delta { text } = &event {
+            if !text.is_empty() {
+                let mut partial = self
+                    .partial
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                partial.accumulated.push_str(text);
+                partial.pending_bytes += text.len();
+                if should_flush_streaming_partial(partial.last_flush.elapsed(), partial.pending_bytes)
+                {
+                    Self::flush(
+                        self.state,
+                        &self.conversation_id,
+                        &self.node_id,
+                        &mut partial,
+                    );
+                }
+            }
+        }
+        self.inner.emit(event);
+    }
+}
+
 pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
     let AgentRun {
         state,
@@ -86,6 +209,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
     } = run;
 
     let registry = build_tool_registry(state).await;
+    let persisting = PersistingSink::new(state, &conversation_id, &node.id, sink);
     let outcome = drive_agent(
         state,
         provider,
@@ -93,12 +217,20 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         &request_id,
         &model,
         &cancel,
-        sink,
+        &persisting,
         &registry,
     )
     .await;
 
-    node.content = outcome.content.clone();
+    // 增量落库覆盖了跨轮次的全部可见文本；没有 delta 时退回本轮结果。
+    let (partial_content, partial_writes) = persisting.finish();
+    let final_content = if partial_content.is_empty() {
+        outcome.content.clone()
+    } else {
+        partial_content
+    };
+
+    node.content = final_content.clone();
     node.status = outcome.status;
     node.updated_at = now_millis();
     node.tool_calls = outcome.tool_calls.clone();
@@ -118,6 +250,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         request_id = %request_id,
         status = outcome.status.as_str(),
         tool_calls = outcome.tool_calls.len(),
+        partial_writes,
         "生成结束"
     );
 
@@ -125,7 +258,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         state,
         &request_id,
         outcome.status,
-        outcome.content,
+        final_content,
         outcome.failure,
         &outcome.tool_calls,
         sink,
