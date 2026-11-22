@@ -641,8 +641,10 @@ function FolderGroup({
                 "relative inline-flex size-5 shrink-0 items-center justify-center rounded text-muted",
                 "hover:bg-canvas hover:text-fg focus-visible:opacity-100 group-hover:opacity-100",
                 "opacity-0 max-md:opacity-100",
-                // 窄屏把触控热区扩到 44×44，视觉尺寸保持不变。
-                "max-md:after:absolute max-md:after:-inset-3 max-md:after:content-['']",
+                // 窄屏宽度直接占满 44px，热区只向上下扩展；
+                // 横向不越界，避免压住左侧标题按钮的点击区。
+                "max-md:w-11",
+                "max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-3 max-md:after:content-['']",
               )}
             >
               <Ellipsis size={12} />
