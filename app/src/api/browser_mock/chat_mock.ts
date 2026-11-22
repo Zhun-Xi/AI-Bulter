@@ -1,5 +1,6 @@
 import { generateId } from "@/shared/lib/id";
 import type {
+  ConversationAttachment,
   NodeStatus,
   ToolApprovalDecision,
   ToolApprovalRequest,
@@ -414,6 +415,7 @@ function createEmptyRecord(conversation_id: string, is_temp: boolean): MockConve
       lastMessageAt: now,
       createdAt: now,
       updatedAt: now,
+      folderId: null,
     },
     nodes: [],
     activeNodeId: null,
@@ -422,10 +424,19 @@ function createEmptyRecord(conversation_id: string, is_temp: boolean): MockConve
 
 async function handleSendMessage(args: MockArgs): Promise<void> {
   const existing_id = readOptionalString(args, "conversationId");
-  const content = readString(args, "content").trim();
   const request_id = readString(args, "requestId");
   const is_temp = Boolean(args.isTemp);
   const channel = readEventChannel(args);
+  const attachments = Array.isArray(args.attachments)
+    ? (args.attachments as ConversationAttachment[])
+    : [];
+  let content = (readOptionalString(args, "content") ?? "").trim();
+  if (!content && attachments.length === 0) {
+    throw createMockError("invalidInput", "消息内容不能为空");
+  }
+  if (!content) {
+    content = "请阅读以下附件内容。";
+  }
 
   // 校验顺序与桌面端一致：内容 → 会话存在 → 模型可用 → 非生成中。
   const target_id = existing_id ?? (is_temp ? generateTempId() : generateId());
@@ -438,6 +449,7 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
   try {
     ensureNotStreaming(record);
     const user_node = appendMessageRecord(record, "user", content, "complete");
+    user_node.attachments = attachments.map(({ name, text }) => ({ name, text }));
     const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
     renameDefaultTitle(record, content);
     refreshConversationSummary(record);

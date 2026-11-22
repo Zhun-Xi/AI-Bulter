@@ -15,7 +15,7 @@ use crate::llm::provider::ChatProvider;
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::conversation_tree;
 use crate::store::model_config_store;
-use crate::store::models::ConversationNode;
+use crate::store::models::{ConversationAttachment, ConversationNode};
 use crate::store::tool_approval_store;
 
 use super::conversation::rename_default_conversation_title;
@@ -85,10 +85,16 @@ pub async fn send_message(
     is_temp: Option<bool>,
     on_event: Channel<ChatStreamEvent>,
     model_config_id: Option<String>,
+    attachments: Option<Vec<ConversationAttachment>>,
 ) -> AppResult<()> {
-    let content = content.trim().to_string();
-    if content.is_empty() {
+    let mut content = content.trim().to_string();
+    let attachments = normalize_attachments(attachments)?;
+    if content.is_empty() && attachments.is_empty() {
         return Err(AppError::InvalidInput("消息内容不能为空".into()));
+    }
+    if content.is_empty() {
+        // 仅附件也必须有可展示的正文，保证标题、预览与消息气泡一致。
+        content = "请阅读以下附件内容。".to_string();
     }
     let app_state = state.inner();
     let is_temp = is_temp.unwrap_or(false);
@@ -119,6 +125,7 @@ pub async fn send_message(
         &target_id,
         is_temp,
         &content,
+        &attachments,
     );
     let (conversation_id, user_node, assistant_node) = match prepared {
         Ok(value) => value,
@@ -162,6 +169,45 @@ pub async fn send_message(
     result
 }
 
+/// 单条消息最多携带的附件数量与提取文本总字符上限。
+const MAX_ATTACHMENTS: usize = 10;
+const MAX_ATTACHMENT_TOTAL_CHARS: usize = 400_000;
+
+fn normalize_attachments(
+    attachments: Option<Vec<ConversationAttachment>>,
+) -> AppResult<Vec<ConversationAttachment>> {
+    let normalized: Vec<ConversationAttachment> = attachments
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut attachment| {
+            attachment.name = attachment.name.trim().to_string();
+            attachment.text = attachment.text.trim().to_string();
+            if attachment.name.is_empty() && attachment.text.is_empty() {
+                return None;
+            }
+            if attachment.name.is_empty() {
+                attachment.name = "未命名附件".into();
+            }
+            Some(attachment)
+        })
+        .collect();
+    if normalized.len() > MAX_ATTACHMENTS {
+        return Err(AppError::InvalidInput(format!(
+            "单条消息最多携带 {MAX_ATTACHMENTS} 个附件"
+        )));
+    }
+    let total_chars: usize = normalized
+        .iter()
+        .map(|attachment| attachment.text.chars().count())
+        .sum();
+    if total_chars > MAX_ATTACHMENT_TOTAL_CHARS {
+        return Err(AppError::InvalidInput(format!(
+            "附件文本总长度不能超过 {MAX_ATTACHMENT_TOTAL_CHARS} 字"
+        )));
+    }
+    Ok(normalized)
+}
+
 /// 会话不存在时由后端创建：持久化会话与临时会话都只在此处落库。
 fn prepare_send_exchange(
     state: &AppState,
@@ -169,16 +215,17 @@ fn prepare_send_exchange(
     target_id: &str,
     is_temp: bool,
     content: &str,
+    attachments: &[ConversationAttachment],
 ) -> AppResult<(String, ConversationNode, ConversationNode)> {
     if let Some(conversation_id) = existing_id {
         return with_conversation_repo(state, conversation_id, |repo| {
             let (user, assistant, _context) =
-                conversation_tree::append_exchange(repo, conversation_id, content)?;
+                conversation_tree::append_exchange(repo, conversation_id, content, attachments)?;
             Ok((conversation_id.to_string(), user, assistant))
         });
     }
 
-    let (user, assistant) = conversation_tree::prepare_exchange(target_id, content);
+    let (user, assistant) = conversation_tree::prepare_exchange(target_id, content, attachments);
     let nodes = vec![user.clone(), assistant.clone()];
     let derived_title = crate::session::derive_title_from_content(content);
     let title = if derived_title.is_empty() {

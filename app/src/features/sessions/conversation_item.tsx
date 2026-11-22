@@ -3,7 +3,10 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowUpRight,
+  Check,
   Ellipsis,
+  Folder,
+  FolderInput,
   Pencil,
   Pin,
   PinOff,
@@ -50,6 +53,8 @@ export function ConversationItem({
   const remove = useSessionStore((state) => state.remove);
   const togglePin = useSessionStore((state) => state.togglePin);
   const convertTemp = useSessionStore((state) => state.convertTemp);
+  const folders = useSessionStore((state) => state.folders);
+  const moveToFolder = useSessionStore((state) => state.moveToFolder);
   // 后台生成标记：按会话键控，允许多个会话同时生成。
   const is_generating = useChatStore((state) =>
     state.generating_conversation_ids.includes(conversation.id),
@@ -58,6 +63,7 @@ export function ConversationItem({
   const [is_menu_open, setMenuOpen] = useState(false);
   const [is_rename_open, setRenameOpen] = useState(false);
   const [is_delete_open, setDeleteOpen] = useState(false);
+  const [is_move_open, setMoveOpen] = useState(false);
   const [title_draft, setTitleDraft] = useState(conversation.title);
   const long_press_timer = useRef<number | null>(null);
   const suppress_click = useRef(false);
@@ -136,6 +142,12 @@ export function ConversationItem({
     const new_id = await convertTemp(conversation.id);
     if (new_id) {
       navigate(`/chat/${new_id}`);
+    }
+  }
+
+  async function handleMoveToFolder(folder_id: string | null): Promise<void> {
+    if (await moveToFolder(conversation.id, folder_id)) {
+      setMoveOpen(false);
     }
   }
 
@@ -219,6 +231,12 @@ export function ConversationItem({
               {conversation.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
               {conversation.isPinned ? "取消置顶" : "置顶"}
             </DropdownMenuItem>
+            {!conversation.isTemp ? (
+              <DropdownMenuItem onSelect={() => setMoveOpen(true)}>
+                <FolderInput size={14} />
+                移动到文件夹
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuSeparator className="my-1 h-px bg-line" />
             <DropdownMenuItem tone="danger" onSelect={() => setDeleteOpen(true)}>
               <Trash size={14} />
@@ -270,6 +288,57 @@ export function ConversationItem({
             </Button>
             <Button variant="danger" onClick={() => void handleDelete()}>
               删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={is_move_open} onOpenChange={setMoveOpen}>
+        <DialogContent>
+          <DialogHeader
+            title="移动到文件夹"
+            description="选择「不归类」可把会话移回“最近”。"
+          />
+          <div className="flex max-h-[320px] flex-col gap-1 overflow-y-auto py-1">
+            <button
+              type="button"
+              onClick={() => void handleMoveToFolder(null)}
+              className={cn(
+                "flex items-center gap-2 rounded-control px-2.5 py-2 text-left text-[13px] text-fg hover:bg-canvas",
+                conversation.folderId === null && "font-medium",
+              )}
+            >
+              <Folder size={14} className="text-muted" />
+              <span className="flex-1">不归类</span>
+              {conversation.folderId === null ? (
+                <Check size={14} className="text-accent" />
+              ) : null}
+            </button>
+            {folders.map((folder) => (
+              <button
+                key={folder.id}
+                type="button"
+                onClick={() => void handleMoveToFolder(folder.id)}
+                className={cn(
+                  "flex items-center gap-2 rounded-control px-2.5 py-2 text-left text-[13px] text-fg hover:bg-canvas",
+                  conversation.folderId === folder.id && "font-medium",
+                )}
+              >
+                <Folder size={14} className="text-muted" />
+                <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                {conversation.folderId === folder.id ? (
+                  <Check size={14} className="text-accent" />
+                ) : null}
+              </button>
+            ))}
+            {folders.length === 0 ? (
+              <p className="px-2.5 py-2 text-[12px] text-muted">
+                还没有文件夹，可在侧栏新建。
+              </p>
+            ) : null}
+          </div>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setMoveOpen(false)}>
+              取消
             </Button>
           </DialogFooter>
         </DialogContent>

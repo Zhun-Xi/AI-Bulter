@@ -148,6 +148,15 @@ pub struct ToolApprovalRequest {
     pub arguments_json: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationAttachment {
+    /// 原始文件名，仅用于展示与提示词标题。
+    pub name: String,
+    /// 提取后的纯文本；权威副本随用户节点持久化。
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationNode {
@@ -160,6 +169,9 @@ pub struct ConversationNode {
     pub origin: NodeOrigin,
     pub copied_from_node_id: Option<String>,
     pub tool_calls: Vec<ToolCallView>,
+    /// 用户消息携带的文件提取文本；其他角色恒为空。
+    #[serde(default)]
+    pub attachments: Vec<ConversationAttachment>,
     /// 生成失败时的可读错误，持久化后重启仍可展示（由 `generation_meta.error` 派生）。
     pub error_message: Option<String>,
     /// 仅内部使用（记录失败原因等），不随 IPC 暴露给前端。
@@ -181,6 +193,19 @@ pub struct ConversationSummary {
     /// 会话是否已有消息，由后端统一判定，前端不再自行推导。
     pub has_messages: bool,
     pub last_message_at: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// 所属文件夹；`None` 表示未归类。
+    #[serde(default)]
+    pub folder_id: Option<String>,
+}
+
+/// 单层会话文件夹。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationFolder {
+    pub id: String,
+    pub name: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -286,6 +311,7 @@ mod tests {
             origin: NodeOrigin::EditedCopy,
             copied_from_node_id: Some("n0".into()),
             tool_calls: vec![],
+            attachments: vec![],
             error_message: None,
             generation_meta: serde_json::json!({}),
             created_at: 1,
@@ -361,6 +387,7 @@ mod tests {
                 last_message_at: 0,
                 created_at: 0,
                 updated_at: 0,
+                folder_id: None,
             },
             nodes: Vec::new(),
             active_node_id: None,

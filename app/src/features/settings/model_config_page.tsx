@@ -2,8 +2,15 @@ import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Info, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import type { ModelConfigInput, ModelConfigView } from "@/types/domain";
+import { listAvailableModels } from "@/api/model_config_api";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { useAppStore } from "@/stores/app_store";
+import {
+  CUSTOM_PROVIDER_ID,
+  MODEL_PROVIDER_PRESETS,
+  find_provider_preset,
+  find_provider_preset_by_base_url,
+} from "@/shared/lib/model_provider_presets";
 import { SectionHeader } from "@/shared/ui/section_header";
 import { EmptyState } from "@/shared/ui/empty_state";
 import { Button } from "@/shared/ui/button";
@@ -22,6 +29,7 @@ const DEFAULT_CONTEXT_WINDOW = 65536;
 const MIN_CONTEXT_WINDOW = 1024;
 
 interface ModelConfigFormState {
+  provider_id: string;
   name: string;
   base_url: string;
   model: string;
@@ -49,6 +57,7 @@ function createFormState(
 ): ModelConfigFormState {
   if (!config) {
     return {
+      provider_id: CUSTOM_PROVIDER_ID,
       name: "",
       base_url: "",
       model: "",
@@ -60,6 +69,7 @@ function createFormState(
     };
   }
   return {
+    provider_id: find_provider_preset_by_base_url(config.baseUrl)?.id ?? CUSTOM_PROVIDER_ID,
     name: config.name,
     base_url: config.baseUrl,
     model: config.model,
@@ -490,13 +500,88 @@ function ModelConfigDialog({
     createFormState(config, has_existing_configs),
   );
   const [errors, setErrors] = useState<ModelConfigFieldErrors>({});
+  const [model_options, setModelOptions] = useState<string[]>([]);
+  const [model_fetch_state, setModelFetchState] = useState<
+    "idle" | "loading" | "error"
+  >("idle");
 
   useEffect(() => {
     if (open) {
       setForm(createFormState(config, has_existing_configs));
       setErrors({});
+      setModelOptions([]);
+      setModelFetchState("idle");
     }
   }, [open, config, has_existing_configs]);
+
+  // Base URL 稳定 800ms 后尝试拉取候选模型；失败只提示可手填，不打断保存。
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const base_url = form.base_url.trim();
+    if (!/^https?:\/\/[^/]/i.test(base_url)) {
+      setModelOptions([]);
+      setModelFetchState("idle");
+      return;
+    }
+    let cancelled = false;
+    setModelOptions([]);
+    setModelFetchState("loading");
+    const timer = window.setTimeout(() => {
+      listAvailableModels({
+        baseUrl: base_url,
+        apiKey: form.api_key.trim() || null,
+        configId: config?.id ?? null,
+      })
+        .then((models) => {
+          if (cancelled) {
+            return;
+          }
+          setModelOptions(models.slice(0, 100));
+          setModelFetchState("idle");
+        })
+        .catch(() => {
+          if (cancelled) {
+            return;
+          }
+          setModelOptions([]);
+          setModelFetchState("error");
+        });
+    }, 800);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, form.base_url, form.api_key, config?.id]);
+
+  function handleProviderChange(provider_id: string): void {
+    const preset = find_provider_preset(provider_id);
+    setForm((previous) => {
+      if (!preset || preset.id === CUSTOM_PROVIDER_ID) {
+        return { ...previous, provider_id };
+      }
+      return {
+        ...previous,
+        provider_id,
+        name: previous.name.trim() ? previous.name : preset.label,
+        base_url: preset.base_url,
+        model: preset.model,
+        context_window:
+          preset.context_window !== null
+            ? String(preset.context_window)
+            : previous.context_window,
+      };
+    });
+    setErrors((previous) => {
+      const next_errors = { ...previous };
+      delete next_errors.name;
+      delete next_errors.base_url;
+      delete next_errors.model;
+      delete next_errors.context_window;
+      return next_errors;
+    });
+  }
 
   function updateField<Key extends keyof ModelConfigFormState>(
     key: Key,
@@ -537,6 +622,23 @@ function ModelConfigDialog({
           description="API Key 仅写入系统钥匙串，保存后界面只显示是否已配置。"
         />
         <DialogBody>
+          <FormField
+            label="厂商"
+            hint="选择厂商会自动填入推荐参数，仍可修改；自定义则全部手动填写。"
+          >
+            <select
+              value={form.provider_id}
+              onChange={(event) => handleProviderChange(event.target.value)}
+              className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-accent/60 focus:outline-none focus:ring-3 focus:ring-accent/10"
+            >
+              {MODEL_PROVIDER_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </FormField>
+
           <FormField label="名称" error={errors.name}>
             <TextInput
               value={form.name}
@@ -558,12 +660,30 @@ function ModelConfigDialog({
             />
           </FormField>
 
-          <FormField label="模型名" error={errors.model}>
+          <FormField
+            label="模型名"
+            error={errors.model}
+            hint={
+              model_fetch_state === "loading"
+                ? "正在获取模型列表…"
+                : model_fetch_state === "error"
+                  ? "无法自动获取模型列表，可手动填写"
+                  : model_options.length > 0
+                    ? `已获取 ${model_options.length} 个候选，仍可手动填写`
+                    : undefined
+            }
+          >
             <TextInput
+              list="model-name-options"
               value={form.model}
               placeholder="例如：gpt-4o-mini"
               onChange={(event) => updateField("model", event.target.value)}
             />
+            <datalist id="model-name-options">
+              {model_options.map((model) => (
+                <option key={model} value={model} />
+              ))}
+            </datalist>
           </FormField>
 
           <FormField

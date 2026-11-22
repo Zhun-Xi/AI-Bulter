@@ -573,6 +573,7 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            attachments: vec![],
             error_message: None,
             generation_meta: serde_json::json!({}),
             created_at: 0,

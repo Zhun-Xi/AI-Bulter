@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { AlertCircle, Menu } from "lucide-react";
-import type { ModelConfigView } from "@/types/domain";
+import type { ConversationAttachment, ModelConfigView } from "@/types/domain";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
 import { EmptyState } from "@/shared/ui/empty_state";
@@ -23,6 +23,7 @@ interface ComposerBindingProps {
   configs: ModelConfigView[];
   selected_config_id: string | null;
   on_select_config: (config_id: string) => void;
+  on_manage_configs: () => void;
 }
 
 /** 对话页：空态主视觉、会话加载、模型选择与生成操作编排。 */
@@ -151,18 +152,27 @@ export function ChatPage() {
     configs,
     selected_config_id,
     on_select_config: setSelectedConfigId,
+    on_manage_configs: () => navigate("/settings/model"),
   };
 
-  async function handleSend(content: string): Promise<boolean> {
+  async function handleSend(
+    content: string,
+    attachments: ConversationAttachment[],
+  ): Promise<boolean> {
     return sendMessage(content, {
       modelConfigId: selected_config_id,
+      attachments,
     });
   }
 
-  async function handleStartConversation(content: string): Promise<boolean> {
+  async function handleStartConversation(
+    content: string,
+    attachments: ConversationAttachment[],
+  ): Promise<boolean> {
     return useChatStore.getState().sendMessage(content, {
       isTemp: draft_mode === "temp",
       modelConfigId: selected_config_id,
+      attachments,
     });
   }
 
@@ -289,7 +299,10 @@ function ChatHero({
   on_draft_change,
   is_inverted = false,
 }: {
-  on_send: (content: string) => boolean | Promise<boolean>;
+  on_send: (
+    content: string,
+    attachments: ConversationAttachment[],
+  ) => boolean | Promise<boolean>;
   binding: ComposerBindingProps;
   draft_text?: string;
   on_draft_change?: (text: string) => void;

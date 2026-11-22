@@ -1,5 +1,9 @@
 import { invokeCommand, invokeStreamingCommand } from "@/api/transport";
-import type { ChatStreamEvent, ToolApprovalDecision } from "@/types/domain";
+import type {
+  ChatStreamEvent,
+  ConversationAttachment,
+  ToolApprovalDecision,
+} from "@/types/domain";
 
 export interface SendMessageParams {
   /** 为空时由后端创建会话并回传真实 id。 */
@@ -10,6 +14,8 @@ export interface SendMessageParams {
   isTemp?: boolean;
   /** 本次请求使用的模型配置；为空时后端使用默认配置。 */
   modelConfigId?: string | null;
+  /** 随消息发送的文件提取文本。 */
+  attachments?: ConversationAttachment[];
   onEvent: (event: ChatStreamEvent) => void;
 }
 
@@ -29,7 +35,7 @@ export interface ResolveToolApprovalParams {
 }
 
 export function sendMessage(params: SendMessageParams): Promise<void> {
-  const { onEvent, modelConfigId, isTemp, ...rest } = params;
+  const { onEvent, modelConfigId, isTemp, attachments, ...rest } = params;
   return invokeStreamingCommand(
     "send_message",
     {
@@ -37,6 +43,7 @@ export function sendMessage(params: SendMessageParams): Promise<void> {
       conversationId: rest.conversationId ?? null,
       isTemp: Boolean(isTemp),
       modelConfigId: modelConfigId ?? null,
+      attachments: attachments ?? null,
     },
     onEvent,
   );

@@ -4,10 +4,12 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
-use super::models::{ChatRole, ConversationNode, NodeOrigin, NodeStatus, ToolCallView};
+use super::models::{
+    ChatRole, ConversationAttachment, ConversationNode, NodeOrigin, NodeStatus, ToolCallView,
+};
 
 const NODE_COLUMNS: &str = "id, conversation_id, parent_id, role, content, status, origin, \
-    copied_from_node_id, tool_calls, generation_meta, created_at, updated_at, seq";
+    copied_from_node_id, tool_calls, generation_meta, created_at, updated_at, seq, attachments";
 
 fn invalid_text(index: usize, column: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidColumnType(index, column.to_string(), rusqlite::types::Type::Text)
@@ -19,6 +21,7 @@ fn map_node(row: &Row<'_>) -> rusqlite::Result<ConversationNode> {
     let origin_text: String = row.get(6)?;
     let tool_calls_text: String = row.get(8)?;
     let generation_meta_text: String = row.get(9)?;
+    let attachments_text: String = row.get(13)?;
     let generation_meta: serde_json::Value =
         serde_json::from_str(&generation_meta_text).unwrap_or_else(|_| serde_json::json!({}));
     let error_message = generation_meta
@@ -35,6 +38,8 @@ fn map_node(row: &Row<'_>) -> rusqlite::Result<ConversationNode> {
         origin: NodeOrigin::from_db(&origin_text).ok_or_else(|| invalid_text(6, "origin"))?,
         copied_from_node_id: row.get(7)?,
         tool_calls: serde_json::from_str::<Vec<ToolCallView>>(&tool_calls_text).unwrap_or_default(),
+        attachments: serde_json::from_str::<Vec<ConversationAttachment>>(&attachments_text)
+            .unwrap_or_default(),
         error_message,
         generation_meta,
         created_at: row.get(10)?,
@@ -51,11 +56,13 @@ pub fn insert_nodes_in_tx(
     let mut stmt = tx.prepare(
         "INSERT INTO conversation_nodes \
          (id, conversation_id, parent_id, role, content, status, origin, copied_from_node_id, \
-          tool_calls, generation_meta, created_at, updated_at, seq) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+          tool_calls, generation_meta, created_at, updated_at, seq, attachments) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     for node in nodes {
         let tool_calls = serde_json::to_string(&node.tool_calls).unwrap_or_else(|_| "[]".into());
+        let attachments =
+            serde_json::to_string(&node.attachments).unwrap_or_else(|_| "[]".into());
         let generation_meta = node.generation_meta.to_string();
         stmt.execute(params![
             node.id,
@@ -71,6 +78,7 @@ pub fn insert_nodes_in_tx(
             node.created_at,
             node.updated_at,
             node.seq,
+            attachments,
         ])?;
     }
     Ok(())
@@ -243,6 +251,10 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            attachments: vec![ConversationAttachment {
+                name: "a.txt".into(),
+                text: "hello".into(),
+            }],
             error_message: None,
             generation_meta: serde_json::json!({ "error": "网络中断" }),
             created_at: now_millis(),
@@ -265,8 +277,11 @@ mod tests {
             .expect("节点应存在");
         assert_eq!(stored.error_message.as_deref(), Some("网络中断"));
         assert_eq!(stored.generation_meta["error"], "网络中断");
+        assert_eq!(stored.attachments[0].name, "a.txt");
+        assert_eq!(stored.attachments[0].text, "hello");
 
         let value = serde_json::to_value(&stored).expect("序列化失败");
         assert_eq!(value["errorMessage"], "网络中断");
+        assert_eq!(value["attachments"][0]["name"], "a.txt");
     }
 }

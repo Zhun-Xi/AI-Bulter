@@ -203,8 +203,36 @@ async function testModelConfig(config_id: string): Promise<TestModelResult> {
   };
 }
 
+// 浏览器预览不做真实跨域请求，按 Base URL 返回稳定的演示候选。
+async function listAvailableModels(args: MockArgs): Promise<string[]> {
+  const base_url = readString(args, "baseUrl").trim();
+  validateBaseUrl(base_url);
+  await new Promise((resolve) => {
+    window.setTimeout(resolve, 200);
+  });
+  let demo: string[];
+  if (base_url.includes("deepseek.com")) {
+    demo = ["deepseek-chat", "deepseek-reasoner"];
+  } else if (base_url.includes("dashscope.aliyuncs.com")) {
+    demo = ["qwen-plus", "qwen-max", "qwen-turbo"];
+  } else if (base_url.includes("moonshot.cn")) {
+    demo = ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"];
+  } else if (base_url.includes("bigmodel.cn")) {
+    demo = ["glm-4-plus", "glm-4-air", "glm-4-flash"];
+  } else if (base_url.includes("siliconflow.cn")) {
+    demo = ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"];
+  } else {
+    demo = ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"];
+  }
+  const existing = loadMockDatabase()
+    .model_configs.map((config) => config.model)
+    .filter(Boolean);
+  return Array.from(new Set([...demo, ...existing])).sort();
+}
+
 export const model_config_command_handlers: Record<string, MockHandler> = {
   list_model_configs: () => listModelConfigs(),
+  list_available_models: (args) => listAvailableModels(args),
   save_model_config: (args) => saveModelConfig(parseInput(args)),
   delete_model_config: (args) => {
     deleteModelConfig(readString(args, "configId"));

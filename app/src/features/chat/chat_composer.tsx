@@ -1,8 +1,33 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, History, Lightbulb, ListTodo, PenLine, Square } from "lucide-react";
-import type { ModelConfigView } from "@/types/domain";
+import {
+  ArrowUp,
+  FileText,
+  History,
+  Lightbulb,
+  ListTodo,
+  Loader2,
+  PenLine,
+  Plus,
+  Square,
+  X,
+} from "lucide-react";
+import type {
+  ConversationAttachment,
+  DocumentPickResult,
+  ModelConfigView,
+  UploadedDocument,
+} from "@/types/domain";
+import { isTauriEnv } from "@/api/transport";
+import {
+  extract_document_paths,
+  pick_documents,
+  read_browser_files,
+} from "@/api/document_api";
 import { cn } from "@/shared/lib/cn";
+import { useAppStore } from "@/stores/app_store";
 import { ModelSelector } from "./model_selector";
+
+const MAX_ATTACHMENT_COUNT = 10;
 
 interface ComposerSuggestion {
   label: string;
@@ -19,12 +44,16 @@ const SUGGESTIONS: ComposerSuggestion[] = [
 
 export interface ChatComposerProps {
   is_generating: boolean;
-  /** 返回 `false` 表示发送失败，此时会把内容回填到输入框。 */
-  on_send: (content: string) => boolean | Promise<boolean>;
+  /** 返回 `false` 表示发送失败，此时会把内容与附件回填。 */
+  on_send: (
+    content: string,
+    attachments: ConversationAttachment[],
+  ) => boolean | Promise<boolean>;
   on_stop: () => void;
   configs: ModelConfigView[];
   selected_config_id: string | null;
   on_select_config: (config_id: string) => void;
+  on_manage_configs: () => void;
   show_suggestions?: boolean;
   /** 受控草稿；不传时使用组件内部状态。 */
   draft_text?: string;
@@ -33,7 +62,7 @@ export interface ChatComposerProps {
   is_inverted?: boolean;
 }
 
-/** 对话输入卡片：文本域、模型选择与发送/停止。 */
+/** 对话输入卡片：文本域、附件、模型选择与发送/停止。 */
 export function ChatComposer({
   is_generating,
   on_send,
@@ -41,17 +70,23 @@ export function ChatComposer({
   configs,
   selected_config_id,
   on_select_config,
+  on_manage_configs,
   show_suggestions = false,
   draft_text,
   on_draft_change,
   is_inverted = false,
 }: ChatComposerProps) {
   const [inner_draft, setInnerDraft] = useState("");
+  const [attachments, setAttachments] = useState<UploadedDocument[]>([]);
+  const [is_extracting, setExtracting] = useState(false);
+  const [is_dragging, setDragging] = useState(false);
   const textarea_ref = useRef<HTMLTextAreaElement | null>(null);
+  const pushToast = useAppStore((state) => state.pushToast);
   const is_controlled = draft_text !== undefined;
   const draft = is_controlled ? draft_text : inner_draft;
   const trimmed = draft.trim();
-  const can_send = Boolean(trimmed) && !is_generating;
+  const can_send =
+    (Boolean(trimmed) || attachments.length > 0) && !is_generating && !is_extracting;
 
   function updateDraft(next: string): void {
     if (is_controlled) {
@@ -60,6 +95,146 @@ export function ChatComposer({
     }
     setInnerDraft(next);
   }
+
+  function apply_pick_result(result: DocumentPickResult): void {
+    if (result.failures.length > 0) {
+      const message = result.failures
+        .slice(0, 2)
+        .map((failure) => `${failure.name}：${failure.message}`)
+        .join("；");
+      pushToast(message, "error");
+    }
+    for (const document of result.documents) {
+      for (const warning of document.warnings) {
+        pushToast(`${document.name}：${warning}`, "info");
+      }
+    }
+    if (result.documents.length === 0) {
+      return;
+    }
+    setAttachments((previous) => {
+      const next = [...previous, ...result.documents];
+      if (next.length > MAX_ATTACHMENT_COUNT) {
+        pushToast(`单条消息最多携带 ${MAX_ATTACHMENT_COUNT} 个附件`, "error");
+        return next.slice(0, MAX_ATTACHMENT_COUNT);
+      }
+      return next;
+    });
+  }
+
+  async function handlePick(): Promise<void> {
+    if (is_extracting) {
+      return;
+    }
+    setExtracting(true);
+    try {
+      apply_pick_result(await pick_documents());
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : "选择文件失败", "error");
+    } finally {
+      setExtracting(false);
+    }
+  }
+
+  function removeAttachment(index: number): void {
+    setAttachments((previous) => previous.filter((_, item_index) => item_index !== index));
+  }
+
+  // 桌面端：整窗拖拽事件携带的是本地路径，交给 Rust 解析。
+  useEffect(() => {
+    if (!isTauriEnv()) {
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          if (disposed) {
+            return;
+          }
+          if (event.payload.type === "over" || event.payload.type === "enter") {
+            setDragging(true);
+            return;
+          }
+          if (event.payload.type === "drop") {
+            setDragging(false);
+            const paths = event.payload.paths;
+            if (paths.length === 0) {
+              return;
+            }
+            setExtracting(true);
+            void extract_document_paths(paths)
+              .then(apply_pick_result)
+              .catch((error: unknown) => {
+                pushToast(
+                  error instanceof Error ? error.message : "解析文件失败",
+                  "error",
+                );
+              })
+              .finally(() => setExtracting(false));
+            return;
+          }
+          setDragging(false);
+        }),
+      )
+      .then((stop) => {
+        if (disposed) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+      })
+      .catch(() => {
+        // 拖拽事件不可用时仍可用加号选择文件。
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [pushToast]);
+
+  // 浏览器预览：DOM 拖拽只有文本文件可读。
+  useEffect(() => {
+    if (isTauriEnv()) {
+      return;
+    }
+    function handleDragOver(event: DragEvent): void {
+      if (!event.dataTransfer?.types.includes("Files")) {
+        return;
+      }
+      event.preventDefault();
+      setDragging(true);
+    }
+    function handleDragLeave(event: DragEvent): void {
+      if (event.relatedTarget === null) {
+        setDragging(false);
+      }
+    }
+    function handleDrop(event: DragEvent): void {
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      setDragging(false);
+      setExtracting(true);
+      void read_browser_files(files)
+        .then(apply_pick_result)
+        .catch((error: unknown) => {
+          pushToast(error instanceof Error ? error.message : "读取文件失败", "error");
+        })
+        .finally(() => setExtracting(false));
+    }
+    window.addEventListener("dragover", handleDragOver);
+    window.addEventListener("dragleave", handleDragLeave);
+    window.addEventListener("drop", handleDrop);
+    return () => {
+      window.removeEventListener("dragover", handleDragOver);
+      window.removeEventListener("dragleave", handleDragLeave);
+      window.removeEventListener("drop", handleDrop);
+    };
+  }, [pushToast]);
 
   useEffect(() => {
     const element = textarea_ref.current;
@@ -75,16 +250,20 @@ export function ChatComposer({
       return;
     }
     const content = trimmed;
+    const submitted = attachments;
+    const payload = submitted.map(({ name, text }) => ({ name, text }));
     // 先清空避免重复提交；失败时回填，草稿是空会话场景下的唯一副本。
     updateDraft("");
+    setAttachments([]);
     let succeeded = false;
     try {
-      succeeded = await on_send(content);
+      succeeded = await on_send(content, payload);
     } catch {
       succeeded = false;
     }
     if (!succeeded) {
       updateDraft(content);
+      setAttachments((previous) => [...submitted, ...previous]);
     }
   }
 
@@ -94,7 +273,20 @@ export function ChatComposer({
   }
 
   return (
-    <div className="w-full">
+    <div className="relative w-full">
+      {is_dragging ? (
+        <div
+          className={cn(
+            "pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-panel border-2 border-dashed",
+            is_inverted
+              ? "border-white/40 bg-black/50 text-white"
+              : "border-accent bg-bg/90 text-fg",
+          )}
+        >
+          <span className="text-[13px] font-medium">松开以添加文件</span>
+        </div>
+      ) : null}
+
       <div
         className={cn(
           "rounded-panel border shadow-card",
@@ -104,6 +296,39 @@ export function ChatComposer({
             : "border-line bg-bg focus-within:border-line-strong",
         )}
       >
+        {attachments.length > 0 || is_extracting ? (
+          <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+            {attachments.map((attachment, index) => (
+              <span
+                key={`${attachment.name}-${index}`}
+                className={cn(
+                  "inline-flex max-w-[220px] items-center gap-1.5 rounded-full border px-2 py-1 text-[11.5px]",
+                  is_inverted
+                    ? "border-[#3d4048] text-[#d5d8dd]"
+                    : "border-line bg-canvas text-fg",
+                )}
+              >
+                <FileText size={12} className="shrink-0" />
+                <span className="truncate">{attachment.name}</span>
+                <button
+                  type="button"
+                  aria-label={`移除附件 ${attachment.name}`}
+                  className="shrink-0 rounded-full text-muted hover:text-fg"
+                  onClick={() => removeAttachment(index)}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+            {is_extracting ? (
+              <span className="inline-flex items-center gap-1.5 px-1 py-1 text-[11.5px] text-muted">
+                <Loader2 size={12} className="animate-spin" />
+                正在解析文件…
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         <textarea
           ref={textarea_ref}
           value={draft}
@@ -131,12 +356,30 @@ export function ChatComposer({
         />
 
         <div className="flex items-center gap-1 px-3 pb-3 pt-0.5">
+          <button
+            type="button"
+            aria-label="添加附件"
+            title="添加附件"
+            disabled={is_extracting}
+            onClick={() => void handlePick()}
+            className={cn(
+              "relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border transition-colors max-md:size-11",
+              "after:absolute after:-inset-1.5 after:content-['']",
+              is_inverted
+                ? "border-[#3d4048] text-[#d5d8dd] hover:bg-white/10"
+                : "border-line text-muted hover:bg-canvas hover:text-fg",
+              is_extracting && "cursor-wait opacity-60",
+            )}
+          >
+            {is_extracting ? <Loader2 size={15} className="animate-spin" /> : <Plus size={16} />}
+          </button>
           <div className="min-w-0 flex-1" />
 
           <ModelSelector
             configs={configs}
             selected_config_id={selected_config_id}
             on_select_config={on_select_config}
+            on_manage_configs={on_manage_configs}
             is_inverted={is_inverted}
           />
 
@@ -160,7 +403,7 @@ export function ChatComposer({
             <button
               type="button"
               aria-label="发送"
-              title={can_send ? "发送" : "请输入消息后再发送"}
+              title={can_send ? "发送" : "请输入消息或添加附件后再发送"}
               disabled={!can_send}
               onClick={handleSend}
               className={cn(

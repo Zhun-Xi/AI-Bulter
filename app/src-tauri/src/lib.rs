@@ -48,6 +48,7 @@ pub fn run() {
     init_tracing();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = paths::resolve_app_data_dir(app.handle());
             paths::ensure_data_dir(&data_dir)?;
@@ -88,8 +89,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::get_app_meta,
+            commands::document::extract_document_for_upload,
             commands::conversation::list_conversations,
             commands::conversation::list_active_generations,
+            commands::conversation::list_conversation_folders,
+            commands::conversation::create_conversation_folder,
+            commands::conversation::rename_conversation_folder,
+            commands::conversation::delete_conversation_folder,
+            commands::conversation::move_conversation_to_folder,
             commands::conversation::rename_conversation,
             commands::conversation::delete_conversation,
             commands::conversation::set_conversation_pinned,
@@ -110,6 +117,7 @@ pub fn run() {
             commands::mcp::set_mcp_server_enabled,
             commands::mcp::test_mcp_server,
             commands::model_config::list_model_configs,
+            commands::model_config::list_available_models,
             commands::model_config::save_model_config,
             commands::model_config::delete_model_config,
             commands::model_config::set_default_model_config,

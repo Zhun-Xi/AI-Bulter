@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { FileText } from "lucide-react";
 import type {
   ConversationNode,
   ToolApprovalDecision,
@@ -81,6 +82,26 @@ export function MessageItem({
             />
           ) : null}
         </div>
+
+        {node.attachments.length > 0 ? (
+          <div
+            className={cn(
+              "flex max-w-full flex-wrap gap-1.5",
+              is_user && "justify-end",
+            )}
+          >
+            {node.attachments.map((attachment, index) => (
+              <span
+                key={`${attachment.name}-${index}`}
+                title={`${attachment.name} · ${attachment.text.length} 字`}
+                className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-[11.5px] text-muted"
+              >
+                <FileText size={12} className="shrink-0" />
+                <span className="truncate">{attachment.name}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
 
         {node.toolCalls.map((tool_call) => (
           <ToolCallCard

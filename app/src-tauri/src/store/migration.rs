@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 3;
+pub const LATEST_SCHEMA_VERSION: i32 = 4;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -13,6 +13,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
         include_str!("../../migrations/0002_add_node_status_check.sql"),
     ),
     (3, include_str!("../../migrations/0003_agent_core.sql")),
+    (
+        4,
+        include_str!("../../migrations/0004_folders_and_attachments.sql"),
+    ),
 ];
 
 /// 幂等迁移：已执行过的版本会跳过。
@@ -73,6 +77,7 @@ mod tests {
                     "app_settings",
                     "mcp_servers",
                     "tool_approval_rules",
+                    "conversation_folders",
                 ] {
                     assert!(table_exists(conn, table), "表 {table} 不存在");
                 }

@@ -4,14 +4,15 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
-use super::models::{ConversationNode, ConversationSummary, shorten_preview};
+use super::models::{ConversationFolder, ConversationNode, ConversationSummary, shorten_preview};
 use super::node_store;
 
 const SUMMARY_SELECT: &str = "SELECT c.id, c.title, c.is_pinned, c.created_at, c.updated_at, c.last_message_at, \
     COALESCE((SELECT n.content FROM conversation_nodes n \
         WHERE n.conversation_id = c.id AND n.content <> '' \
         ORDER BY n.seq DESC, n.updated_at DESC LIMIT 1), '') AS preview, \
-    EXISTS(SELECT 1 FROM conversation_nodes n WHERE n.conversation_id = c.id) AS has_messages \
+    EXISTS(SELECT 1 FROM conversation_nodes n WHERE n.conversation_id = c.id) AS has_messages, \
+    c.folder_id \
     FROM conversations c";
 
 fn map_summary(row: &Row<'_>) -> rusqlite::Result<ConversationSummary> {
@@ -26,6 +27,7 @@ fn map_summary(row: &Row<'_>) -> rusqlite::Result<ConversationSummary> {
         last_message_at: row.get(5)?,
         created_at: row.get(3)?,
         updated_at: row.get(4)?,
+        folder_id: row.get(8)?,
     })
 }
 
@@ -47,6 +49,7 @@ pub fn create_conversation_in_db(conn: &Connection, title: &str) -> AppResult<Co
         last_message_at: now,
         created_at: now,
         updated_at: now,
+        folder_id: None,
     })
 }
 
@@ -84,6 +87,7 @@ pub fn create_conversation_with_nodes_in_db(
         last_message_at: now,
         created_at: now,
         updated_at: now,
+        folder_id: None,
     })
 }
 
@@ -229,6 +233,143 @@ pub fn delete_empty_conversations(conn: &Connection) -> AppResult<usize> {
     Ok(count)
 }
 
+fn map_folder(row: &Row<'_>) -> rusqlite::Result<ConversationFolder> {
+    Ok(ConversationFolder {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        updated_at: row.get(3)?,
+    })
+}
+
+pub fn list_conversation_folders(conn: &Connection) -> AppResult<Vec<ConversationFolder>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, created_at, updated_at FROM conversation_folders \
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], map_folder)?;
+    let mut folders = Vec::new();
+    for row in rows {
+        folders.push(row?);
+    }
+    Ok(folders)
+}
+
+fn folder_name_taken(
+    conn: &Connection,
+    name: &str,
+    exclude_folder_id: Option<&str>,
+) -> AppResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM conversation_folders \
+         WHERE name = ?1 COLLATE NOCASE AND (?2 IS NULL OR id <> ?2)",
+        params![name, exclude_folder_id],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+pub fn create_conversation_folder(
+    conn: &Connection,
+    name: &str,
+) -> AppResult<ConversationFolder> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::InvalidInput("文件夹名称不能为空".into()));
+    }
+    if folder_name_taken(conn, name, None)? {
+        return Err(AppError::InvalidInput("文件夹名称已存在".into()));
+    }
+    let now = crate::session::now_millis();
+    let folder = ConversationFolder {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: name.to_string(),
+        created_at: now,
+        updated_at: now,
+    };
+    conn.execute(
+        "INSERT INTO conversation_folders (id, name, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![folder.id, folder.name, folder.created_at, folder.updated_at],
+    )?;
+    Ok(folder)
+}
+
+pub fn rename_conversation_folder(
+    conn: &Connection,
+    folder_id: &str,
+    name: &str,
+) -> AppResult<ConversationFolder> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::InvalidInput("文件夹名称不能为空".into()));
+    }
+    if folder_name_taken(conn, name, Some(folder_id))? {
+        return Err(AppError::InvalidInput("文件夹名称已存在".into()));
+    }
+    let now = crate::session::now_millis();
+    let affected = conn.execute(
+        "UPDATE conversation_folders SET name = ?2, updated_at = ?3 WHERE id = ?1",
+        params![folder_id, name, now],
+    )?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!("文件夹 {folder_id} 不存在")));
+    }
+    Ok(ConversationFolder {
+        id: folder_id.to_string(),
+        name: name.to_string(),
+        created_at: conn.query_row(
+            "SELECT created_at FROM conversation_folders WHERE id = ?1",
+            [folder_id],
+            |row| row.get(0),
+        )?,
+        updated_at: now,
+    })
+}
+
+pub fn delete_conversation_folder(conn: &Connection, folder_id: &str) -> AppResult<()> {
+    let affected = conn.execute(
+        "DELETE FROM conversation_folders WHERE id = ?1",
+        [folder_id],
+    )?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!("文件夹 {folder_id} 不存在")));
+    }
+    Ok(())
+}
+
+pub fn set_conversation_folder_in_db(
+    conn: &Connection,
+    conversation_id: &str,
+    folder_id: Option<&str>,
+) -> AppResult<ConversationSummary> {
+    if let Some(folder_id) = folder_id {
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM conversation_folders WHERE id = ?1",
+                [folder_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !exists {
+            return Err(AppError::NotFound(format!("文件夹 {folder_id} 不存在")));
+        }
+    }
+    let now = crate::session::now_millis();
+    let affected = conn.execute(
+        "UPDATE conversations SET folder_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![conversation_id, folder_id, now],
+    )?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!(
+            "会话 {conversation_id} 不存在"
+        )));
+    }
+    find_conversation_summary(conn, conversation_id)?
+        .ok_or_else(|| AppError::NotFound(format!("会话 {conversation_id} 不存在")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +407,7 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            attachments: vec![],
             error_message: None,
             generation_meta: serde_json::json!({}),
             created_at: now_millis(),
@@ -353,6 +495,7 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            attachments: vec![],
             error_message: None,
             generation_meta: serde_json::json!({}),
             created_at: now_millis(),
@@ -410,5 +553,54 @@ mod tests {
             .unwrap()
             .expect("节点应存在");
         assert_eq!(node.status, NodeStatus::Interrupted);
+    }
+
+    #[test]
+    fn folder_crud_moves_conversation_back_to_unfiled_on_delete() {
+        let database = setup();
+        let conversation = database
+            .with_conn(|conn| create_conversation_in_db(conn, "会话"))
+            .unwrap();
+        let folder = database
+            .with_conn(|conn| create_conversation_folder(conn, "工作"))
+            .unwrap();
+        assert_eq!(
+            database
+                .with_conn(|conn| list_conversation_folders(conn))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(matches!(
+            database.with_conn(|conn| create_conversation_folder(conn, "工作")),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        let moved = database
+            .with_conn(|conn| {
+                set_conversation_folder_in_db(conn, &conversation.id, Some(&folder.id))
+            })
+            .unwrap();
+        assert_eq!(moved.folder_id.as_deref(), Some(folder.id.as_str()));
+
+        let renamed = database
+            .with_conn(|conn| rename_conversation_folder(conn, &folder.id, "项目"))
+            .unwrap();
+        assert_eq!(renamed.name, "项目");
+
+        database
+            .with_conn(|conn| delete_conversation_folder(conn, &folder.id))
+            .unwrap();
+        let after_delete = database
+            .with_conn(|conn| find_conversation_summary(conn, &conversation.id))
+            .unwrap()
+            .expect("会话应保留");
+        assert!(after_delete.folder_id.is_none());
+        assert!(
+            database
+                .with_conn(|conn| list_conversation_folders(conn))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

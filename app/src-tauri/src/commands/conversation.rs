@@ -11,7 +11,7 @@ use crate::session::session_registry::SessionRegistry;
 use crate::session::{DEFAULT_CONVERSATION_TITLE, derive_title_from_content};
 use crate::store::conversation_store;
 use crate::store::models::{
-    ActiveGeneration, ConversationSnapshot, ConversationSummary, NodeStatus,
+    ActiveGeneration, ConversationFolder, ConversationSnapshot, ConversationSummary, NodeStatus,
 };
 
 use super::with_conversation_repo;
@@ -44,6 +44,62 @@ pub fn list_active_generations(state: State<'_, AppState>) -> Vec<ActiveGenerati
     // 一次返回全部在跑的生成，前端刷新后据此恢复所有会话的脉冲，
     // 不必为每个会话单独查询。
     state.generation.list_active_generations()
+}
+
+#[tauri::command]
+pub fn list_conversation_folders(state: State<'_, AppState>) -> AppResult<Vec<ConversationFolder>> {
+    state
+        .db
+        .with_conn(|conn| conversation_store::list_conversation_folders(conn))
+}
+
+#[tauri::command]
+pub fn create_conversation_folder(
+    state: State<'_, AppState>,
+    name: String,
+) -> AppResult<ConversationFolder> {
+    state
+        .db
+        .with_conn(|conn| conversation_store::create_conversation_folder(conn, &name))
+}
+
+#[tauri::command]
+pub fn rename_conversation_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    name: String,
+) -> AppResult<ConversationFolder> {
+    state
+        .db
+        .with_conn(|conn| conversation_store::rename_conversation_folder(conn, &folder_id, &name))
+}
+
+#[tauri::command]
+pub fn delete_conversation_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+) -> AppResult<()> {
+    state
+        .db
+        .with_conn(|conn| conversation_store::delete_conversation_folder(conn, &folder_id))
+}
+
+#[tauri::command]
+pub fn move_conversation_to_folder(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    folder_id: Option<String>,
+) -> AppResult<ConversationSummary> {
+    if SessionRegistry::is_temp_id(&conversation_id) {
+        return Err(AppError::InvalidInput("临时会话不能归类".into()));
+    }
+    let folder_id = folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    state.db.with_conn(|conn| {
+        conversation_store::set_conversation_folder_in_db(conn, &conversation_id, folder_id)
+    })
 }
 
 #[tauri::command]

@@ -16,6 +16,7 @@ import { ApiError } from "@/api/transport";
 import type {
   ActiveGeneration,
   ChatStreamEvent,
+  ConversationAttachment,
   ConversationNode,
   ConversationSnapshot,
   ConversationSummary,
@@ -38,6 +39,8 @@ export interface SendMessageOptions {
   modelConfigId?: string | null;
   /** 当前没有会话时，首条消息是否创建临时会话。 */
   isTemp?: boolean;
+  /** 随消息发送的文件提取文本。 */
+  attachments?: ConversationAttachment[];
 }
 
 export interface ChatState {
@@ -636,8 +639,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       const conversation_id = get().conversation_id;
       const trimmed = content.trim();
       const key = streamKey(conversation_id);
+      const attachments = options?.attachments ?? [];
       // 同一会话仍然只能有一个生成；不同会话允许并行，各自路由自己的事件。
-      if (!trimmed || active_streams.has(key)) {
+      if ((!trimmed && attachments.length === 0) || active_streams.has(key)) {
         return false;
       }
       const request_id = generateId();
@@ -664,6 +668,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           requestId: request_id,
           isTemp: options?.isTemp ?? false,
           modelConfigId: options?.modelConfigId ?? null,
+          attachments,
           onEvent: (event) => {
             if (event.type === "started") {
               received_started = true;

@@ -8,7 +8,8 @@
 
 use crate::error::{AppError, AppResult};
 use crate::store::models::{
-    ChatRole, ConversationNode, ConversationSnapshot, NodeOrigin, NodeStatus,
+    ChatRole, ConversationAttachment, ConversationNode, ConversationSnapshot, NodeOrigin,
+    NodeStatus,
 };
 
 use super::repository::ConversationRepo;
@@ -84,6 +85,7 @@ pub fn append_message(
         origin: NodeOrigin::Generated,
         copied_from_node_id: None,
         tool_calls: Vec::new(),
+        attachments: Vec::new(),
         error_message: None,
         generation_meta: serde_json::json!({}),
         created_at: now,
@@ -98,6 +100,7 @@ pub fn append_message(
 pub fn prepare_exchange(
     conversation_id: &str,
     content: &str,
+    attachments: &[ConversationAttachment],
 ) -> (ConversationNode, ConversationNode) {
     let now = now_millis();
     let user = ConversationNode {
@@ -110,6 +113,7 @@ pub fn prepare_exchange(
         origin: NodeOrigin::Generated,
         copied_from_node_id: None,
         tool_calls: Vec::new(),
+        attachments: attachments.to_vec(),
         error_message: None,
         generation_meta: serde_json::json!({}),
         created_at: now,
@@ -126,6 +130,7 @@ pub fn prepare_exchange(
         origin: NodeOrigin::Generated,
         copied_from_node_id: None,
         tool_calls: Vec::new(),
+        attachments: Vec::new(),
         error_message: None,
         generation_meta: serde_json::json!({}),
         created_at: now,
@@ -140,6 +145,7 @@ pub fn append_exchange(
     repo: &dyn ConversationRepo,
     conversation_id: &str,
     content: &str,
+    attachments: &[ConversationAttachment],
 ) -> AppResult<(ConversationNode, ConversationNode, Vec<ConversationNode>)> {
     let nodes = repo.load_nodes(conversation_id)?;
     let active_node_id = repo.get_active_node_id(conversation_id)?;
@@ -168,6 +174,7 @@ pub fn append_exchange(
         origin: NodeOrigin::Generated,
         copied_from_node_id: None,
         tool_calls: Vec::new(),
+        attachments: attachments.to_vec(),
         error_message: None,
         generation_meta: serde_json::json!({}),
         created_at: now,
@@ -184,6 +191,7 @@ pub fn append_exchange(
         origin: NodeOrigin::Generated,
         copied_from_node_id: None,
         tool_calls: Vec::new(),
+        attachments: Vec::new(),
         error_message: None,
         generation_meta: serde_json::json!({}),
         created_at: now,
@@ -222,6 +230,7 @@ pub fn edit_node_copy_subtree(
         origin: NodeOrigin::EditedCopy,
         copied_from_node_id: Some(original.id.clone()),
         tool_calls: Vec::new(),
+        attachments: original.attachments.clone(),
         error_message: None,
         generation_meta: serde_json::json!({}),
         created_at: now,
@@ -259,6 +268,7 @@ pub fn regenerate_sibling(
         origin: NodeOrigin::Regenerated,
         copied_from_node_id: None,
         tool_calls: Vec::new(),
+        attachments: Vec::new(),
         error_message: None,
         generation_meta: serde_json::json!({}),
         created_at: now,
@@ -450,6 +460,7 @@ fn copy_descendants(
             origin: NodeOrigin::Copied,
             copied_from_node_id: Some(child.id.clone()),
             tool_calls: child.tool_calls.clone(),
+            attachments: child.attachments.clone(),
             error_message: child.error_message.clone(),
             generation_meta: child.generation_meta.clone(),
             created_at: now,

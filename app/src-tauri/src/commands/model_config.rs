@@ -1,6 +1,6 @@
 //! 模型配置与连通性测试命令。
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tauri::State;
 
@@ -318,9 +318,81 @@ pub async fn test_model_config(
     })
 }
 
+/// 拉取 OpenAI 兼容服务的模型列表，供模型名输入框提供候选。
+#[tauri::command]
+pub async fn list_available_models(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key: Option<String>,
+    config_id: Option<String>,
+) -> AppResult<Vec<String>> {
+    let base_url = base_url.trim().to_string();
+    validate_base_url(&base_url)?;
+    let provided_key = api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let api_key = match provided_key {
+        Some(key) => Some(key),
+        None => match config_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(config_id) => state.secrets.get_api_key(config_id)?,
+            None => None,
+        },
+    };
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|err| AppError::Llm(format!("初始化 HTTP 客户端失败: {err}")))?;
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let mut request = client.get(url);
+    if let Some(api_key) = api_key {
+        request = request.bearer_auth(api_key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| AppError::Llm(format!("获取模型列表失败: {err}")))?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let preview: String = body.chars().take(200).collect();
+        return Err(AppError::Llm(format!(
+            "获取模型列表失败（HTTP {status}）：{preview}"
+        )));
+    }
+    parse_model_ids(&body)
+}
+
+/// 解析 OpenAI 兼容的 `{ "data": [{ "id": "..." }] }`，去重排序。
+fn parse_model_ids(body: &str) -> AppResult<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| AppError::Llm("模型列表返回格式不合法".into()))?;
+    let data = value
+        .get("data")
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| AppError::Llm("模型列表返回格式不合法".into()))?;
+    let mut ids: Vec<String> = data
+        .iter()
+        .filter_map(|item| item.get("id").and_then(|value| value.as_str()))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_base_url;
+    use super::{parse_model_ids, validate_base_url};
     use crate::error::AppError;
 
     fn assert_valid(base_url: &str) {
@@ -389,5 +461,25 @@ mod tests {
         // 与 mock、表单保持同一口径：无协议时给出可操作的提示，而不是空 scheme。
         let error = validate_base_url("://example.com/v1").expect_err("应拒绝缺少协议的地址");
         assert!(error.to_string().contains("缺少协议"));
+    }
+
+    #[test]
+    fn parses_model_ids_with_sort_and_dedup() {
+        let ids = parse_model_ids(r#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"}]}"#)
+            .expect("解析模型列表失败");
+        assert_eq!(ids, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn model_list_requires_data_array() {
+        assert!(matches!(
+            parse_model_ids(r#"{"models":[]}"#),
+            Err(AppError::Llm(_))
+        ));
+        assert!(matches!(
+            parse_model_ids("not json"),
+            Err(AppError::Llm(_))
+        ));
+        assert_eq!(parse_model_ids(r#"{"data":[]}"#).unwrap(), Vec::<String>::new());
     }
 }

@@ -64,17 +64,33 @@ pub fn build_request_messages(path_nodes: &[ConversationNode]) -> Vec<ChatMessag
                 continue;
             }
         }
-        if node.content.trim().is_empty() {
+        let content = wire_content(node);
+        if content.trim().is_empty() {
             continue;
         }
         messages.push(ChatMessage {
             role: node.role,
-            content: Some(node.content.clone()),
+            content: Some(content),
             tool_calls: None,
             tool_call_id: None,
         });
     }
     messages
+}
+
+/// 用户消息携带附件时，把附件文本追加到同一条线格式消息中。
+fn wire_content(node: &ConversationNode) -> String {
+    if node.attachments.is_empty() {
+        return node.content.clone();
+    }
+    let mut content = node.content.clone();
+    for attachment in &node.attachments {
+        content.push_str("\n\n【附件：");
+        content.push_str(&attachment.name);
+        content.push_str("】\n");
+        content.push_str(&attachment.text);
+    }
+    content
 }
 
 fn system_message() -> ChatMessage {
@@ -114,7 +130,7 @@ fn protocol_messages_of(node: &ConversationNode) -> Vec<ChatMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::models::{NodeOrigin, NodeStatus};
+    use crate::store::models::{ConversationAttachment, NodeOrigin, NodeStatus};
 
     fn node(id: &str, role: ChatRole, content: &str) -> ConversationNode {
         ConversationNode {
@@ -127,6 +143,7 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            attachments: vec![],
             error_message: None,
             generation_meta: serde_json::json!({}),
             created_at: 0,
@@ -170,6 +187,32 @@ mod tests {
         assert_eq!(messages[0].role, ChatRole::System);
         assert_eq!(messages[1].content.as_deref(), Some("你好"));
         assert_eq!(messages[2].content.as_deref(), Some("在的"));
+    }
+
+    #[test]
+    fn user_attachments_are_appended_to_wire_content() {
+        let mut user = node("u1", ChatRole::User, "总结一下");
+        user.attachments = vec![ConversationAttachment {
+            name: "需求.docx".into(),
+            text: "正文内容".into(),
+        }];
+        let messages = build_chat_messages(&[user]);
+        let content = messages[1].content.as_deref().expect("应有用户消息");
+        assert!(content.starts_with("总结一下"));
+        assert!(content.contains("【附件：需求.docx】"));
+        assert!(content.contains("正文内容"));
+    }
+
+    #[test]
+    fn user_attachment_with_empty_content_still_produces_message() {
+        let mut user = node("u1", ChatRole::User, "");
+        user.attachments = vec![ConversationAttachment {
+            name: "a.txt".into(),
+            text: "文件正文".into(),
+        }];
+        let messages = build_chat_messages(&[user]);
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].content.as_deref().unwrap().contains("文件正文"));
     }
 
     #[test]

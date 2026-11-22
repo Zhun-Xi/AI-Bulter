@@ -2,6 +2,7 @@ import { generateId } from "@/shared/lib/id";
 import type {
   ActiveGeneration,
   ChatStreamEvent,
+  ConversationFolder,
   ConversationNode,
   ConversationSummary,
   McpServerView,
@@ -40,6 +41,7 @@ type MockToolApprovalPolicy = "allow" | "deny";
 interface MockDatabase {
   version: 1;
   conversations: MockConversationRecord[];
+  folders: ConversationFolder[];
   model_configs: ModelConfigView[];
   mcp_servers: McpServerView[];
   tool_approval_rules: Record<string, MockToolApprovalPolicy>;
@@ -118,6 +120,7 @@ function buildSeedDatabase(): MockDatabase {
     origin: "generated",
     copiedFromNodeId: null,
     toolCalls: [],
+    attachments: [],
     createdAt: first_created_at,
     updatedAt: first_created_at,
     seq: 1,
@@ -134,6 +137,7 @@ function buildSeedDatabase(): MockDatabase {
     origin: "generated",
     copiedFromNodeId: null,
     toolCalls: [],
+    attachments: [],
     createdAt: first_answered_at,
     updatedAt: first_answered_at,
     seq: 1,
@@ -153,6 +157,7 @@ function buildSeedDatabase(): MockDatabase {
       lastMessageAt: answer_node.updatedAt,
       createdAt: first_created_at,
       updatedAt: answer_node.updatedAt,
+      folderId: null,
     },
     nodes: [question_node, answer_node],
     activeNodeId: answer_node.id,
@@ -162,6 +167,7 @@ function buildSeedDatabase(): MockDatabase {
   return {
     version: 1,
     conversations: [first_conversation],
+    folders: [],
     model_configs: [],
     mcp_servers: [createBuiltinEchoServer(now)],
     tool_approval_rules: {},
@@ -193,9 +199,18 @@ function readStoredDatabase(): MockDatabase | null {
     }
     const needs_defaults =
       !Array.isArray(parsed.mcp_servers) || !parsed.tool_approval_rules;
+    const conversations = parsed.conversations.map((record) => ({
+      ...record,
+      summary: { ...record.summary, folderId: record.summary.folderId ?? null },
+      nodes: record.nodes.map((node) => ({
+        ...node,
+        attachments: Array.isArray(node.attachments) ? node.attachments : [],
+      })),
+    }));
     const database: MockDatabase = {
       version: 1,
-      conversations: parsed.conversations,
+      conversations,
+      folders: Array.isArray(parsed.folders) ? parsed.folders : [],
       model_configs: parsed.model_configs,
       mcp_servers: Array.isArray(parsed.mcp_servers) ? parsed.mcp_servers : [],
       tool_approval_rules: sanitizeApprovalRules(parsed.tool_approval_rules),
@@ -273,7 +288,11 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
         ),
       };
     });
-    record.summary = { ...record.summary, hasMessages: record.nodes.length > 0 };
+    record.summary = {
+      ...record.summary,
+      hasMessages: record.nodes.length > 0,
+      folderId: record.summary.folderId ?? null,
+    };
   }
 
   let mcp_servers = database.mcp_servers;

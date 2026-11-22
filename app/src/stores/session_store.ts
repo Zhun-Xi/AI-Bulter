@@ -1,18 +1,24 @@
 import { create } from "zustand";
 import {
   convertTempSession,
+  createConversationFolder,
   deleteConversation,
+  deleteConversationFolder,
   discardTempSession,
   getConversation,
+  listConversationFolders,
   listConversations,
+  moveConversationToFolder,
   renameConversation,
+  renameConversationFolder,
   toggleConversationPinned,
 } from "@/api/conversation_api";
-import type { ConversationSummary } from "@/types/domain";
+import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { useAppStore, readErrorMessage } from "@/stores/app_store";
 
 interface SessionState {
   conversations: ConversationSummary[];
+  folders: ConversationFolder[];
   query: string;
   is_loading: boolean;
   current_conversation_id: string | null;
@@ -23,6 +29,10 @@ interface SessionState {
   rename: (conversation_id: string, title: string) => Promise<boolean>;
   remove: (conversation_id: string) => Promise<boolean>;
   togglePin: (conversation_id: string) => Promise<boolean>;
+  createFolder: (name: string) => Promise<boolean>;
+  renameFolder: (folder_id: string, name: string) => Promise<boolean>;
+  deleteFolder: (folder_id: string) => Promise<boolean>;
+  moveToFolder: (conversation_id: string, folder_id: string | null) => Promise<boolean>;
   convertTemp: (temp_id: string, title?: string) => Promise<string | null>;
   discardTemp: (temp_id: string) => Promise<boolean>;
   select: (conversation_id: string | null) => void;
@@ -64,6 +74,7 @@ export const useSessionStore = create<SessionState>()((set, get) => {
 
   return {
     conversations: [],
+    folders: [],
     query: "",
     is_loading: false,
     current_conversation_id: null,
@@ -77,11 +88,14 @@ export const useSessionStore = create<SessionState>()((set, get) => {
       set({ is_loading: true, last_error: null, query: next_query });
       try {
         const keyword = next_query.trim();
-        const conversations = await listConversations(keyword || undefined);
+        const [conversations, folders] = await Promise.all([
+          listConversations(keyword || undefined),
+          listConversationFolders(),
+        ]);
         if (token !== refresh_token) {
           return;
         }
-        set({ conversations, is_loading: false });
+        set({ conversations, folders, is_loading: false });
       } catch (error) {
         if (token !== refresh_token) {
           return;
@@ -122,6 +136,46 @@ export const useSessionStore = create<SessionState>()((set, get) => {
         return true;
       } catch (error) {
         reportError(error, "更新置顶状态失败");
+        return false;
+      }
+    },
+    createFolder: async (name) => {
+      try {
+        await createConversationFolder(name);
+        await get().refresh();
+        return true;
+      } catch (error) {
+        reportError(error, "新建文件夹失败");
+        return false;
+      }
+    },
+    renameFolder: async (folder_id, name) => {
+      try {
+        await renameConversationFolder(folder_id, name);
+        await get().refresh();
+        return true;
+      } catch (error) {
+        reportError(error, "重命名文件夹失败");
+        return false;
+      }
+    },
+    deleteFolder: async (folder_id) => {
+      try {
+        await deleteConversationFolder(folder_id);
+        await get().refresh();
+        return true;
+      } catch (error) {
+        reportError(error, "删除文件夹失败");
+        return false;
+      }
+    },
+    moveToFolder: async (conversation_id, folder_id) => {
+      try {
+        await moveConversationToFolder(conversation_id, folder_id);
+        await get().refresh();
+        return true;
+      } catch (error) {
+        reportError(error, "移动会话失败");
         return false;
       }
     },

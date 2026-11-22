@@ -1083,6 +1083,7 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: Vec::new(),
+            attachments: Vec::new(),
             error_message: None,
             generation_meta: json!({}),
             created_at: now,

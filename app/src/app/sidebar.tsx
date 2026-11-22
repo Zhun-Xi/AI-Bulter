@@ -6,23 +6,42 @@ import {
   CalendarDays,
   ChevronRight,
   Cpu,
+  Ellipsis,
+  Folder,
+  FolderPlus,
   Info,
   MessageCircleDashed,
   MessageCirclePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plug,
   RefreshCw,
   Search,
   Settings,
+  Trash2,
   UserRound,
 } from "lucide-react";
-import type { ConversationSummary } from "@/types/domain";
+import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
 import { ScrollArea } from "@/shared/ui/scroll_area";
 import { Tooltip } from "@/shared/ui/tooltip";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@/shared/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/shared/ui/dropdown_menu";
+import { TextInput } from "@/shared/ui/text_input";
 import { ConversationItem } from "@/features/sessions/conversation_item";
 import { useComposeDraftStore } from "@/stores/compose_draft_store";
 import { useSessionStore } from "@/stores/session_store";
@@ -54,13 +73,27 @@ export interface SidebarProps {
 /** 侧边栏：品牌、新建、搜索、导航、会话分组与底部设置。 */
 export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: SidebarProps) {
   const conversations = useSessionStore((state) => state.conversations);
+  const folders = useSessionStore((state) => state.folders);
   const query = useSessionStore((state) => state.query);
   const setQuery = useSessionStore((state) => state.setQuery);
   const refresh = useSessionStore((state) => state.refresh);
+  const createFolder = useSessionStore((state) => state.createFolder);
+  const renameFolder = useSessionStore((state) => state.renameFolder);
+  const deleteFolder = useSessionStore((state) => state.deleteFolder);
   const current_conversation_id = useSessionStore(
     (state) => state.current_conversation_id,
   );
   const [is_settings_expanded, setSettingsExpanded] = useState(false);
+  const [is_create_folder_open, setCreateFolderOpen] = useState(false);
+  const [new_folder_name, setNewFolderName] = useState("");
+  const [renaming_folder, setRenamingFolder] = useState<ConversationFolder | null>(
+    null,
+  );
+  const [rename_folder_name, setRenameFolderName] = useState("");
+  const [deleting_folder, setDeletingFolder] = useState<ConversationFolder | null>(
+    null,
+  );
+  const [collapsed_folder_ids, setCollapsedFolderIds] = useState<string[]>([]);
   const is_first_query_run = useRef(true);
   const navigate = useNavigate();
   const location = useLocation();
@@ -81,9 +114,60 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
     (conversation) => conversation.isPinned && !conversation.isTemp,
   );
   const recent = conversations.filter(
-    (conversation) => !conversation.isPinned && !conversation.isTemp,
+    (conversation) => !conversation.isPinned && !conversation.isTemp && !conversation.folderId,
   );
   const temp = conversations.filter((conversation) => conversation.isTemp);
+  const is_searching = query.trim().length > 0;
+
+  function conversations_of_folder(folder_id: string): ConversationSummary[] {
+    return conversations.filter(
+      (conversation) =>
+        !conversation.isPinned &&
+        !conversation.isTemp &&
+        conversation.folderId === folder_id,
+    );
+  }
+
+  function toggle_folder(folder_id: string): void {
+    setCollapsedFolderIds((previous) =>
+      previous.includes(folder_id)
+        ? previous.filter((id) => id !== folder_id)
+        : [...previous, folder_id],
+    );
+  }
+
+  async function handleCreateFolder(): Promise<void> {
+    const name = new_folder_name.trim();
+    if (!name) {
+      return;
+    }
+    if (await createFolder(name)) {
+      setNewFolderName("");
+      setCreateFolderOpen(false);
+    }
+  }
+
+  async function handleRenameFolder(): Promise<void> {
+    if (!renaming_folder) {
+      return;
+    }
+    const name = rename_folder_name.trim();
+    if (!name) {
+      return;
+    }
+    if (await renameFolder(renaming_folder.id, name)) {
+      setRenamingFolder(null);
+    }
+  }
+
+  async function handleDeleteFolder(): Promise<void> {
+    if (!deleting_folder) {
+      return;
+    }
+    if (await deleteFolder(deleting_folder.id)) {
+      setDeletingFolder(null);
+    }
+  }
 
   const expand_toggle = collapsed ? (onExpand ?? onToggleCollapse) : onToggleCollapse;
   const is_settings_active = location.pathname.startsWith("/settings");
@@ -142,24 +226,38 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
       ) : (
         <div className="px-2 pt-1">
           <NewSessionButton onNavigate={onNavigate} />
-          <div className="relative mt-1.5">
-            <Search
-              size={13}
-              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted"
-            />
-            <input
-              value={query}
-              placeholder="搜索会话"
-              aria-label="搜索会话"
-              className={cn(
-                "h-8 w-full rounded-control border border-transparent bg-transparent pl-8 pr-2 text-[12.5px] text-fg",
-                "placeholder:text-muted hover:bg-white/60",
-                "focus:border-line focus:bg-bg focus:outline-none",
-              )}
-              onChange={(event) => {
-                setQuery(event.target.value);
-              }}
-            />
+          <div className="relative mt-1.5 flex items-center gap-1">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                size={13}
+                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted"
+              />
+              <input
+                value={query}
+                placeholder="搜索会话"
+                aria-label="搜索会话"
+                className={cn(
+                  "h-8 w-full rounded-control border border-transparent bg-transparent pl-8 pr-2 text-[12.5px] text-fg",
+                  "placeholder:text-muted hover:bg-white/60",
+                  "focus:border-line focus:bg-bg focus:outline-none",
+                )}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                }}
+              />
+            </div>
+            <Tooltip content="新建文件夹" side="bottom">
+              <IconButton
+                label="新建文件夹"
+                size="sm"
+                onClick={() => {
+                  setNewFolderName("");
+                  setCreateFolderOpen(true);
+                }}
+              >
+                <FolderPlus size={15} />
+              </IconButton>
+            </Tooltip>
           </div>
 
           <div className="mt-2 flex flex-col gap-0.5">
@@ -181,29 +279,57 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
           <div className="mx-3 mt-2 h-px bg-line/80" />
           <ScrollArea className="mt-1 min-h-0 flex-1">
             <div className="flex flex-col gap-4 px-2 pb-3 pt-1">
-              {pinned.length > 0 ? (
+              {is_searching ? (
                 <SessionGroup
-                  title="置顶"
-                  conversations={pinned}
+                  title="搜索结果"
+                  conversations={conversations}
                   current_conversation_id={current_conversation_id}
                   onNavigate={onNavigate}
+                  empty_text="没有匹配的会话"
                 />
-              ) : null}
-              <SessionGroup
-                title="最近"
-                conversations={recent}
-                current_conversation_id={current_conversation_id}
-                onNavigate={onNavigate}
-                empty_text="暂无会话"
-              />
-              {temp.length > 0 ? (
-                <SessionGroup
-                  title="临时会话"
-                  conversations={temp}
-                  current_conversation_id={current_conversation_id}
-                  onNavigate={onNavigate}
-                />
-              ) : null}
+              ) : (
+                <>
+                  {pinned.length > 0 ? (
+                    <SessionGroup
+                      title="置顶"
+                      conversations={pinned}
+                      current_conversation_id={current_conversation_id}
+                      onNavigate={onNavigate}
+                    />
+                  ) : null}
+                  {folders.map((folder) => (
+                    <FolderGroup
+                      key={folder.id}
+                      folder={folder}
+                      conversations={conversations_of_folder(folder.id)}
+                      current_conversation_id={current_conversation_id}
+                      onNavigate={onNavigate}
+                      collapsed={collapsed_folder_ids.includes(folder.id)}
+                      on_toggle={() => toggle_folder(folder.id)}
+                      on_rename={() => {
+                        setRenamingFolder(folder);
+                        setRenameFolderName(folder.name);
+                      }}
+                      on_delete={() => setDeletingFolder(folder)}
+                    />
+                  ))}
+                  <SessionGroup
+                    title="最近"
+                    conversations={recent}
+                    current_conversation_id={current_conversation_id}
+                    onNavigate={onNavigate}
+                    empty_text="暂无会话"
+                  />
+                  {temp.length > 0 ? (
+                    <SessionGroup
+                      title="临时会话"
+                      conversations={temp}
+                      current_conversation_id={current_conversation_id}
+                      onNavigate={onNavigate}
+                    />
+                  ) : null}
+                </>
+              )}
             </div>
           </ScrollArea>
         </>
@@ -274,6 +400,104 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
           </>
         )}
       </div>
+
+      <Dialog open={is_create_folder_open} onOpenChange={setCreateFolderOpen}>
+        <DialogContent>
+          <DialogHeader
+            title="新建文件夹"
+            description="用文件夹归类会话；文件夹为单层结构。"
+          />
+          <TextInput
+            value={new_folder_name}
+            autoFocus
+            placeholder="文件夹名称"
+            onChange={(event) => setNewFolderName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void handleCreateFolder();
+              }
+            }}
+          />
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setCreateFolderOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!new_folder_name.trim()}
+              onClick={() => void handleCreateFolder()}
+            >
+              创建
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={renaming_folder !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRenamingFolder(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader title="重命名文件夹" description="修改后立即生效。" />
+          <TextInput
+            value={rename_folder_name}
+            autoFocus
+            placeholder="文件夹名称"
+            onChange={(event) => setRenameFolderName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void handleRenameFolder();
+              }
+            }}
+          />
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setRenamingFolder(null)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!rename_folder_name.trim()}
+              onClick={() => void handleRenameFolder()}
+            >
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={deleting_folder !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingFolder(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader
+            title="删除文件夹"
+            description={
+              deleting_folder
+                ? `「${deleting_folder.name}」内的会话会移到“最近”，不会被删除。`
+                : ""
+            }
+          />
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setDeletingFolder(null)}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={() => void handleDeleteFolder()}>
+              删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -368,6 +592,84 @@ function SessionGroup({
           ))
         )}
       </div>
+    </div>
+  );
+}
+
+function FolderGroup({
+  folder,
+  conversations,
+  current_conversation_id,
+  onNavigate,
+  collapsed,
+  on_toggle,
+  on_rename,
+  on_delete,
+}: {
+  folder: ConversationFolder;
+  conversations: ConversationSummary[];
+  current_conversation_id: string | null;
+  onNavigate?: () => void;
+  collapsed: boolean;
+  on_toggle: () => void;
+  on_rename: () => void;
+  on_delete: () => void;
+}) {
+  return (
+    <div>
+      <div className="group flex items-center gap-1 px-2 pb-1">
+        <button
+          type="button"
+          onClick={on_toggle}
+          className="flex min-w-0 flex-1 items-center gap-1 text-[10.5px] font-medium tracking-wide text-[#6f747c]"
+        >
+          <ChevronRight
+            size={11}
+            className={cn("shrink-0 transition-transform", !collapsed && "rotate-90")}
+          />
+          <Folder size={11} className="shrink-0" />
+          <span className="truncate">{folder.name}</span>
+          <span className="shrink-0 text-muted/80">{conversations.length}</span>
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label={`文件夹操作：${folder.name}`}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted opacity-0 hover:bg-canvas hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <Ellipsis size={12} />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={4}>
+            <DropdownMenuItem onSelect={on_rename}>
+              <Pencil size={14} />
+              重命名
+            </DropdownMenuItem>
+            <DropdownMenuSeparator className="my-1 h-px bg-line" />
+            <DropdownMenuItem tone="danger" onSelect={on_delete}>
+              <Trash2 size={14} />
+              删除
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      {collapsed ? null : (
+        <div className="flex flex-col gap-0.5">
+          {conversations.length === 0 ? (
+            <p className="px-2 py-1 text-[12px] text-muted">暂无会话</p>
+          ) : (
+            conversations.map((conversation) => (
+              <ConversationItem
+                key={conversation.id}
+                conversation={conversation}
+                is_active={conversation.id === current_conversation_id}
+                onNavigate={onNavigate}
+              />
+            ))
+          )}
+        </div>
+      )}
     </div>
   );
 }

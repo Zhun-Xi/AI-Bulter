@@ -1,6 +1,7 @@
 import { generateId } from "@/shared/lib/id";
 import { findLatestLeaf } from "@/shared/lib/branch";
 import type {
+  ConversationFolder,
   ConversationNode,
   ConversationSnapshot,
   ConversationSummary,
@@ -17,6 +18,7 @@ import {
   isMockConversationGenerating,
   listAllSummaries,
   listMockActiveGenerations,
+  loadMockDatabase,
   persistConversationRecord,
   readOptionalString,
   refreshConversationSummary,
@@ -67,6 +69,7 @@ export function appendMessageRecord(
     origin: "generated",
     copiedFromNodeId: null,
     toolCalls: [],
+    attachments: [],
     createdAt: now,
     updatedAt: now,
     seq: siblingMaxSeq(record.nodes, record.activeNodeId) + 1,
@@ -93,6 +96,7 @@ export function createAssistantSibling(
     origin: "regenerated",
     copiedFromNodeId: null,
     toolCalls: [],
+    attachments: [],
     createdAt: now,
     updatedAt: now,
     seq: siblingMaxSeq(record.nodes, original.parentId) + 1,
@@ -260,6 +264,7 @@ function editNode(
     origin: "edited_copy",
     copiedFromNodeId: original.id,
     toolCalls: [],
+    attachments: original.attachments ?? [],
     createdAt: now,
     updatedAt: now,
     seq: siblingMaxSeq(record.nodes, original.parentId) + 1,
@@ -312,6 +317,7 @@ function convertTempSession(
       isTemp: false,
       createdAt: temp.summary.createdAt,
       updatedAt: now,
+      folderId: null,
     },
     nodes: temp.nodes.map((node) => ({ ...node, conversationId: new_id })),
     activeNodeId: temp.activeNodeId,
@@ -329,9 +335,114 @@ function discardTempSession(temp_conversation_id: string): void {
   }
 }
 
+function listConversationFolders(): ConversationFolder[] {
+  return loadMockDatabase().folders.map((folder) => ({ ...folder }));
+}
+
+function ensureFolderName(name: string, exclude_id?: string): string {
+  const resolved = name.trim();
+  if (!resolved) {
+    throw createMockError("invalidInput", "文件夹名称不能为空");
+  }
+  const taken = loadMockDatabase().folders.some(
+    (folder) =>
+      folder.id !== exclude_id &&
+      folder.name.toLocaleLowerCase() === resolved.toLocaleLowerCase(),
+  );
+  if (taken) {
+    throw createMockError("invalidInput", "文件夹名称已存在");
+  }
+  return resolved;
+}
+
+function createConversationFolder(name: string): ConversationFolder {
+  const database = loadMockDatabase();
+  const resolved = ensureFolderName(name);
+  const now = Date.now();
+  const folder: ConversationFolder = {
+    id: generateId(),
+    name: resolved,
+    createdAt: now,
+    updatedAt: now,
+  };
+  database.folders = [...database.folders, folder];
+  saveMockDatabaseNow();
+  return { ...folder };
+}
+
+function renameConversationFolder(
+  folder_id: string,
+  name: string,
+): ConversationFolder {
+  const database = loadMockDatabase();
+  const folder = database.folders.find((item) => item.id === folder_id);
+  if (!folder) {
+    throw createMockError("notFound", `文件夹 ${folder_id} 不存在`);
+  }
+  const resolved = ensureFolderName(name, folder_id);
+  const updated: ConversationFolder = {
+    ...folder,
+    name: resolved,
+    updatedAt: Date.now(),
+  };
+  database.folders = database.folders.map((item) =>
+    item.id === folder_id ? updated : item,
+  );
+  saveMockDatabaseNow();
+  return { ...updated };
+}
+
+function deleteConversationFolder(folder_id: string): void {
+  const database = loadMockDatabase();
+  if (!database.folders.some((folder) => folder.id === folder_id)) {
+    throw createMockError("notFound", `文件夹 ${folder_id} 不存在`);
+  }
+  database.folders = database.folders.filter((folder) => folder.id !== folder_id);
+  database.conversations = database.conversations.map((record) =>
+    record.summary.folderId === folder_id
+      ? { ...record, summary: { ...record.summary, folderId: null } }
+      : record,
+  );
+  saveMockDatabaseNow();
+}
+
+function moveConversationToFolder(
+  conversation_id: string,
+  folder_id: string | null,
+): ConversationSummary {
+  if (conversation_id.startsWith("tmp_")) {
+    throw createMockError("invalidInput", "临时会话不能归类");
+  }
+  const database = loadMockDatabase();
+  if (
+    folder_id !== null &&
+    !database.folders.some((folder) => folder.id === folder_id)
+  ) {
+    throw createMockError("notFound", `文件夹 ${folder_id} 不存在`);
+  }
+  const record = findConversationRecord(conversation_id);
+  record.summary = { ...record.summary, folderId: folder_id };
+  persistConversationRecord(record);
+  return { ...record.summary };
+}
+
 export const conversation_command_handlers: Record<string, MockHandler> = {
   list_conversations: (args) => listSummaries(readOptionalString(args, "query")),
   list_active_generations: () => listMockActiveGenerations(),
+  list_conversation_folders: () => listConversationFolders(),
+  create_conversation_folder: (args) =>
+    createConversationFolder(String(args.name)),
+  rename_conversation_folder: (args) =>
+    renameConversationFolder(String(args.folderId), String(args.name)),
+  delete_conversation_folder: (args) => {
+    deleteConversationFolder(String(args.folderId));
+    return undefined;
+  },
+  move_conversation_to_folder: (args) =>
+    moveConversationToFolder(
+      String(args.conversationId),
+      typeof args.folderId === "string" ? args.folderId : null,
+    ),
   rename_conversation: (args) =>
     renameConversation(String(args.conversationId), String(args.title)),
   delete_conversation: (args) => {

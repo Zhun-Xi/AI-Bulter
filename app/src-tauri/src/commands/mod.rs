@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod conversation;
+pub mod document;
 pub mod mcp;
 pub mod model_config;
 pub mod streaming;

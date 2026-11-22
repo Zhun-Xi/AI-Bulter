@@ -1,6 +1,7 @@
 import { invokeCommand } from "@/api/transport";
 import type {
   ActiveGeneration,
+  ConversationFolder,
   ConversationSnapshot,
   ConversationSummary,
 } from "@/types/domain";
@@ -90,4 +91,36 @@ export function convertTempSession(
 
 export function discardTempSession(temp_id: string): Promise<void> {
   return invokeCommand<void>("discard_temp_session", { tempConversationId: temp_id });
+}
+
+export function listConversationFolders(): Promise<ConversationFolder[]> {
+  return invokeCommand<ConversationFolder[]>("list_conversation_folders");
+}
+
+export function createConversationFolder(name: string): Promise<ConversationFolder> {
+  return invokeCommand<ConversationFolder>("create_conversation_folder", { name });
+}
+
+export function renameConversationFolder(
+  folder_id: string,
+  name: string,
+): Promise<ConversationFolder> {
+  return invokeCommand<ConversationFolder>("rename_conversation_folder", {
+    folderId: folder_id,
+    name,
+  });
+}
+
+export function deleteConversationFolder(folder_id: string): Promise<void> {
+  return invokeCommand<void>("delete_conversation_folder", { folderId: folder_id });
+}
+
+export function moveConversationToFolder(
+  conversation_id: string,
+  folder_id: string | null,
+): Promise<ConversationSummary> {
+  return invokeCommand<ConversationSummary>("move_conversation_to_folder", {
+    conversationId: conversation_id,
+    folderId: folder_id,
+  });
 }

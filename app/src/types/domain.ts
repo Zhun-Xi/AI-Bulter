@@ -46,6 +46,25 @@ export interface ToolApprovalRequest {
 
 export type ToolApprovalDecision = "allow_once" | "always_allow" | "deny";
 
+/** 用户消息携带的文件提取文本。 */
+export interface ConversationAttachment {
+  name: string;
+  text: string;
+}
+
+/** 本地文件提取结果，供发送前暂存。 */
+export interface UploadedDocument {
+  name: string;
+  text: string;
+  warnings: string[];
+}
+
+/** 一次文件选择/拖拽的结果；单个文件失败不影响其他文件。 */
+export interface DocumentPickResult {
+  documents: UploadedDocument[];
+  failures: { name: string; message: string }[];
+}
+
 export interface ConversationNode {
   id: string;
   conversationId: string;
@@ -58,6 +77,8 @@ export interface ConversationNode {
   origin: NodeOrigin;
   copiedFromNodeId: string | null;
   toolCalls: ToolCallView[];
+  /** 用户消息携带的附件；其他角色为空。 */
+  attachments: ConversationAttachment[];
   createdAt: number;
   updatedAt: number;
   seq: number;
@@ -72,6 +93,16 @@ export interface ConversationSummary {
   /** 是否已有消息，由后端统一计算。 */
   hasMessages: boolean;
   lastMessageAt: number;
+  createdAt: number;
+  updatedAt: number;
+  /** 所属文件夹；null 表示未归类。 */
+  folderId: string | null;
+}
+
+/** 单层会话文件夹。 */
+export interface ConversationFolder {
+  id: string;
+  name: string;
   createdAt: number;
   updatedAt: number;
 }

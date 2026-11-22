@@ -27,3 +27,18 @@ export function testModelConfig(config_id: string): Promise<TestModelResult> {
 export function getEffectiveModelConfig(): Promise<ModelConfigView | null> {
   return invokeCommand<ModelConfigView | null>("get_effective_model_config");
 }
+
+export interface ListAvailableModelsParams {
+  baseUrl: string;
+  apiKey?: string | null;
+  configId?: string | null;
+}
+
+/** 按 OpenAI 兼容的 `/models` 拉取候选模型名。 */
+export function listAvailableModels(params: ListAvailableModelsParams): Promise<string[]> {
+  return invokeCommand<string[]>("list_available_models", {
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey ?? null,
+    configId: params.configId ?? null,
+  });
+}
