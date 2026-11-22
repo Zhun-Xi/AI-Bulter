@@ -199,6 +199,14 @@ pub struct ConversationSnapshot {
     pub active_request_id: Option<String>,
 }
 
+/// 一条仍在后台运行的生成任务；刷新页面后前端据此恢复全部侧栏脉冲与停止入口。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveGeneration {
+    pub conversation_id: String,
+    pub request_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfigView {

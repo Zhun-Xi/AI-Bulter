@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, AppResult};
+use crate::store::models::ActiveGeneration;
 
 pub struct GenerationRegistry {
     tasks: Mutex<HashMap<String, GenerationTask>>,
@@ -105,6 +106,20 @@ impl GenerationRegistry {
             .find(|(_, task)| task.conversation_id == conversation_id)
             .map(|(request_id, _)| request_id.clone())
     }
+
+    /// 当前全部在跑的生成任务；前端刷新时一次性恢复所有会话的脉冲。
+    pub fn list_active_generations(&self) -> Vec<ActiveGeneration> {
+        let Ok(tasks) = self.tasks.lock() else {
+            return Vec::new();
+        };
+        tasks
+            .iter()
+            .map(|(request_id, task)| ActiveGeneration {
+                conversation_id: task.conversation_id.clone(),
+                request_id: request_id.clone(),
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +136,13 @@ mod tests {
             registry.find_request_id_for_conversation("conv-1").as_deref(),
             Some("req-1")
         );
+        assert_eq!(
+            registry.list_active_generations(),
+            vec![ActiveGeneration {
+                conversation_id: "conv-1".into(),
+                request_id: "req-1".into(),
+            }]
+        );
         assert!(!registry.is_conversation_running("conv-2"));
         assert!(!cancel.is_cancelled());
         assert!(registry.request_stop("req-1"));
@@ -129,6 +151,7 @@ mod tests {
         registry.remove("req-1");
         assert!(!registry.is_running("req-1"));
         assert!(!registry.is_conversation_running("conv-1"));
+        assert!(registry.list_active_generations().is_empty());
         assert!(registry.register("req-1", "conv-1").is_ok());
     }
 
@@ -152,9 +175,31 @@ mod tests {
             registry.find_request_id_for_conversation("conv-b").as_deref(),
             Some("req-b")
         );
+        let mut active = registry.list_active_generations();
+        active.sort_by(|left, right| left.conversation_id.cmp(&right.conversation_id));
+        assert_eq!(
+            active,
+            vec![
+                ActiveGeneration {
+                    conversation_id: "conv-a".into(),
+                    request_id: "req-a".into(),
+                },
+                ActiveGeneration {
+                    conversation_id: "conv-b".into(),
+                    request_id: "req-b".into(),
+                },
+            ]
+        );
         // 结束一路不应影响另一路。
         registry.remove("req-a");
         assert!(!registry.is_running("req-a"));
         assert!(registry.is_running("req-b"));
+        assert_eq!(
+            registry.list_active_generations(),
+            vec![ActiveGeneration {
+                conversation_id: "conv-b".into(),
+                request_id: "req-b".into(),
+            }]
+        );
     }
 }

@@ -1,5 +1,6 @@
 import { generateId } from "@/shared/lib/id";
 import type {
+  ActiveGeneration,
   ChatStreamEvent,
   ConversationNode,
   ConversationSummary,
@@ -421,6 +422,14 @@ export function isMockConversationGenerating(conversation_id: string): boolean {
     }
   }
   return false;
+}
+
+/** 与桌面端 `list_active_generations` 一致：一次返回全部在跑的生成。 */
+export function listMockActiveGenerations(): ActiveGeneration[] {
+  return Array.from(active_generations.entries()).map(([request_id, task]) => ({
+    conversationId: task.conversationId,
+    requestId: request_id,
+  }));
 }
 
 interface MockApprovalWaiter {

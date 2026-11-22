@@ -10,7 +10,9 @@ use crate::session::repository::{ConversationRepo, SqliteConversationRepo};
 use crate::session::session_registry::SessionRegistry;
 use crate::session::{DEFAULT_CONVERSATION_TITLE, derive_title_from_content};
 use crate::store::conversation_store;
-use crate::store::models::{ConversationSnapshot, ConversationSummary, NodeStatus};
+use crate::store::models::{
+    ActiveGeneration, ConversationSnapshot, ConversationSummary, NodeStatus,
+};
 
 use super::with_conversation_repo;
 
@@ -35,6 +37,13 @@ pub fn list_conversations(
             .then(right.updated_at.cmp(&left.updated_at))
     });
     Ok(summaries)
+}
+
+#[tauri::command]
+pub fn list_active_generations(state: State<'_, AppState>) -> Vec<ActiveGeneration> {
+    // 一次返回全部在跑的生成，前端刷新后据此恢复所有会话的脉冲，
+    // 不必为每个会话单独查询。
+    state.generation.list_active_generations()
 }
 
 #[tauri::command]

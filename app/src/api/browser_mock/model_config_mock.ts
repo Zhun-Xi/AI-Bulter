@@ -23,11 +23,29 @@ function parseInput(args: MockArgs): ModelConfigInput {
   return value as ModelConfigInput;
 }
 
-// 与桌面端 `validate_base_url` 同规则：仅 http/https，且必须有主机名。
+// 与桌面端 `validate_base_url` 同规则：仅 http/https，且 `scheme://` 后必须有非空主机名。
 function validateBaseUrl(base_url: string): void {
-  // WHATWG 会把 `http:///path` 的首个路径段当主机名，按原始字符串拒绝。
-  const separator = base_url.indexOf("://");
-  if (separator >= 0 && base_url.slice(separator + 3).startsWith("/")) {
+  const separator = base_url.indexOf(":");
+  if (separator <= 0) {
+    throw createMockError("invalidInput", "base_url 不是合法的 URL");
+  }
+  const scheme = base_url.slice(0, separator).toLowerCase();
+  if (scheme !== "http" && scheme !== "https") {
+    throw createMockError(
+      "invalidInput",
+      `base_url 仅支持 http 或 https，当前为 ${scheme}`,
+    );
+  }
+  // WHATWG 会把 `http:/path`、`http:///path` 的首个路径段当主机名，
+  // 必须按原始字符串要求 `//` 加非空主机名。
+  const rest = base_url.slice(separator + 1);
+  if (!rest.startsWith("//")) {
+    throw createMockError("invalidInput", "base_url 缺少主机名");
+  }
+  const authority = rest.slice(2);
+  const host_end = authority.search(/[/?#]/);
+  const host = host_end >= 0 ? authority.slice(0, host_end) : authority;
+  if (!host) {
     throw createMockError("invalidInput", "base_url 缺少主机名");
   }
   let parsed: URL;
@@ -35,12 +53,6 @@ function validateBaseUrl(base_url: string): void {
     parsed = new URL(base_url);
   } catch {
     throw createMockError("invalidInput", "base_url 不是合法的 URL");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw createMockError(
-      "invalidInput",
-      `base_url 仅支持 http 或 https，当前为 ${parsed.protocol.replace(":", "")}`,
-    );
   }
   if (!parsed.hostname) {
     throw createMockError("invalidInput", "base_url 缺少主机名");

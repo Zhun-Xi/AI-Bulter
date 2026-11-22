@@ -16,6 +16,7 @@ import {
   findTempSession,
   isMockConversationGenerating,
   listAllSummaries,
+  listMockActiveGenerations,
   persistConversationRecord,
   readOptionalString,
   refreshConversationSummary,
@@ -330,6 +331,7 @@ function discardTempSession(temp_conversation_id: string): void {
 
 export const conversation_command_handlers: Record<string, MockHandler> = {
   list_conversations: (args) => listSummaries(readOptionalString(args, "query")),
+  list_active_generations: () => listMockActiveGenerations(),
   rename_conversation: (args) =>
     renameConversation(String(args.conversationId), String(args.title)),
   delete_conversation: (args) => {

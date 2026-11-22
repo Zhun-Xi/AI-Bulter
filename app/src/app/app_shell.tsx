@@ -3,6 +3,7 @@ import { Outlet } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
 import { useBreakpoint } from "@/shared/lib/use_breakpoint";
 import { useAppStore } from "@/stores/app_store";
+import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
 import { Sidebar } from "./sidebar";
 
@@ -23,11 +24,29 @@ export function AppShell() {
   const closeMobileDrawer = useAppStore((state) => state.closeMobileDrawer);
   const loadAppMeta = useAppStore((state) => state.loadAppMeta);
   const refreshSessions = useSessionStore((state) => state.refresh);
+  const syncActiveGenerations = useChatStore((state) => state.syncActiveGenerations);
+  const has_generating = useChatStore(
+    (state) => state.generating_conversation_ids.length > 0,
+  );
 
   useEffect(() => {
     void loadAppMeta();
     void refreshSessions();
-  }, [loadAppMeta, refreshSessions]);
+    // 刷新后一次性恢复所有会话的生成脉冲与停止入口。
+    void syncActiveGenerations();
+  }, [loadAppMeta, refreshSessions, syncActiveGenerations]);
+
+  // 全局校准：存在脉冲时单个请求覆盖所有会话，任务结束即收口；
+  // 不为每个会话单独轮询。
+  useEffect(() => {
+    if (!has_generating) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void useChatStore.getState().syncActiveGenerations();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [has_generating]);
 
   useEffect(() => {
     closeMediumOverlay();

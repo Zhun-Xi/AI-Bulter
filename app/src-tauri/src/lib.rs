@@ -89,6 +89,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app::get_app_meta,
             commands::conversation::list_conversations,
+            commands::conversation::list_active_generations,
             commands::conversation::rename_conversation,
             commands::conversation::delete_conversation,
             commands::conversation::set_conversation_pinned,

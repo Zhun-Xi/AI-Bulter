@@ -29,23 +29,26 @@ pub fn list_model_configs(state: State<'_, AppState>) -> AppResult<Vec<ModelConf
 /// 其他 scheme（file、ftp、javascript 等）一律拒绝。前端保留同名校验做即时反馈，
 /// 这里是最终裁决，mock 与桌面端共用同一套规则文案。
 fn validate_base_url(base_url: &str) -> AppResult<()> {
-    // WHATWG 会把 `http:///path` 的首个路径段解析成主机名（这里得到 "path"），
-    // 与用户输入的字面含义不符；先按原始字符串拒绝 `scheme://` 后紧跟 `/` 的写法。
-    if let Some(separator) = base_url.find("://")
-        && base_url[separator + 3..].starts_with('/')
-    {
+    let Some((scheme, rest)) = base_url.split_once(':') else {
+        return Err(AppError::InvalidInput("base_url 不是合法的 URL".into()));
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(AppError::InvalidInput(format!(
+            "base_url 仅支持 http 或 https，当前为 {scheme}"
+        )));
+    }
+    // WHATWG 解析器会把 `http:/path`、`http:///path` 的首个路径段当成主机名，
+    // 与用户输入的字面含义不符；先按原始字符串要求 `scheme://` 加非空主机名。
+    let Some(authority) = rest.strip_prefix("//") else {
+        return Err(AppError::InvalidInput("base_url 缺少主机名".into()));
+    };
+    let host_end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+    if authority[..host_end].is_empty() {
         return Err(AppError::InvalidInput("base_url 缺少主机名".into()));
     }
     let parsed = reqwest::Url::parse(base_url)
         .map_err(|_| AppError::InvalidInput("base_url 不是合法的 URL".into()))?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(AppError::InvalidInput(format!(
-                "base_url 仅支持 http 或 https，当前为 {other}"
-            )));
-        }
-    }
     if parsed.host_str().is_none_or(str::is_empty) {
         return Err(AppError::InvalidInput("base_url 缺少主机名".into()));
     }
@@ -366,6 +369,10 @@ mod tests {
             "http:///path",
             "https:///v1",
             "HTTP:///v1",
+            // 单斜杠写法同样会被解析成主机名，必须与表单口径一致地拒绝。
+            "http:/path",
+            "https:/v1",
+            "HTTP:/v1",
         ] {
             assert_invalid(url);
         }

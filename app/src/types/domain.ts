@@ -86,6 +86,12 @@ export interface ConversationSnapshot {
   activeRequestId: string | null;
 }
 
+/** 一条仍在后台运行的生成任务；用于刷新后恢复全部会话的侧栏脉冲。 */
+export interface ActiveGeneration {
+  conversationId: string;
+  requestId: string;
+}
+
 export interface ModelConfigView {
   id: string;
   name: string;

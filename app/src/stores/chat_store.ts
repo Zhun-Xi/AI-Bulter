@@ -4,6 +4,7 @@ import {
   deleteNode as deleteNodeApi,
   editNode as editNodeApi,
   getConversation,
+  listActiveGenerations as listActiveGenerationsApi,
 } from "@/api/conversation_api";
 import {
   regenerateMessage as regenerateMessageApi,
@@ -13,6 +14,7 @@ import {
 } from "@/api/chat_api";
 import { ApiError } from "@/api/transport";
 import type {
+  ActiveGeneration,
   ChatStreamEvent,
   ConversationNode,
   ConversationSnapshot,
@@ -63,6 +65,8 @@ export interface ChatState {
   loadConversation: (conversation_id: string) => Promise<void>;
   /** 仅重新拉取当前会话快照，不清空界面。 */
   refreshSnapshot: () => Promise<void>;
+  /** 一次拉取全部在跑的生成，恢复/清理所有会话的侧栏脉冲。 */
+  syncActiveGenerations: () => Promise<void>;
   clear: () => void;
   /** 返回是否发送成功；失败时调用方负责回填草稿。 */
   sendMessage: (content: string, options?: SendMessageOptions) => Promise<boolean>;
@@ -138,6 +142,26 @@ export const useChatStore = create<ChatState>()((set, get) => {
       request_id: stream?.request_id ?? detached?.request_id ?? null,
       assistant_node_id: stream?.assistant_node_id ?? null,
     });
+  }
+
+  /** 以后端快照为准同步断连标记；仅在状态实际变化时重算，避免轮询抖动。 */
+  function syncDetachedStream(
+    conversation_id: string,
+    active_request_id: string | null,
+  ): void {
+    const existing = detached_streams.get(conversation_id);
+    if (active_request_id) {
+      if (existing?.request_id === active_request_id) {
+        return;
+      }
+      detached_streams.set(conversation_id, { request_id: active_request_id });
+    } else {
+      if (!existing) {
+        return;
+      }
+      detached_streams.delete(conversation_id);
+    }
+    syncStreamState();
   }
 
   function reportError(error: unknown, fallback: string): string {
@@ -309,11 +333,13 @@ export const useChatStore = create<ChatState>()((set, get) => {
           appendAssistantText(assistant_node_id, buffered);
         }
       }
-      // 刷新后的事件通道不会再收到 done：快照里任务已结束时清掉断连标记。
-      const detached = detached_streams.get(conversation_id);
-      if (detached && !snapshot.activeRequestId) {
-        detached_streams.delete(conversation_id);
-        syncStreamState();
+      // 后端快照是「是否仍在生成」的唯一真相：断连标记据此增删。
+      if (active_streams.has(conversation_id)) {
+        if (detached_streams.delete(conversation_id)) {
+          syncStreamState();
+        }
+      } else {
+        syncDetachedStream(conversation_id, snapshot.activeRequestId);
       }
     } catch (error) {
       set({ last_error: readErrorMessage(error, "加载会话失败") });
@@ -513,6 +539,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
         // 快照里已包含后端节流落库的片段，无需等生成结束。
         const stream_after = active_streams.get(conversation_id) ?? null;
         if (stream_after) {
+          // 本地事件通道仍在，断连标记没有意义。
+          detached_streams.delete(conversation_id);
           const assistant_node_id =
             stream_after.assistant_node_id ??
             [...snapshot.nodes]
@@ -533,22 +561,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
             stream_after.buffer = "";
             appendAssistantText(assistant_node_id, buffered);
           }
-        } else if (snapshot.activeRequestId) {
-          // 刷新后事件通道已断开，但后端仍在生成：记下断连流，
-          // 恢复停止入口，靠轮询快照更新内容与终态。
-          detached_streams.set(conversation_id, {
-            request_id: snapshot.activeRequestId,
-          });
-          set({ is_loading: false });
-          syncStreamState();
         } else {
-          set({
-            is_loading: false,
-            is_generating: false,
-            is_stream_connected: false,
-            request_id: null,
-            assistant_node_id: null,
-          });
+          // 以快照为唯一判据：activeRequestId 为空时必须无条件清掉断连标记并重算脉冲，
+          // 不能等轮询兜底，否则刷新后切走会永久残留。
+          syncDetachedStream(conversation_id, snapshot.activeRequestId);
+          set({ is_loading: false });
         }
       } catch (error) {
         if (token !== load_token) {
@@ -563,6 +580,39 @@ export const useChatStore = create<ChatState>()((set, get) => {
 
     refreshSnapshot: async () => {
       await reloadSnapshot();
+    },
+
+    syncActiveGenerations: async () => {
+      let items: ActiveGeneration[];
+      try {
+        items = await listActiveGenerationsApi();
+      } catch {
+        // 后台校准失败不打扰用户；下次轮询或会话加载会再对齐。
+        return;
+      }
+      const active_ids = new Set(items.map((item) => item.conversationId));
+      let changed = false;
+      for (const conversation_id of [...detached_streams.keys()]) {
+        // 后端已无该任务：脉冲与停止入口立即收口。
+        if (!active_ids.has(conversation_id)) {
+          detached_streams.delete(conversation_id);
+          changed = true;
+        }
+      }
+      for (const item of items) {
+        // 本地事件通道仍在的会话不需要断连标记。
+        if (active_streams.has(item.conversationId)) {
+          continue;
+        }
+        if (detached_streams.get(item.conversationId)?.request_id === item.requestId) {
+          continue;
+        }
+        detached_streams.set(item.conversationId, { request_id: item.requestId });
+        changed = true;
+      }
+      if (changed) {
+        syncStreamState();
+      }
     },
 
     clear: () => {

@@ -1,11 +1,20 @@
 import { invokeCommand } from "@/api/transport";
-import type { ConversationSnapshot, ConversationSummary } from "@/types/domain";
+import type {
+  ActiveGeneration,
+  ConversationSnapshot,
+  ConversationSummary,
+} from "@/types/domain";
 
 export function listConversations(query?: string): Promise<ConversationSummary[]> {
   return invokeCommand<ConversationSummary[]>(
     "list_conversations",
     query ? { query } : {},
   );
+}
+
+/** 一次取回全部在跑的生成，用于刷新后恢复所有会话的脉冲。 */
+export function listActiveGenerations(): Promise<ActiveGeneration[]> {
+  return invokeCommand<ActiveGeneration[]>("list_active_generations");
 }
 
 export function renameConversation(
