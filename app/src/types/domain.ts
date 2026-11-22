@@ -123,6 +123,19 @@ export interface ActiveGeneration {
   requestId: string;
 }
 
+/** 推理参数方言：决定写哪个厂商字段。 */
+export type ModelReasoningDialect = "none" | "openai" | "deepseek" | "anthropic" | "gemini";
+/** 思考强度；off 表示不发送任何推理字段。 */
+export type ModelReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "max";
+export type ModelExtraParamType = "string" | "number" | "boolean" | "json";
+
+/** 用户追加的请求参数；value 统一以文本保存，按 valueType 转换。 */
+export interface ModelConfigExtraParam {
+  key: string;
+  valueType: ModelExtraParamType;
+  value: string;
+}
+
 export interface ModelConfigView {
   id: string;
   name: string;
@@ -131,6 +144,9 @@ export interface ModelConfigView {
   temperature: number;
   maxTokens: number | null;
   contextWindow: number;
+  reasoningDialect: ModelReasoningDialect;
+  reasoningEffort: ModelReasoningEffort;
+  extraParams: ModelConfigExtraParam[];
   isDefault: boolean;
   hasApiKey: boolean;
   createdAt: number;
@@ -146,6 +162,9 @@ export interface ModelConfigInput {
   temperature?: number | null;
   maxTokens?: number | null;
   contextWindow?: number | null;
+  reasoningDialect?: ModelReasoningDialect | null;
+  reasoningEffort?: ModelReasoningEffort | null;
+  extraParams?: ModelConfigExtraParam[] | null;
   isDefault?: boolean | null;
 }
 

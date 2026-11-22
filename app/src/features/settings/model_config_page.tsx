@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Info, Pencil, Plus, Star, Trash2 } from "lucide-react";
-import type { ModelConfigInput, ModelConfigView } from "@/types/domain";
+import type {
+  ModelConfigExtraParam,
+  ModelConfigInput,
+  ModelConfigView,
+  ModelExtraParamType,
+  ModelReasoningDialect,
+  ModelReasoningEffort,
+} from "@/types/domain";
 import { listAvailableModels } from "@/api/model_config_api";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { useAppStore } from "@/stores/app_store";
@@ -11,6 +18,11 @@ import {
   find_provider_preset,
   find_provider_preset_by_base_url,
 } from "@/shared/lib/model_provider_presets";
+import {
+  MAX_MODEL_EXTRA_PARAMS,
+  MODEL_EXTRA_PARAM_TYPES,
+  validateModelExtraParams,
+} from "@/shared/lib/model_extra_params";
 import { SectionHeader } from "@/shared/ui/section_header";
 import { EmptyState } from "@/shared/ui/empty_state";
 import { Button } from "@/shared/ui/button";
@@ -28,6 +40,48 @@ const DEFAULT_TEMPERATURE = 0.7;
 const DEFAULT_CONTEXT_WINDOW = 65536;
 const MIN_CONTEXT_WINDOW = 1024;
 
+const REASONING_DIALECT_OPTIONS: {
+  value: ModelReasoningDialect;
+  label: string;
+  hint: string;
+}[] = [
+  { value: "none", label: "不发送", hint: "不追加任何思考字段，兼容大多数网关。" },
+  { value: "openai", label: "OpenAI", hint: "发送 reasoning_effort。" },
+  { value: "deepseek", label: "DeepSeek", hint: "发送 thinking.type = enabled。" },
+  { value: "anthropic", label: "Anthropic", hint: "发送 thinking.budget_tokens。" },
+  { value: "gemini", label: "Gemini", hint: "发送 thinkingConfig.thinkingBudget。" },
+];
+
+const REASONING_EFFORT_OPTIONS: { value: ModelReasoningEffort; label: string }[] = [
+  { value: "off", label: "关闭（不发送）" },
+  { value: "minimal", label: "最低" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "max", label: "最高" },
+];
+
+function findDialectLabel(dialect: ModelReasoningDialect): string {
+  return REASONING_DIALECT_OPTIONS.find((option) => option.value === dialect)?.label ?? dialect;
+}
+
+function findEffortLabel(effort: ModelReasoningEffort): string {
+  return REASONING_EFFORT_OPTIONS.find((option) => option.value === effort)?.label ?? effort;
+}
+
+function extraParamValuePlaceholder(value_type: ModelExtraParamType): string {
+  switch (value_type) {
+    case "number":
+      return "例如：0.5";
+    case "boolean":
+      return "true 或 false";
+    case "json":
+      return '例如：{"mode":"fast"}';
+    default:
+      return "参数值";
+  }
+}
+
 interface ModelConfigFormState {
   provider_id: string;
   name: string;
@@ -37,6 +91,9 @@ interface ModelConfigFormState {
   temperature: string;
   max_tokens: string;
   context_window: string;
+  reasoning_dialect: ModelReasoningDialect;
+  reasoning_effort: ModelReasoningEffort;
+  extra_params: ModelConfigExtraParam[];
   is_default: boolean;
 }
 
@@ -47,7 +104,8 @@ type ModelConfigField =
   | "api_key"
   | "temperature"
   | "max_tokens"
-  | "context_window";
+  | "context_window"
+  | "extra_params";
 
 type ModelConfigFieldErrors = Partial<Record<ModelConfigField, string>>;
 
@@ -65,6 +123,9 @@ function createFormState(
       temperature: String(DEFAULT_TEMPERATURE),
       max_tokens: "",
       context_window: String(DEFAULT_CONTEXT_WINDOW),
+      reasoning_dialect: "none",
+      reasoning_effort: "off",
+      extra_params: [],
       is_default: !has_existing_configs,
     };
   }
@@ -79,6 +140,9 @@ function createFormState(
     context_window: String(
       Number.isFinite(config.contextWindow) ? config.contextWindow : DEFAULT_CONTEXT_WINDOW,
     ),
+    reasoning_dialect: config.reasoningDialect ?? "none",
+    reasoning_effort: config.reasoningEffort ?? "off",
+    extra_params: config.extraParams.map((entry) => ({ ...entry })),
     is_default: config.isDefault,
   };
 }
@@ -135,6 +199,16 @@ function buildFormInput(
     }
   }
 
+  // 未填写的空行直接忽略，避免「点了添加但没填」阻塞保存。
+  const filled_extra_params = form.extra_params.filter(
+    (entry) => entry.key.trim() !== "" || entry.value.trim() !== "",
+  );
+  const { errors: extra_param_errors, normalized: extra_params } =
+    validateModelExtraParams(filled_extra_params);
+  if (extra_param_errors.length > 0) {
+    errors.extra_params = extra_param_errors[0];
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors, input: null };
   }
@@ -150,6 +224,9 @@ function buildFormInput(
       temperature,
       maxTokens: max_tokens,
       contextWindow: context_window,
+      reasoningDialect: form.reasoning_dialect,
+      reasoningEffort: form.reasoning_effort,
+      extraParams: extra_params,
       isDefault: form.is_default,
     },
   };
@@ -354,6 +431,21 @@ export function ModelConfigPage() {
                       : DEFAULT_CONTEXT_WINDOW}
                   </dd>
                 </div>
+                {config.reasoningDialect !== "none" && config.reasoningEffort !== "off" ? (
+                  <div className="flex items-center gap-1.5">
+                    <dt className="text-muted">思考强度</dt>
+                    <dd className="text-fg">
+                      {findDialectLabel(config.reasoningDialect)} ·{" "}
+                      {findEffortLabel(config.reasoningEffort)}
+                    </dd>
+                  </div>
+                ) : null}
+                {config.extraParams.length > 0 ? (
+                  <div className="flex items-center gap-1.5">
+                    <dt className="text-muted">额外参数</dt>
+                    <dd className="text-fg">{config.extraParams.length} 项</dd>
+                  </div>
+                ) : null}
                 <div className="flex items-center gap-1.5">
                   <dt className="text-muted">创建于</dt>
                   <dd className="text-fg">
@@ -571,6 +663,8 @@ function ModelConfigDialog({
           preset.context_window !== null
             ? String(preset.context_window)
             : previous.context_window,
+        reasoning_dialect: preset.reasoning_dialect,
+        reasoning_effort: preset.reasoning_effort,
       };
     });
     setErrors((previous) => {
@@ -591,6 +685,42 @@ function ModelConfigDialog({
     setErrors((previous) => {
       const next_errors = { ...previous };
       delete next_errors[key as ModelConfigField];
+      return next_errors;
+    });
+  }
+
+  function updateExtraParam(index: number, patch: Partial<ModelConfigExtraParam>): void {
+    setForm((previous) => ({
+      ...previous,
+      extra_params: previous.extra_params.map((entry, entry_index) =>
+        entry_index === index ? { ...entry, ...patch } : entry,
+      ),
+    }));
+    setErrors((previous) => {
+      const next_errors = { ...previous };
+      delete next_errors.extra_params;
+      return next_errors;
+    });
+  }
+
+  function addExtraParam(): void {
+    setForm((previous) => ({
+      ...previous,
+      extra_params: [
+        ...previous.extra_params,
+        { key: "", valueType: "string", value: "" },
+      ],
+    }));
+  }
+
+  function removeExtraParam(index: number): void {
+    setForm((previous) => ({
+      ...previous,
+      extra_params: previous.extra_params.filter((_, entry_index) => entry_index !== index),
+    }));
+    setErrors((previous) => {
+      const next_errors = { ...previous };
+      delete next_errors.extra_params;
       return next_errors;
     });
   }
@@ -734,6 +864,125 @@ function ModelConfigDialog({
               placeholder={String(DEFAULT_CONTEXT_WINDOW)}
               onChange={(event) => updateField("context_window", event.target.value)}
             />
+          </FormField>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <FormField
+              label="推理参数格式"
+              hint={
+                REASONING_DIALECT_OPTIONS.find(
+                  (option) => option.value === form.reasoning_dialect,
+                )?.hint
+              }
+            >
+              <select
+                value={form.reasoning_dialect}
+                onChange={(event) =>
+                  updateField(
+                    "reasoning_dialect",
+                    event.target.value as ModelReasoningDialect,
+                  )
+                }
+                className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-accent/60 focus:outline-none focus:ring-3 focus:ring-accent/10"
+              >
+                {REASONING_DIALECT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </FormField>
+            <FormField
+              label="思考强度"
+              hint="关闭时不发送任何思考字段；其余按所选格式换算。"
+            >
+              <select
+                value={form.reasoning_effort}
+                onChange={(event) =>
+                  updateField(
+                    "reasoning_effort",
+                    event.target.value as ModelReasoningEffort,
+                  )
+                }
+                className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-accent/60 focus:outline-none focus:ring-3 focus:ring-accent/10"
+              >
+                {REASONING_EFFORT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </FormField>
+          </div>
+
+          <FormField
+            label="额外参数"
+            hint={`随请求体一起发送；model、messages、stream 等内置字段不可覆盖，最多 ${MAX_MODEL_EXTRA_PARAMS} 项。`}
+            error={errors.extra_params}
+          >
+            <div className="flex flex-col gap-2">
+              {form.extra_params.length === 0 ? (
+                <p className="text-[12px] text-muted">
+                  暂无；可添加网关要求的专有字段。
+                </p>
+              ) : null}
+              {form.extra_params.map((entry, index) => (
+                <div
+                  key={index}
+                  className="flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,1fr)_92px_minmax(0,1fr)_32px] sm:items-center"
+                >
+                  <TextInput
+                    value={entry.key}
+                    placeholder="参数键"
+                    onChange={(event) =>
+                      updateExtraParam(index, { key: event.target.value })
+                    }
+                  />
+                  <select
+                    value={entry.valueType}
+                    onChange={(event) =>
+                      updateExtraParam(index, {
+                        valueType: event.target.value as ModelExtraParamType,
+                      })
+                    }
+                    className="h-9 w-full rounded-control border border-line bg-bg px-2 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-accent/60 focus:outline-none focus:ring-3 focus:ring-accent/10"
+                  >
+                    {MODEL_EXTRA_PARAM_TYPES.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <TextInput
+                    value={entry.value}
+                    placeholder={extraParamValuePlaceholder(entry.valueType)}
+                    onChange={(event) =>
+                      updateExtraParam(index, { value: event.target.value })
+                    }
+                  />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="justify-self-start text-danger hover:bg-danger/5"
+                    aria-label={`删除第 ${index + 1} 个额外参数`}
+                    onClick={() => removeExtraParam(index)}
+                  >
+                    <Trash2 size={14} />
+                  </Button>
+                </div>
+              ))}
+              <div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={form.extra_params.length >= MAX_MODEL_EXTRA_PARAMS}
+                  onClick={addExtraParam}
+                >
+                  <Plus size={14} />
+                  添加参数
+                </Button>
+              </div>
+            </div>
           </FormField>
 
           <div className="flex items-center justify-between gap-3 rounded-control border border-line px-3 py-2.5">

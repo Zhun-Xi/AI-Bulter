@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 4;
+pub const LATEST_SCHEMA_VERSION: i32 = 5;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -16,6 +16,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (
         4,
         include_str!("../../migrations/0004_folders_and_attachments.sql"),
+    ),
+    (
+        5,
+        include_str!("../../migrations/0005_reasoning_and_extra_params.sql"),
     ),
 ];
 
@@ -218,13 +222,31 @@ mod tests {
                 assert_eq!(version, LATEST_SCHEMA_VERSION);
 
                 // 原有配置保留，新列取默认值。
-                let (name, context_window): (String, i64) = conn.query_row(
-                    "SELECT name, context_window FROM model_configs WHERE id = 'cfg1'",
+                let (name, context_window, dialect, effort, extra): (
+                    String,
+                    i64,
+                    String,
+                    String,
+                    String,
+                ) = conn.query_row(
+                    "SELECT name, context_window, reasoning_dialect, reasoning_effort, extra_params \
+                     FROM model_configs WHERE id = 'cfg1'",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
                 )?;
                 assert_eq!(name, "旧配置");
                 assert_eq!(context_window, 65536);
+                assert_eq!(dialect, "none");
+                assert_eq!(effort, "off");
+                assert_eq!(extra, "[]");
 
                 // 重复执行不会重复预置内置 Echo。
                 let echo_count: i64 = conn.query_row(

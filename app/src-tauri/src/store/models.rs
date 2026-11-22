@@ -232,6 +232,16 @@ pub struct ActiveGeneration {
     pub request_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConfigExtraParam {
+    pub key: String,
+    /// `string` / `number` / `boolean` / `json`。
+    pub value_type: String,
+    /// 统一以文本保存，写请求时按 `value_type` 转换。
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfigView {
@@ -243,6 +253,12 @@ pub struct ModelConfigView {
     pub max_tokens: Option<i64>,
     /// 模型上下文窗口，供请求前预算与压缩使用。
     pub context_window: i64,
+    /// 推理参数方言：`none` / `openai` / `deepseek` / `anthropic` / `gemini`。
+    pub reasoning_dialect: String,
+    /// 思考强度：`off` / `minimal` / `low` / `medium` / `high` / `max`。
+    pub reasoning_effort: String,
+    /// 用户追加的请求参数，保存为条目数组以保留类型与顺序。
+    pub extra_params: Vec<ModelConfigExtraParam>,
     pub is_default: bool,
     pub has_api_key: bool,
     pub created_at: i64,
@@ -263,6 +279,15 @@ pub struct ModelConfigInput {
     /// 未传时保留已有值，新建配置使用默认 65536。
     #[serde(default)]
     pub context_window: Option<i64>,
+    /// 未传时保留已有值，新建配置默认 `none`。
+    #[serde(default)]
+    pub reasoning_dialect: Option<String>,
+    /// 未传时保留已有值，新建配置默认 `off`。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// 未传时保留已有值，新建配置默认空列表。
+    #[serde(default)]
+    pub extra_params: Option<Vec<ModelConfigExtraParam>>,
     pub is_default: Option<bool>,
 }
 

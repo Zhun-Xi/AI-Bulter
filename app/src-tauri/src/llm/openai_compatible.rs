@@ -75,6 +75,19 @@ impl OpenAiCompatibleProvider {
         if let Some(tool_choice) = &request.tool_choice {
             body["tool_choice"] = json!(tool_choice);
         }
+        let body_map = body
+            .as_object_mut()
+            .expect("chat/completions 请求体必须是对象");
+        // 用户额外参数先写入；保留键在保存时已拒绝，这里再防御一次。
+        for (key, value) in &request.extra_params {
+            if !super::extra_params::is_reserved_body_key(key) {
+                body_map.insert(key.clone(), value.clone());
+            }
+        }
+        // 最后按厂商方言写思考参数，避免被额外参数覆盖。
+        if let Some(reasoning) = &request.reasoning {
+            reasoning.apply_to_body(body_map);
+        }
         body
     }
 }
@@ -548,6 +561,8 @@ mod tests {
             stream: true,
             tools: None,
             tool_choice: None,
+            reasoning: None,
+            extra_params: Default::default(),
         };
         let body = provider.build_body(&request);
         assert_eq!(
@@ -560,6 +575,38 @@ mod tests {
         assert!(body.get("tools").is_none());
         assert!(body.get("tool_choice").is_none());
         assert_eq!(body["max_tokens"], 64);
+    }
+
+    #[test]
+    fn build_body_applies_extra_params_without_overriding_builtins() {
+        use crate::llm::reasoning::{
+            ReasoningDialect, ReasoningEffort, ReasoningParams,
+        };
+
+        let provider = OpenAiCompatibleProvider::new("https://api.example.com/v1", "key").unwrap();
+        let mut extra_params = serde_json::Map::new();
+        extra_params.insert("custom_field".into(), json!("custom"));
+        // 防御旧数据：即使存了保留键也不能覆盖请求骨架。
+        extra_params.insert("stream".into(), json!(false));
+        let request = ChatRequest {
+            model: "deepseek-chat".to_string(),
+            messages: vec![user_message("你好")],
+            temperature: 0.7,
+            max_tokens: Some(64),
+            stream: true,
+            tools: None,
+            tool_choice: None,
+            reasoning: Some(ReasoningParams {
+                dialect: ReasoningDialect::Openai,
+                effort: ReasoningEffort::Medium,
+                budget_tokens: None,
+            }),
+            extra_params,
+        };
+        let body = provider.build_body(&request);
+        assert_eq!(body["custom_field"], "custom");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["reasoning_effort"], "medium");
     }
 
     #[test]
@@ -606,6 +653,8 @@ mod tests {
                 parameters: parameters.clone(),
             }]),
             tool_choice: Some("auto".to_string()),
+            reasoning: None,
+            extra_params: Default::default(),
         };
         let body = provider.build_body(&request);
         let messages = body["messages"].as_array().expect("messages 应为数组");

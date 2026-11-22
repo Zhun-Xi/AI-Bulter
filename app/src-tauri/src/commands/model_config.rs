@@ -8,6 +8,7 @@ use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::llm::openai_compatible::OpenAiCompatibleProvider;
 use crate::llm::provider::{ChatMessage, ChatProvider, ChatRequest};
+use crate::llm::reasoning::{ALL_DIALECT_IDS, ALL_EFFORT_IDS};
 use crate::llm::secret_store::secret_ref_for_config;
 use crate::session::now_millis;
 use crate::store::model_config_store::{self, ModelConfigRow};
@@ -58,6 +59,27 @@ fn validate_base_url(base_url: &str) -> AppResult<()> {
         return Err(AppError::InvalidInput("base_url 缺少主机名".into()));
     }
     Ok(())
+}
+
+/// 校验枚举型配置：未传时沿用旧值或默认值，传入非法值直接报错。
+fn normalize_choice(
+    value: Option<&str>,
+    fallback: &str,
+    allowed: &[&str],
+    label: &str,
+) -> AppResult<String> {
+    let value = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback)
+        .to_ascii_lowercase();
+    if allowed.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "{label}取值 {value} 不受支持，可选 {allowed:?}"
+        )))
+    }
 }
 
 #[tauri::command]
@@ -111,6 +133,32 @@ pub fn save_model_config(
         .map(|row| row.id.clone())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
+    let reasoning_dialect = normalize_choice(
+        input.reasoning_dialect.as_deref(),
+        existing
+            .as_ref()
+            .map(|row| row.reasoning_dialect.as_str())
+            .unwrap_or("none"),
+        ALL_DIALECT_IDS,
+        "推理参数格式",
+    )?;
+    let reasoning_effort = normalize_choice(
+        input.reasoning_effort.as_deref(),
+        existing
+            .as_ref()
+            .map(|row| row.reasoning_effort.as_str())
+            .unwrap_or("off"),
+        ALL_EFFORT_IDS,
+        "思考强度",
+    )?;
+    let extra_params = match &input.extra_params {
+        Some(entries) => crate::llm::extra_params::validate_extra_params(entries)?,
+        None => existing
+            .as_ref()
+            .map(|row| row.extra_params.clone())
+            .unwrap_or_default(),
+    };
+
     let api_key = input
         .api_key
         .as_deref()
@@ -153,6 +201,9 @@ pub fn save_model_config(
                     .map(|row| row.context_window)
                     .unwrap_or(model_config_store::DEFAULT_CONTEXT_WINDOW)
             }),
+        reasoning_dialect,
+        reasoning_effort,
+        extra_params,
         created_at: existing.as_ref().map(|row| row.created_at).unwrap_or(now),
         updated_at: now,
     };
@@ -300,6 +351,9 @@ pub async fn test_model_config(
         stream: false,
         tools: None,
         tool_choice: None,
+        // 连通性测试只发最小请求：思考预算与 max_tokens=1 互斥，带上反而会假失败。
+        reasoning: None,
+        extra_params: Default::default(),
     };
     let started = Instant::now();
     let outcome = provider.send_once(request).await;

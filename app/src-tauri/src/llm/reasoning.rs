@@ -1,0 +1,261 @@
+//! 各厂商「思考强度」参数的方言适配。
+//!
+//! 传输层只有 OpenAI 兼容的 `chat/completions`，但不同服务商表达推理强度的字段不同：
+//! 因此把「方言 + 强度」抽象成配置，写请求体时只输出该方言认识的字段。
+//! 未知或缺省一律不写，避免向不支持的网关硬塞字段导致 400。
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// Anthropic 要求 `budget_tokens` 至少 1024。
+const MIN_THINKING_BUDGET: i64 = 1024;
+
+/// 保存配置时允许的方言取值。
+pub const ALL_DIALECT_IDS: &[&str] = &["none", "openai", "deepseek", "anthropic", "gemini"];
+/// 保存配置时允许的强度取值。
+pub const ALL_EFFORT_IDS: &[&str] = &["off", "minimal", "low", "medium", "high", "max"];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningDialect {
+    /// 不发送任何推理字段。
+    #[default]
+    None,
+    Openai,
+    Deepseek,
+    Anthropic,
+    Gemini,
+}
+
+impl ReasoningDialect {
+    pub fn from_id(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "openai" => Self::Openai,
+            "deepseek" => Self::Deepseek,
+            "anthropic" => Self::Anthropic,
+            "gemini" => Self::Gemini,
+            _ => Self::None,
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Openai => "openai",
+            Self::Deepseek => "deepseek",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    /// 不发送思考参数，保持服务端默认行为。
+    #[default]
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub fn from_id(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Self::Minimal,
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            "max" => Self::Max,
+            _ => Self::Off,
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    /// 强度对应的思考预算；`off` 不产生预算。
+    pub const fn budget_tokens(self) -> Option<i64> {
+        match self {
+            Self::Off => None,
+            Self::Minimal => Some(1024),
+            Self::Low => Some(2048),
+            Self::Medium => Some(8192),
+            Self::High => Some(16384),
+            Self::Max => Some(32768),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasoningParams {
+    pub dialect: ReasoningDialect,
+    pub effort: ReasoningEffort,
+    /// 显式预算优先于按强度换算（当前界面不暴露，保留给后续精确控制）。
+    pub budget_tokens: Option<i64>,
+}
+
+impl ReasoningParams {
+    /// 由配置值构造；方言为 `none` 或强度为 `off` 时返回 `None`（不写任何字段）。
+    pub fn from_config(dialect: &str, effort: &str) -> Option<Self> {
+        let dialect = ReasoningDialect::from_id(dialect);
+        let effort = ReasoningEffort::from_id(effort);
+        if dialect == ReasoningDialect::None || effort == ReasoningEffort::Off {
+            return None;
+        }
+        Some(Self {
+            dialect,
+            effort,
+            budget_tokens: None,
+        })
+    }
+
+    /// 把该方言对应的字段写入请求体。
+    pub fn apply_to_body(&self, body: &mut Map<String, Value>) {
+        match self.dialect {
+            ReasoningDialect::None => {}
+            ReasoningDialect::Openai => {
+                // OpenAI 只接受 minimal/low/medium/high，`max` 收敛为 high。
+                let effort = match self.effort {
+                    ReasoningEffort::Off => return,
+                    ReasoningEffort::Max => "high",
+                    other => other.id(),
+                };
+                body.insert("reasoning_effort".into(), json!(effort));
+            }
+            ReasoningDialect::Deepseek => {
+                body.insert("thinking".into(), json!({ "type": "enabled" }));
+            }
+            ReasoningDialect::Anthropic => {
+                // 预算必须小于 `max_tokens` 且不小于 1024；无法同时满足时不发送。
+                let Some(budget) = self.anthropic_budget(body) else {
+                    return;
+                };
+                body.insert(
+                    "thinking".into(),
+                    json!({ "type": "enabled", "budget_tokens": budget }),
+                );
+            }
+            ReasoningDialect::Gemini => {
+                body.insert(
+                    "thinkingConfig".into(),
+                    json!({ "thinkingBudget": self.budget() }),
+                );
+            }
+        }
+    }
+
+    fn budget(&self) -> i64 {
+        self.budget_tokens
+            .or_else(|| self.effort.budget_tokens())
+            .unwrap_or(MIN_THINKING_BUDGET)
+            .max(MIN_THINKING_BUDGET)
+    }
+
+    /// Anthropic 要求预算小于 `max_tokens`，否则直接 400；这里按请求上限收敛。
+    fn anthropic_budget(&self, body: &Map<String, Value>) -> Option<i64> {
+        let budget = self.budget();
+        match body.get("max_tokens").and_then(Value::as_i64) {
+            Some(max_tokens) if max_tokens <= MIN_THINKING_BUDGET => None,
+            Some(max_tokens) => Some(budget.min(max_tokens - 1)),
+            None => Some(budget),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(dialect: ReasoningDialect, effort: ReasoningEffort) -> ReasoningParams {
+        ReasoningParams {
+            dialect,
+            effort,
+            budget_tokens: None,
+        }
+    }
+
+    fn body_with_max_tokens(max_tokens: Option<i64>) -> Map<String, Value> {
+        let mut body = Map::new();
+        body.insert("model".into(), json!("test"));
+        if let Some(max_tokens) = max_tokens {
+            body.insert("max_tokens".into(), json!(max_tokens));
+        }
+        body
+    }
+
+    #[test]
+    fn unknown_dialect_or_effort_sends_nothing() {
+        assert!(ReasoningParams::from_config("none", "high").is_none());
+        assert!(ReasoningParams::from_config("openai", "off").is_none());
+        assert!(ReasoningParams::from_config("bogus", "high").is_none());
+
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::None, ReasoningEffort::High).apply_to_body(&mut body);
+        assert!(!body.contains_key("reasoning_effort"));
+        assert!(!body.contains_key("thinking"));
+        assert!(!body.contains_key("thinkingConfig"));
+    }
+
+    #[test]
+    fn openai_writes_reasoning_effort_and_clamps_max_to_high() {
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::Openai, ReasoningEffort::Medium).apply_to_body(&mut body);
+        assert_eq!(body["reasoning_effort"], "medium");
+
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::Openai, ReasoningEffort::Max).apply_to_body(&mut body);
+        assert_eq!(body["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn deepseek_writes_thinking_type() {
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::Deepseek, ReasoningEffort::Low).apply_to_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "enabled" }));
+    }
+
+    #[test]
+    fn anthropic_writes_budget_and_keeps_it_below_max_tokens() {
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::Anthropic, ReasoningEffort::Medium).apply_to_body(&mut body);
+        assert_eq!(
+            body["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 8192 })
+        );
+
+        let mut body = body_with_max_tokens(Some(4096));
+        params(ReasoningDialect::Anthropic, ReasoningEffort::High).apply_to_body(&mut body);
+        assert_eq!(body["thinking"]["budget_tokens"], 4095);
+    }
+
+    #[test]
+    fn gemini_writes_camel_case_thinking_budget() {
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::Gemini, ReasoningEffort::Max).apply_to_body(&mut body);
+        assert_eq!(body["thinkingConfig"], json!({ "thinkingBudget": 32768 }));
+    }
+
+    #[test]
+    fn explicit_budget_overrides_effort_mapping() {
+        let mut body = body_with_max_tokens(None);
+        let params = ReasoningParams {
+            dialect: ReasoningDialect::Gemini,
+            effort: ReasoningEffort::Low,
+            budget_tokens: Some(6000),
+        };
+        params.apply_to_body(&mut body);
+        assert_eq!(body["thinkingConfig"]["thinkingBudget"], 6000);
+    }
+}

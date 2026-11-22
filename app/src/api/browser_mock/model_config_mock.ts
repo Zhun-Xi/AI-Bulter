@@ -1,5 +1,12 @@
 import { generateId } from "@/shared/lib/id";
-import type { ModelConfigInput, ModelConfigView, TestModelResult } from "@/types/domain";
+import { validateModelExtraParams } from "@/shared/lib/model_extra_params";
+import type {
+  ModelConfigInput,
+  ModelConfigView,
+  ModelReasoningDialect,
+  ModelReasoningEffort,
+  TestModelResult,
+} from "@/types/domain";
 import {
   createMockError,
   loadMockDatabase,
@@ -10,6 +17,43 @@ import type { MockArgs, MockHandler } from "./mock_state";
 
 const DEFAULT_CONTEXT_WINDOW = 65536;
 const MIN_CONTEXT_WINDOW = 1024;
+const REASONING_DIALECTS: ModelReasoningDialect[] = [
+  "none",
+  "openai",
+  "deepseek",
+  "anthropic",
+  "gemini",
+];
+const REASONING_EFFORTS: ModelReasoningEffort[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "max",
+];
+
+function normalizeReasoningDialect(
+  value: ModelReasoningDialect | null | undefined,
+  fallback: ModelReasoningDialect,
+): ModelReasoningDialect {
+  const dialect = value ?? fallback;
+  if (!REASONING_DIALECTS.includes(dialect)) {
+    throw createMockError("invalidInput", `推理参数格式 ${dialect} 不受支持`);
+  }
+  return dialect;
+}
+
+function normalizeReasoningEffort(
+  value: ModelReasoningEffort | null | undefined,
+  fallback: ModelReasoningEffort,
+): ModelReasoningEffort {
+  const effort = value ?? fallback;
+  if (!REASONING_EFFORTS.includes(effort)) {
+    throw createMockError("invalidInput", `思考强度 ${effort} 不受支持`);
+  }
+  return effort;
+}
 
 function listModelConfigs(): ModelConfigView[] {
   return loadMockDatabase().model_configs.map((config) => ({ ...config }));
@@ -120,6 +164,21 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
     is_default = true;
   }
 
+  const reasoning_dialect = normalizeReasoningDialect(
+    input.reasoningDialect,
+    existing?.reasoningDialect ?? "none",
+  );
+  const reasoning_effort = normalizeReasoningEffort(
+    input.reasoningEffort,
+    existing?.reasoningEffort ?? "off",
+  );
+  const extra_param_validation = validateModelExtraParams(
+    input.extraParams ?? existing?.extraParams ?? [],
+  );
+  if (extra_param_validation.errors.length > 0) {
+    throw createMockError("invalidInput", extra_param_validation.errors[0]);
+  }
+
   const view: ModelConfigView = {
     id: config_id,
     name,
@@ -129,6 +188,9 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
     maxTokens: input.maxTokens ?? existing?.maxTokens ?? null,
     contextWindow:
       input.contextWindow ?? existing?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    reasoningDialect: reasoning_dialect,
+    reasoningEffort: reasoning_effort,
+    extraParams: extra_param_validation.normalized,
     isDefault: is_default,
     hasApiKey: has_api_key,
     createdAt: existing?.createdAt ?? now,

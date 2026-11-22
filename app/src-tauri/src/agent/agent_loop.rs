@@ -26,6 +26,7 @@ use crate::llm::compaction::{self, CompactionEvent};
 use crate::llm::provider::{
     ChatEventStream, ChatMessage, ChatProvider, ChatRequest, ProviderEvent, ProviderToolCall,
 };
+use crate::llm::reasoning::ReasoningParams;
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::{conversation_tree, now_millis};
 use crate::store::models::{
@@ -54,6 +55,10 @@ pub struct AgentModel {
     pub max_tokens: Option<i64>,
     pub context_window: i64,
     pub model_config_id: String,
+    /// 厂商方言的思考参数；`None` 表示不发送。
+    pub reasoning: Option<ReasoningParams>,
+    /// 用户追加的请求体字段；已排除保留键。
+    pub extra_params: serde_json::Map<String, serde_json::Value>,
 }
 
 pub struct AgentRun<'a> {
@@ -359,6 +364,8 @@ async fn drive_agent(
             stream: true,
             tools: tools.clone(),
             tool_choice: tool_choice.clone(),
+            reasoning: model.reasoning.clone(),
+            extra_params: model.extra_params.clone(),
         };
         match stream_round(provider, request, cancel, sink, registry).await {
             RoundOutcome::Cancelled => {
@@ -1278,6 +1285,8 @@ mod tests {
                 max_tokens: None,
                 context_window: 65536,
                 model_config_id: "cfg-test".to_string(),
+                reasoning: None,
+                extra_params: Default::default(),
             },
             cancel,
             sink,
@@ -1966,6 +1975,8 @@ mod tests {
                 max_tokens: None,
                 context_window: 65536,
                 model_config_id: "cfg-test".to_string(),
+                reasoning: None,
+                extra_params: Default::default(),
             },
             cancel,
             sink: &sink,
@@ -2080,6 +2091,8 @@ mod tests {
                 max_tokens: None,
                 context_window: 65536,
                 model_config_id: "cfg-test".to_string(),
+                reasoning: None,
+                extra_params: Default::default(),
             },
             cancel,
             sink: &sink,

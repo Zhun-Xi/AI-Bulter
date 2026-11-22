@@ -197,8 +197,22 @@ function readStoredDatabase(): MockDatabase | null {
     if (parsed.version !== 1 || !Array.isArray(parsed.conversations) || !Array.isArray(parsed.model_configs)) {
       return null;
     }
+    const model_configs: ModelConfigView[] = parsed.model_configs.map((config) => ({
+      ...config,
+      reasoningDialect: config.reasoningDialect ?? "none",
+      reasoningEffort: config.reasoningEffort ?? "off",
+      extraParams: Array.isArray(config.extraParams) ? config.extraParams : [],
+    }));
+    const model_configs_need_defaults = parsed.model_configs.some(
+      (config) =>
+        !config.reasoningDialect ||
+        !config.reasoningEffort ||
+        !Array.isArray(config.extraParams),
+    );
     const needs_defaults =
-      !Array.isArray(parsed.mcp_servers) || !parsed.tool_approval_rules;
+      !Array.isArray(parsed.mcp_servers) ||
+      !parsed.tool_approval_rules ||
+      model_configs_need_defaults;
     const conversations = parsed.conversations.map((record) => ({
       ...record,
       summary: { ...record.summary, folderId: record.summary.folderId ?? null },
@@ -211,7 +225,7 @@ function readStoredDatabase(): MockDatabase | null {
       version: 1,
       conversations,
       folders: Array.isArray(parsed.folders) ? parsed.folders : [],
-      model_configs: parsed.model_configs,
+      model_configs,
       mcp_servers: Array.isArray(parsed.mcp_servers) ? parsed.mcp_servers : [],
       tool_approval_rules: sanitizeApprovalRules(parsed.tool_approval_rules),
     };

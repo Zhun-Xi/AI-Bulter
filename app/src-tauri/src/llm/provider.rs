@@ -8,6 +8,8 @@ use futures_util::stream::BoxStream;
 use crate::error::AppResult;
 use crate::store::models::ChatRole;
 
+use super::reasoning::ReasoningParams;
+
 /// 模型返回的完整工具调用，`arguments` 为原始 JSON 文本。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderToolCall {
@@ -44,6 +46,10 @@ pub struct ChatRequest {
     pub tools: Option<Vec<ToolSpec>>,
     /// `"auto"` / `"none"` / 指定函数名。
     pub tool_choice: Option<String>,
+    /// 厂商方言的思考参数；`None` 表示不发送。
+    pub reasoning: Option<ReasoningParams>,
+    /// 用户追加的请求体字段；已排除保留键。
+    pub extra_params: serde_json::Map<String, serde_json::Value>,
 }
 
 /// provider 流事件：文本增量、工具调用分片、流完成。

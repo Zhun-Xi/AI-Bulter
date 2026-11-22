@@ -309,6 +309,8 @@ async fn request_summary(
         stream: false,
         tools: None,
         tool_choice: Some("none".to_string()),
+        reasoning: model.reasoning.clone(),
+        extra_params: model.extra_params.clone(),
     };
     match tokio::time::timeout(SUMMARY_TIMEOUT, provider.send_once(request)).await {
         Ok(result) => result,
@@ -559,6 +561,8 @@ mod tests {
             max_tokens,
             context_window,
             model_config_id: "cfg-1".into(),
+            reasoning: None,
+            extra_params: Default::default(),
         }
     }
 

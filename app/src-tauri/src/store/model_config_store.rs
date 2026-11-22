@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
-use super::models::ModelConfigView;
+use super::models::{ModelConfigExtraParam, ModelConfigView};
 
 /// 与迁移默认值保持一致；新建配置未显式指定时使用。
 pub const DEFAULT_CONTEXT_WINDOW: i64 = 65536;
@@ -20,6 +20,9 @@ pub struct ModelConfigRow {
     pub max_tokens: Option<i64>,
     pub is_default: bool,
     pub context_window: i64,
+    pub reasoning_dialect: String,
+    pub reasoning_effort: String,
+    pub extra_params: Vec<ModelConfigExtraParam>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -34,6 +37,9 @@ impl ModelConfigRow {
             temperature: self.temperature,
             max_tokens: self.max_tokens,
             context_window: self.context_window,
+            reasoning_dialect: self.reasoning_dialect.clone(),
+            reasoning_effort: self.reasoning_effort.clone(),
+            extra_params: self.extra_params.clone(),
             is_default: self.is_default,
             has_api_key: self.secret_ref.is_some(),
             created_at: self.created_at,
@@ -43,9 +49,11 @@ impl ModelConfigRow {
 }
 
 const CONFIG_COLUMNS: &str = "id, name, base_url, model, secret_ref, temperature, max_tokens, \
-     is_default, created_at, updated_at, context_window";
+     is_default, created_at, updated_at, context_window, reasoning_dialect, reasoning_effort, \
+     extra_params";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
+    let extra_params_text: String = row.get(13)?;
     Ok(ModelConfigRow {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -58,6 +66,9 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         context_window: row.get(10)?,
+        reasoning_dialect: row.get(11)?,
+        reasoning_effort: row.get(12)?,
+        extra_params: serde_json::from_str(&extra_params_text).unwrap_or_default(),
     })
 }
 
@@ -114,10 +125,12 @@ pub fn insert_model_config(
     if is_default {
         clear_default_flag(&tx)?;
     }
+    let extra_params =
+        serde_json::to_string(&row.extra_params).unwrap_or_else(|_| "[]".to_string());
     tx.execute(
         "INSERT INTO model_configs \
-         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, reasoning_dialect, reasoning_effort, extra_params) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             row.id,
             row.name,
@@ -129,7 +142,10 @@ pub fn insert_model_config(
             if is_default { 1_i64 } else { 0_i64 },
             row.created_at,
             row.updated_at,
-            row.context_window
+            row.context_window,
+            row.reasoning_dialect,
+            row.reasoning_effort,
+            extra_params
         ],
     )?;
     tx.commit()?;
@@ -153,10 +169,13 @@ pub fn update_model_config(
     if !exists {
         return Err(AppError::NotFound(format!("模型配置 {} 不存在", row.id)));
     }
+    let extra_params =
+        serde_json::to_string(&row.extra_params).unwrap_or_else(|_| "[]".to_string());
     tx.execute(
         "UPDATE model_configs \
          SET name = ?2, base_url = ?3, model = ?4, secret_ref = COALESCE(?5, secret_ref), \
-             temperature = ?6, max_tokens = ?7, updated_at = ?8, context_window = ?9 \
+             temperature = ?6, max_tokens = ?7, updated_at = ?8, context_window = ?9, \
+             reasoning_dialect = ?10, reasoning_effort = ?11, extra_params = ?12 \
          WHERE id = ?1",
         params![
             row.id,
@@ -167,7 +186,10 @@ pub fn update_model_config(
             row.temperature,
             row.max_tokens,
             row.updated_at,
-            row.context_window
+            row.context_window,
+            row.reasoning_dialect,
+            row.reasoning_effort,
+            extra_params
         ],
     )?;
     if make_default {
@@ -276,6 +298,9 @@ mod tests {
             max_tokens: None,
             is_default: false,
             context_window: DEFAULT_CONTEXT_WINDOW,
+            reasoning_dialect: "none".into(),
+            reasoning_effort: "off".into(),
+            extra_params: vec![],
             created_at: updated_at,
             updated_at,
         }
@@ -308,6 +333,31 @@ mod tests {
                 Ok(())
             })
             .expect("默认项事务失败");
+    }
+
+    #[test]
+    fn persists_reasoning_and_extra_params() {
+        let database = setup();
+        database
+            .with_conn(|conn| {
+                let mut row = sample_row("a", 1);
+                row.reasoning_dialect = "openai".into();
+                row.reasoning_effort = "high".into();
+                row.extra_params = vec![ModelConfigExtraParam {
+                    key: "custom_field".into(),
+                    value_type: "json".into(),
+                    value: r#"{"nested":true}"#.into(),
+                }];
+                insert_model_config(conn, &row, true)?;
+
+                let stored = find_model_config_row(conn, "a")?.expect("配置应存在");
+                assert_eq!(stored.reasoning_dialect, "openai");
+                assert_eq!(stored.reasoning_effort, "high");
+                assert_eq!(stored.extra_params[0].key, "custom_field");
+                assert_eq!(stored.extra_params[0].value, r#"{"nested":true}"#);
+                Ok(())
+            })
+            .expect("保存推理参数失败");
     }
 
     #[test]

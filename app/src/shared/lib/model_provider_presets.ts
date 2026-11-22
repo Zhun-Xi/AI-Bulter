@@ -1,3 +1,5 @@
+import type { ModelReasoningDialect, ModelReasoningEffort } from "@/types/domain";
+
 /** 模型厂商的推荐参数；仅用于表单快速填充，不写入数据库。 */
 export interface ModelProviderPreset {
   id: string;
@@ -5,6 +7,10 @@ export interface ModelProviderPreset {
   base_url: string;
   model: string;
   context_window: number | null;
+  /** 该厂商默认的推理参数方言；不支持的网关保持 none。 */
+  reasoning_dialect: ModelReasoningDialect;
+  /** 默认强度；off 表示不发送，避免非推理模型被塞字段导致 400。 */
+  reasoning_effort: ModelReasoningEffort;
 }
 
 export const CUSTOM_PROVIDER_ID = "custom";
@@ -16,6 +22,8 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     base_url: "https://api.openai.com/v1",
     model: "gpt-4o-mini",
     context_window: 128000,
+    reasoning_dialect: "openai",
+    reasoning_effort: "off",
   },
   {
     id: "deepseek",
@@ -23,6 +31,8 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     base_url: "https://api.deepseek.com/v1",
     model: "deepseek-chat",
     context_window: 65536,
+    reasoning_dialect: "deepseek",
+    reasoning_effort: "off",
   },
   {
     id: "moonshot",
@@ -30,6 +40,8 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     base_url: "https://api.moonshot.cn/v1",
     model: "moonshot-v1-8k",
     context_window: 8192,
+    reasoning_dialect: "none",
+    reasoning_effort: "off",
   },
   {
     id: "zhipu",
@@ -37,6 +49,8 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     base_url: "https://open.bigmodel.cn/api/paas/v4",
     model: "glm-4-plus",
     context_window: 131072,
+    reasoning_dialect: "none",
+    reasoning_effort: "off",
   },
   {
     id: "dashscope",
@@ -44,6 +58,8 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     model: "qwen-plus",
     context_window: 131072,
+    reasoning_dialect: "none",
+    reasoning_effort: "off",
   },
   {
     id: "siliconflow",
@@ -51,6 +67,8 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     base_url: "https://api.siliconflow.cn/v1",
     model: "deepseek-ai/DeepSeek-V3",
     context_window: 65536,
+    reasoning_dialect: "none",
+    reasoning_effort: "off",
   },
   {
     id: CUSTOM_PROVIDER_ID,
@@ -58,6 +76,8 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     base_url: "",
     model: "",
     context_window: null,
+    reasoning_dialect: "none",
+    reasoning_effort: "off",
   },
 ];
 

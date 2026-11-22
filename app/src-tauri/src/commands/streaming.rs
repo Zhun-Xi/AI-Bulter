@@ -12,6 +12,7 @@ use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::error::{AppError, AppResult};
 use crate::llm::openai_compatible::OpenAiCompatibleProvider;
 use crate::llm::provider::ChatProvider;
+use crate::llm::reasoning::ReasoningParams;
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::conversation_tree;
 use crate::store::model_config_store;
@@ -29,6 +30,8 @@ struct ActiveModel {
     temperature: f64,
     max_tokens: Option<i64>,
     context_window: i64,
+    reasoning: Option<ReasoningParams>,
+    extra_params: serde_json::Map<String, serde_json::Value>,
 }
 
 fn resolve_active_model(state: &AppState, model_config_id: Option<&str>) -> AppResult<ActiveModel> {
@@ -46,6 +49,9 @@ fn resolve_active_model(state: &AppState, model_config_id: Option<&str>) -> AppR
         .secrets
         .get_api_key(&config.id)?
         .ok_or(AppError::NotConfigured)?;
+    let reasoning =
+        ReasoningParams::from_config(&config.reasoning_dialect, &config.reasoning_effort);
+    let extra_params = crate::llm::extra_params::build_body_params(&config.extra_params);
     Ok(ActiveModel {
         id: config.id,
         base_url: config.base_url,
@@ -54,6 +60,8 @@ fn resolve_active_model(state: &AppState, model_config_id: Option<&str>) -> AppR
         temperature: config.temperature,
         max_tokens: config.max_tokens,
         context_window: config.context_window,
+        reasoning,
+        extra_params,
     })
 }
 
@@ -65,6 +73,8 @@ impl ActiveModel {
             max_tokens: self.max_tokens,
             context_window: self.context_window,
             model_config_id: self.id,
+            reasoning: self.reasoning,
+            extra_params: self.extra_params,
         }
     }
 }
