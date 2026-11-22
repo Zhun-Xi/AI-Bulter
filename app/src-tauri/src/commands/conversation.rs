@@ -118,6 +118,10 @@ pub fn get_conversation(
     snapshot.pending_approval = state
         .approvals
         .find_pending_for_conversation(&conversation_id);
+    // 刷新后事件通道已断开，但后台可能仍在生成：回传 request id 让前端恢复停止入口。
+    snapshot.active_request_id = state
+        .generation
+        .find_request_id_for_conversation(&conversation_id);
     Ok(snapshot)
 }
 

@@ -82,6 +82,8 @@ export interface ConversationSnapshot {
   activeNodeId: string | null;
   /** 刷新页面后据此恢复待审批卡片；非生成中的会话恒为 null。 */
   pendingApproval: ToolApprovalRequest | null;
+  /** 后台仍在生成时的 request id；刷新后前端据此恢复停止按钮。 */
+  activeRequestId: string | null;
 }
 
 export interface ModelConfigView {

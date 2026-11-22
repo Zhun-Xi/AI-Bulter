@@ -54,6 +54,7 @@ pub trait ConversationRepo: Send + Sync {
             nodes: self.load_nodes(conversation_id)?,
             active_node_id: self.get_active_node_id(conversation_id)?,
             pending_approval: None,
+            active_request_id: None,
         })
     }
 }

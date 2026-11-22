@@ -25,6 +25,11 @@ function parseInput(args: MockArgs): ModelConfigInput {
 
 // 与桌面端 `validate_base_url` 同规则：仅 http/https，且必须有主机名。
 function validateBaseUrl(base_url: string): void {
+  // WHATWG 会把 `http:///path` 的首个路径段当主机名，按原始字符串拒绝。
+  const separator = base_url.indexOf("://");
+  if (separator >= 0 && base_url.slice(separator + 3).startsWith("/")) {
+    throw createMockError("invalidInput", "base_url 缺少主机名");
+  }
   let parsed: URL;
   try {
     parsed = new URL(base_url);

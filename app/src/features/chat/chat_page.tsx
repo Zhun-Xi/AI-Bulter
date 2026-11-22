@@ -127,19 +127,23 @@ export function ChatPage() {
   const has_streaming_node = useChatStore((state) =>
     state.nodes.some((node) => node.status === "streaming"),
   );
+  const is_stream_connected = useChatStore((state) => state.is_stream_connected);
   const refreshSnapshot = useChatStore((state) => state.refreshSnapshot);
 
-  // 刷新后本地已失去流式事件通道：若后台任务仍在生成，轮询快照收尾，
-  // 避免界面永远停在“生成中”；后台任务已结束时后端会在加载时修复节点状态。
+  // 没有本地事件通道时靠轮询快照收尾：刷新后后台仍在生成（停止入口已恢复），
+  // 或后台任务已结束但节点还没被修正，都不能停在“生成中”。
   useEffect(() => {
-    if (is_generating || !has_streaming_node) {
+    if (is_stream_connected) {
+      return;
+    }
+    if (!is_generating && !has_streaming_node) {
       return;
     }
     const timer = window.setInterval(() => {
       void refreshSnapshot();
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [is_generating, has_streaming_node, refreshSnapshot]);
+  }, [is_stream_connected, is_generating, has_streaming_node, refreshSnapshot]);
 
   const composer_binding: ComposerBindingProps = {
     is_generating,

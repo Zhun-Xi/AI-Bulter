@@ -194,6 +194,9 @@ pub struct ConversationSnapshot {
     /// 刷新页面后据此恢复待审批卡片；非生成中的会话恒为 `None`。
     #[serde(default)]
     pub pending_approval: Option<ToolApprovalRequest>,
+    /// 该会话仍在后台生成时的请求 id；刷新页面后前端据此恢复停止按钮。
+    #[serde(default)]
+    pub active_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,10 +364,12 @@ mod tests {
                 tool_name: "echo".into(),
                 arguments_json: "{}".into(),
             }),
+            active_request_id: Some("r1".into()),
         };
         let value = serde_json::to_value(&snapshot).expect("序列化失败");
         assert_eq!(value["pendingApproval"]["requestId"], "r1");
         assert_eq!(value["pendingApproval"]["toolCallId"], "call_1");
         assert_eq!(value["pendingApproval"]["toolName"], "echo");
+        assert_eq!(value["activeRequestId"], "r1");
     }
 }

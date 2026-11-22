@@ -50,9 +50,9 @@ export function ConversationItem({
   const remove = useSessionStore((state) => state.remove);
   const togglePin = useSessionStore((state) => state.togglePin);
   const convertTemp = useSessionStore((state) => state.convertTemp);
-  // 后台生成标记：切走后仍保留，侧栏一眼能看出哪个会话在生成。
-  const is_generating = useChatStore(
-    (state) => state.generating_conversation_id === conversation.id,
+  // 后台生成标记：按会话键控，允许多个会话同时生成。
+  const is_generating = useChatStore((state) =>
+    state.generating_conversation_ids.includes(conversation.id),
   );
 
   const [is_menu_open, setMenuOpen] = useState(false);

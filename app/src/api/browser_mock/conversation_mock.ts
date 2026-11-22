@@ -159,6 +159,8 @@ export function createSnapshot(record: MockConversationRecord): ConversationSnap
     nodes: record.nodes,
     activeNodeId: record.activeNodeId,
     pendingApproval: findMockPendingApproval(record.summary.id),
+    // 浏览器 mock 的生成循环随页面刷新销毁，没有可恢复的后台任务。
+    activeRequestId: null,
   };
 }
 

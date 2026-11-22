@@ -90,6 +90,9 @@ function buildFormInput(
     errors.base_url = "请填写 Base URL";
   } else if (!/^https?:\/\//i.test(base_url)) {
     errors.base_url = "Base URL 需以 http:// 或 https:// 开头";
+  } else if (base_url.slice(base_url.indexOf("://") + 3).startsWith("/")) {
+    // `http:///path` 会被 URL 解析器误当成主机名，这里按原始输入即时拦截。
+    errors.base_url = "Base URL 缺少主机名";
   }
   if (!model) {
     errors.model = "请填写模型名";

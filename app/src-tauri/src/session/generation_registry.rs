@@ -92,14 +92,18 @@ impl GenerationRegistry {
 
     /// 该会话是否仍有进行中的生成，用于判断流式节点是否已失去归属。
     pub fn is_conversation_running(&self, conversation_id: &str) -> bool {
+        self.find_request_id_for_conversation(conversation_id)
+            .is_some()
+    }
+
+    /// 该会话当前生成任务的 request id；刷新页面后前端据此恢复停止按钮。
+    pub fn find_request_id_for_conversation(&self, conversation_id: &str) -> Option<String> {
         self.tasks
             .lock()
-            .map(|tasks| {
-                tasks
-                    .values()
-                    .any(|task| task.conversation_id == conversation_id)
-            })
-            .unwrap_or(false)
+            .ok()?
+            .iter()
+            .find(|(_, task)| task.conversation_id == conversation_id)
+            .map(|(request_id, _)| request_id.clone())
     }
 }
 
@@ -113,6 +117,10 @@ mod tests {
         let cancel = registry.register("req-1", "conv-1").expect("注册失败");
         assert!(registry.is_running("req-1"));
         assert!(registry.is_conversation_running("conv-1"));
+        assert_eq!(
+            registry.find_request_id_for_conversation("conv-1").as_deref(),
+            Some("req-1")
+        );
         assert!(!registry.is_conversation_running("conv-2"));
         assert!(!cancel.is_cancelled());
         assert!(registry.request_stop("req-1"));
@@ -131,5 +139,22 @@ mod tests {
         let rejected = registry.register("req-2", "conv-1");
         assert!(matches!(rejected, Err(AppError::GenerationInProgress)));
         assert!(registry.register("req-2", "conv-2").is_ok());
+    }
+
+    #[test]
+    fn allows_parallel_tasks_for_different_conversations() {
+        let registry = GenerationRegistry::new();
+        registry.register("req-a", "conv-a").expect("会话 A 注册失败");
+        registry.register("req-b", "conv-b").expect("会话 B 注册失败");
+        assert!(registry.is_running("req-a"));
+        assert!(registry.is_running("req-b"));
+        assert_eq!(
+            registry.find_request_id_for_conversation("conv-b").as_deref(),
+            Some("req-b")
+        );
+        // 结束一路不应影响另一路。
+        registry.remove("req-a");
+        assert!(!registry.is_running("req-a"));
+        assert!(registry.is_running("req-b"));
     }
 }

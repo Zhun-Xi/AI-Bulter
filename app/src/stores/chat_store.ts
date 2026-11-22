@@ -47,11 +47,13 @@ export interface ChatState {
   request_id: string | null;
   assistant_node_id: string | null;
   is_generating: boolean;
+  /** 当前视图是否接着一条本地事件通道；刷新后断开时为 false，需要轮询。 */
+  is_stream_connected: boolean;
   /**
-   * 正在后台生成的会话 id；与当前视图无关，切走会话也不清除。
-   * 供侧栏标记与「已有生成中会话」的发送守卫使用。
+   * 正在生成的会话 id 列表；按会话键控，允许不同会话并行生成。
+   * 供侧栏标记使用。
    */
-  generating_conversation_id: string | null;
+  generating_conversation_ids: string[];
   is_loading: boolean;
   /** 后端当前等待用户决策的工具调用；非审批期间为 null。 */
   pending_approval: ToolApprovalRequest | null;
@@ -84,19 +86,59 @@ function buildNodeIndex(nodes: ConversationNode[]): Record<string, ConversationN
   >;
 }
 
+/** 一条在跑的生成流；会话切换时各自保留归属，互不覆盖。 */
+interface ActiveStream {
+  request_id: string;
+  /** 后端创建会话前为 null（新会话首条消息）。 */
+  conversation_id: string | null;
+  /** 当前绑定的助手节点；切回会话时用它继续跟随。 */
+  assistant_node_id: string | null;
+  /** 快照到达前的增量缓冲；只有当前视图的流会增长。 */
+  buffer: string;
+}
+
+/** 以会话 id 键控的在跑流；新会话 started 前用空串占位。 */
+const active_streams = new Map<string, ActiveStream>();
+/** 刷新后事件通道已断开、但后端仍在生成的会话；只能轮询，停止仍可用。 */
+const detached_streams = new Map<string, { request_id: string }>();
+
+function streamKey(conversation_id: string | null): string {
+  return conversation_id ?? "";
+}
+
 export const useChatStore = create<ChatState>()((set, get) => {
-  /** 流式增量在快照尚未到达前的缓冲。 */
-  let stream_buffer = "";
   /** 只允许最后一次快照请求落地，避免 started/done 两次刷新乱序。 */
   let snapshot_token = 0;
   /** 只允许最后一次会话加载落地，避免快速切换时慢响应覆盖当前会话。 */
   let load_token = 0;
-  /** 本次生成对应的会话；首条消息由后端创建，started 事件回填。 */
-  let stream_target_id: string | null = null;
-  /** 本次生成对应的助手节点；切走再切回时用它重新绑定增量。 */
-  let stream_assistant_node_id: string | null = null;
-  /** 本次生成的请求 id；路由切换不再依赖它，只有显式停止才使用。 */
-  let active_request_id: string | null = null;
+
+  /** 当前视图对应的本地流（空白新会话用空串键）。 */
+  function findViewStream(): ActiveStream | null {
+    return active_streams.get(streamKey(get().conversation_id)) ?? null;
+  }
+
+  /** 重新计算侧栏标记与当前视图的生成状态；所有流变化后调用。 */
+  function syncStreamState(): void {
+    const ids = new Set<string>();
+    for (const stream of active_streams.values()) {
+      if (stream.conversation_id) {
+        ids.add(stream.conversation_id);
+      }
+    }
+    for (const conversation_id of detached_streams.keys()) {
+      ids.add(conversation_id);
+    }
+    const current_id = get().conversation_id;
+    const stream = active_streams.get(streamKey(current_id)) ?? null;
+    const detached = current_id ? detached_streams.get(current_id) : undefined;
+    set({
+      generating_conversation_ids: [...ids],
+      is_generating: Boolean(stream) || Boolean(detached),
+      is_stream_connected: Boolean(stream),
+      request_id: stream?.request_id ?? detached?.request_id ?? null,
+      assistant_node_id: stream?.assistant_node_id ?? null,
+    });
+  }
 
   function reportError(error: unknown, fallback: string): string {
     const message = readErrorMessage(error, fallback);
@@ -237,7 +279,6 @@ export const useChatStore = create<ChatState>()((set, get) => {
   function appendAssistantText(node_id: string, text: string): void {
     const node = get().node_index[node_id];
     if (!node) {
-      stream_buffer += text;
       return;
     }
     patchAssistantNode(node_id, {
@@ -259,25 +300,37 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return;
       }
       applySnapshot(snapshot);
-      if (stream_buffer) {
-        const buffered = stream_buffer;
-        stream_buffer = "";
-        const assistant_node_id = get().assistant_node_id;
+      const stream = active_streams.get(conversation_id);
+      if (stream?.buffer) {
+        const buffered = stream.buffer;
+        stream.buffer = "";
+        const assistant_node_id = stream.assistant_node_id ?? get().assistant_node_id;
         if (assistant_node_id) {
           appendAssistantText(assistant_node_id, buffered);
         }
+      }
+      // 刷新后的事件通道不会再收到 done：快照里任务已结束时清掉断连标记。
+      const detached = detached_streams.get(conversation_id);
+      if (detached && !snapshot.activeRequestId) {
+        detached_streams.delete(conversation_id);
+        syncStreamState();
       }
     } catch (error) {
       set({ last_error: readErrorMessage(error, "加载会话失败") });
     }
   }
 
-  function handleStreamEvent(event: ChatStreamEvent): void {
+  function handleStreamEvent(event: ChatStreamEvent, stream: ActiveStream): void {
     if (event.type === "started") {
-      // 先记录后台流的归属：即使此刻用户已切到别的会话，切回时也能继续跟随。
-      stream_target_id = event.conversationId;
-      stream_assistant_node_id = event.assistantNodeId;
-      set({ generating_conversation_id: event.conversationId });
+      // 记录这条流所属的会话；多个会话可以各自有一条在跑的生成。
+      const previous_key = streamKey(stream.conversation_id);
+      stream.conversation_id = event.conversationId;
+      stream.assistant_node_id = event.assistantNodeId;
+      if (active_streams.get(previous_key) === stream) {
+        active_streams.delete(previous_key);
+      }
+      active_streams.set(event.conversationId, stream);
+      syncStreamState();
       // 侧栏需要立刻出现这个会话（含生成中标记）。
       void useSessionStore.getState().refresh();
       const current_id = get().conversation_id;
@@ -285,24 +338,26 @@ export const useChatStore = create<ChatState>()((set, get) => {
         // 用户已在别的会话里，界面不改，生成继续在后台跑。
         return;
       }
-      stream_buffer = "";
+      stream.buffer = "";
       set({
         conversation_id: event.conversationId,
         assistant_node_id: event.assistantNodeId,
         request_id: event.requestId,
+        is_generating: true,
+        is_stream_connected: true,
         pending_approval: null,
       });
       void reloadSnapshot();
       return;
     }
-    if (!stream_target_id || get().conversation_id !== stream_target_id) {
+    if (!stream.conversation_id || get().conversation_id !== stream.conversation_id) {
       return;
     }
     switch (event.type) {
       case "delta": {
         const assistant_node_id = get().assistant_node_id;
         if (!assistant_node_id || !get().node_index[assistant_node_id]) {
-          stream_buffer += event.text;
+          stream.buffer += event.text;
           return;
         }
         appendAssistantText(assistant_node_id, event.text);
@@ -415,7 +470,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
     request_id: null,
     assistant_node_id: null,
     is_generating: false,
-    generating_conversation_id: null,
+    is_stream_connected: false,
+    generating_conversation_ids: [],
     is_loading: false,
     pending_approval: null,
     last_error: null,
@@ -427,8 +483,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       // 切换会话不再停止生成：只有用户点停止或删除会话才显式停止。
       const token = (load_token += 1);
-      const follows_active_stream = stream_target_id === conversation_id;
-      stream_buffer = "";
+      const stream = active_streams.get(conversation_id) ?? null;
+      if (stream) {
+        stream.buffer = "";
+      }
+      const detached = detached_streams.get(conversation_id);
       set({
         conversation_id,
         conversation: null,
@@ -436,9 +495,10 @@ export const useChatStore = create<ChatState>()((set, get) => {
         node_index: {},
         active_node_id: null,
         is_loading: true,
-        is_generating: follows_active_stream,
-        request_id: follows_active_stream ? active_request_id : null,
-        assistant_node_id: follows_active_stream ? stream_assistant_node_id : null,
+        is_generating: Boolean(stream) || Boolean(detached),
+        is_stream_connected: Boolean(stream),
+        request_id: stream?.request_id ?? detached?.request_id ?? null,
+        assistant_node_id: stream?.assistant_node_id ?? null,
         pending_approval: null,
         last_error: null,
         last_error_code: null,
@@ -451,19 +511,44 @@ export const useChatStore = create<ChatState>()((set, get) => {
         applySnapshot(snapshot);
         // 切回正在生成的会话：绑定助手节点，后续增量继续跟随；
         // 快照里已包含后端节流落库的片段，无需等生成结束。
-        const assistant_node_id = follows_active_stream
-          ? (get().assistant_node_id ??
+        const stream_after = active_streams.get(conversation_id) ?? null;
+        if (stream_after) {
+          const assistant_node_id =
+            stream_after.assistant_node_id ??
             [...snapshot.nodes]
               .reverse()
               .find((node) => node.role === "assistant" && node.status === "streaming")
               ?.id ??
-            null)
-          : null;
-        set({ is_loading: false, assistant_node_id });
-        if (follows_active_stream && assistant_node_id && stream_buffer) {
-          const buffered = stream_buffer;
-          stream_buffer = "";
-          appendAssistantText(assistant_node_id, buffered);
+            null;
+          stream_after.assistant_node_id = assistant_node_id;
+          set({
+            is_loading: false,
+            is_generating: true,
+            is_stream_connected: true,
+            request_id: stream_after.request_id,
+            assistant_node_id,
+          });
+          if (assistant_node_id && stream_after.buffer) {
+            const buffered = stream_after.buffer;
+            stream_after.buffer = "";
+            appendAssistantText(assistant_node_id, buffered);
+          }
+        } else if (snapshot.activeRequestId) {
+          // 刷新后事件通道已断开，但后端仍在生成：记下断连流，
+          // 恢复停止入口，靠轮询快照更新内容与终态。
+          detached_streams.set(conversation_id, {
+            request_id: snapshot.activeRequestId,
+          });
+          set({ is_loading: false });
+          syncStreamState();
+        } else {
+          set({
+            is_loading: false,
+            is_generating: false,
+            is_stream_connected: false,
+            request_id: null,
+            assistant_node_id: null,
+          });
         }
       } catch (error) {
         if (token !== load_token) {
@@ -483,46 +568,38 @@ export const useChatStore = create<ChatState>()((set, get) => {
     clear: () => {
       // 新建会话/回到空白页不停止后台生成；只清空当前视图。
       load_token += 1;
-      stream_buffer = "";
       set({
         conversation_id: null,
         conversation: null,
         nodes: [],
         node_index: {},
         active_node_id: null,
-        request_id: null,
-        assistant_node_id: null,
-        is_generating: false,
         is_loading: false,
         pending_approval: null,
         last_error: null,
         last_error_code: null,
       });
+      syncStreamState();
     },
 
     sendMessage: async (content, options) => {
       const conversation_id = get().conversation_id;
       const trimmed = content.trim();
-      if (!trimmed || get().is_generating) {
-        return false;
-      }
-      // 全局只允许一条前端事件流：另一会话在后台生成时先提示停止。
-      if (active_request_id !== null) {
-        useAppStore
-          .getState()
-          .pushToast("另一个会话正在生成回复，请先停止后再发送", "info");
+      const key = streamKey(conversation_id);
+      // 同一会话仍然只能有一个生成；不同会话允许并行，各自路由自己的事件。
+      if (!trimmed || active_streams.has(key)) {
         return false;
       }
       const request_id = generateId();
-      stream_buffer = "";
-      stream_target_id = conversation_id;
-      stream_assistant_node_id = null;
-      active_request_id = request_id;
-      set({
-        is_generating: true,
+      const stream: ActiveStream = {
         request_id,
+        conversation_id,
         assistant_node_id: null,
-        generating_conversation_id: conversation_id,
+        buffer: "",
+      };
+      active_streams.set(key, stream);
+      syncStreamState();
+      set({
         pending_approval: null,
         last_error: null,
         last_error_code: null,
@@ -541,34 +618,27 @@ export const useChatStore = create<ChatState>()((set, get) => {
             if (event.type === "started") {
               received_started = true;
             }
-            handleStreamEvent(event);
+            handleStreamEvent(event, stream);
           },
         });
       } catch (error) {
         succeeded = false;
         reportError(error, "发送消息失败");
       } finally {
-        // 本次流仍是唯一活动流时才清理全局状态；目标会话可能已被后端创建。
-        if (active_request_id === request_id) {
-          const target_id = stream_target_id;
-          active_request_id = null;
-          stream_target_id = null;
-          stream_assistant_node_id = null;
-          set({
-            is_generating: false,
-            request_id: null,
-            assistant_node_id: null,
-            generating_conversation_id: null,
-          });
-          if (target_id && get().conversation_id === target_id) {
-            await reloadSnapshot();
-          } else if (succeeded && !received_started) {
-            // started 事件丢失：后端可能已落库，但前端拿不到会话 id，
-            // 不能停在空白页且草稿已清，提示用户从侧栏打开刚创建的会话。
-            useAppStore
-              .getState()
-              .pushToast("未收到会话信息，请从左侧会话列表打开刚创建的会话", "error");
-          }
+        // 只回收这条流；其他会话的流继续各自运行。
+        const stream_key = streamKey(stream.conversation_id);
+        if (active_streams.get(stream_key) === stream) {
+          active_streams.delete(stream_key);
+        }
+        syncStreamState();
+        if (stream.conversation_id && get().conversation_id === stream.conversation_id) {
+          await reloadSnapshot();
+        } else if (succeeded && !received_started) {
+          // started 事件丢失：后端可能已落库，但前端拿不到会话 id，
+          // 不能停在空白页且草稿已清，提示用户从侧栏打开刚创建的会话。
+          useAppStore
+            .getState()
+            .pushToast("未收到会话信息，请从左侧会话列表打开刚创建的会话", "error");
         }
         void useSessionStore.getState().refresh();
       }
@@ -576,7 +646,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
     },
 
     stopGeneration: async () => {
-      const request_id = active_request_id ?? get().request_id;
+      const current_id = get().conversation_id;
+      const request_id =
+        findViewStream()?.request_id ??
+        (current_id ? detached_streams.get(current_id)?.request_id : undefined) ??
+        get().request_id;
       if (!request_id) {
         return;
       }
@@ -617,25 +691,19 @@ export const useChatStore = create<ChatState>()((set, get) => {
 
     regenerateMessage: async (assistant_node_id, options) => {
       const conversation_id = get().conversation_id;
-      if (!conversation_id || get().is_generating) {
-        return;
-      }
-      if (active_request_id !== null) {
-        useAppStore
-          .getState()
-          .pushToast("另一个会话正在生成回复，请先停止后再发送", "info");
+      if (!conversation_id || active_streams.has(conversation_id)) {
         return;
       }
       const request_id = generateId();
-      stream_buffer = "";
-      stream_target_id = conversation_id;
-      stream_assistant_node_id = null;
-      active_request_id = request_id;
-      set({
-        is_generating: true,
+      const stream: ActiveStream = {
         request_id,
+        conversation_id,
         assistant_node_id: null,
-        generating_conversation_id: conversation_id,
+        buffer: "",
+      };
+      active_streams.set(conversation_id, stream);
+      syncStreamState();
+      set({
         pending_approval: null,
         last_error: null,
         last_error_code: null,
@@ -646,24 +714,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
           assistantNodeId: assistant_node_id,
           requestId: request_id,
           modelConfigId: options?.modelConfigId ?? null,
-          onEvent: (event) => handleStreamEvent(event),
+          onEvent: (event) => handleStreamEvent(event, stream),
         });
       } catch (error) {
         reportError(error, "重新生成失败");
       } finally {
-        if (active_request_id === request_id) {
-          active_request_id = null;
-          stream_target_id = null;
-          stream_assistant_node_id = null;
-          set({
-            is_generating: false,
-            request_id: null,
-            assistant_node_id: null,
-            generating_conversation_id: null,
-          });
-          if (get().conversation_id === conversation_id) {
-            await reloadSnapshot();
-          }
+        if (active_streams.get(conversation_id) === stream) {
+          active_streams.delete(conversation_id);
+        }
+        syncStreamState();
+        if (get().conversation_id === conversation_id) {
+          await reloadSnapshot();
         }
         void useSessionStore.getState().refresh();
       }
@@ -750,10 +811,16 @@ export function selectChildCount(
 export async function stopGenerationForConversation(
   conversation_id: string,
 ): Promise<boolean> {
-  const state = useChatStore.getState();
-  if (state.generating_conversation_id !== conversation_id) {
+  const request_id =
+    active_streams.get(conversation_id)?.request_id ??
+    detached_streams.get(conversation_id)?.request_id;
+  if (!request_id) {
     return false;
   }
-  await state.stopGeneration();
-  return true;
+  try {
+    await stopGenerationApi(request_id);
+    return true;
+  } catch {
+    return false;
+  }
 }

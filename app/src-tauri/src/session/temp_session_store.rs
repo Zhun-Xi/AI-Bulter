@@ -319,6 +319,7 @@ pub fn to_snapshot(session: &TempConversation) -> ConversationSnapshot {
         nodes: session.nodes.clone(),
         active_node_id: session.active_node_id.clone(),
         pending_approval: None,
+        active_request_id: None,
     }
 }
 

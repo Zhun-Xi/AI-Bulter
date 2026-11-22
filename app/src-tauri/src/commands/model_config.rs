@@ -29,6 +29,13 @@ pub fn list_model_configs(state: State<'_, AppState>) -> AppResult<Vec<ModelConf
 /// 其他 scheme（file、ftp、javascript 等）一律拒绝。前端保留同名校验做即时反馈，
 /// 这里是最终裁决，mock 与桌面端共用同一套规则文案。
 fn validate_base_url(base_url: &str) -> AppResult<()> {
+    // WHATWG 会把 `http:///path` 的首个路径段解析成主机名（这里得到 "path"），
+    // 与用户输入的字面含义不符；先按原始字符串拒绝 `scheme://` 后紧跟 `/` 的写法。
+    if let Some(separator) = base_url.find("://")
+        && base_url[separator + 3..].starts_with('/')
+    {
+        return Err(AppError::InvalidInput("base_url 缺少主机名".into()));
+    }
     let parsed = reqwest::Url::parse(base_url)
         .map_err(|_| AppError::InvalidInput("base_url 不是合法的 URL".into()))?;
     match parsed.scheme() {
@@ -351,7 +358,15 @@ mod tests {
 
     #[test]
     fn rejects_malformed_or_hostless_urls() {
-        for url in ["not a url", "http://", "https://:8080/v1"] {
+        for url in [
+            "not a url",
+            "http://",
+            "https://:8080/v1",
+            // WHATWG 会把首个路径段当主机名，必须按原始字符串拒绝。
+            "http:///path",
+            "https:///v1",
+            "HTTP:///v1",
+        ] {
             assert_invalid(url);
         }
     }
