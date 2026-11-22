@@ -32,6 +32,11 @@ fn validate_base_url(base_url: &str) -> AppResult<()> {
     let Some((scheme, rest)) = base_url.split_once(':') else {
         return Err(AppError::InvalidInput("base_url 不是合法的 URL".into()));
     };
+    if scheme.is_empty() {
+        return Err(AppError::InvalidInput(
+            "base_url 缺少协议，需以 http:// 或 https:// 开头".into(),
+        ));
+    }
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         return Err(AppError::InvalidInput(format!(
@@ -363,6 +368,7 @@ mod tests {
     fn rejects_malformed_or_hostless_urls() {
         for url in [
             "not a url",
+            "://example.com/v1",
             "http://",
             "https://:8080/v1",
             // WHATWG 会把首个路径段当主机名，必须按原始字符串拒绝。
@@ -376,5 +382,12 @@ mod tests {
         ] {
             assert_invalid(url);
         }
+    }
+
+    #[test]
+    fn missing_scheme_reports_protocol_hint() {
+        // 与 mock、表单保持同一口径：无协议时给出可操作的提示，而不是空 scheme。
+        let error = validate_base_url("://example.com/v1").expect_err("应拒绝缺少协议的地址");
+        assert!(error.to_string().contains("缺少协议"));
     }
 }

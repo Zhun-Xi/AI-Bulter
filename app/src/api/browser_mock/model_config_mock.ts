@@ -26,8 +26,14 @@ function parseInput(args: MockArgs): ModelConfigInput {
 // 与桌面端 `validate_base_url` 同规则：仅 http/https，且 `scheme://` 后必须有非空主机名。
 function validateBaseUrl(base_url: string): void {
   const separator = base_url.indexOf(":");
-  if (separator <= 0) {
+  if (separator < 0) {
     throw createMockError("invalidInput", "base_url 不是合法的 URL");
+  }
+  if (separator === 0) {
+    throw createMockError(
+      "invalidInput",
+      "base_url 缺少协议，需以 http:// 或 https:// 开头",
+    );
   }
   const scheme = base_url.slice(0, separator).toLowerCase();
   if (scheme !== "http" && scheme !== "https") {
