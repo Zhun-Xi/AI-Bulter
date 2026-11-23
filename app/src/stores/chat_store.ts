@@ -20,6 +20,7 @@ import type {
   ConversationNode,
   ConversationSnapshot,
   ConversationSummary,
+  ModelReasoningEffort,
   ToolApprovalDecision,
   ToolApprovalRequest,
   ToolCallView,
@@ -37,6 +38,10 @@ import { useSessionStore } from "@/stores/session_store";
 export interface SendMessageOptions {
   /** 本次请求使用的模型配置；为空时使用默认配置。 */
   modelConfigId?: string | null;
+  /** 本次请求的具体模型；为空时使用配置的主模型。 */
+  model?: string | null;
+  /** 本次请求的思考强度临时覆盖；为空时走模型/厂商默认。 */
+  reasoningEffort?: ModelReasoningEffort | null;
   /** 当前没有会话时，首条消息是否创建临时会话。 */
   isTemp?: boolean;
   /** 随消息发送的文件提取文本。 */
@@ -55,10 +60,10 @@ export interface ChatState {
   /** 当前视图是否接着一条本地事件通道；刷新后断开时为 false，需要轮询。 */
   is_stream_connected: boolean;
   /**
-   * 正在生成的会话 id 列表；按会话键控，允许不同会话并行生成。
-   * 供侧栏标记使用。
+   * 正在生成的会话 id 列表；唯一来源是后端 `list_active_generations`。
+   * 侧栏标记只读这一份数据，保证切走、切回、刷新后一致。
    */
-  generating_conversation_ids: string[];
+  active_generation_ids: string[];
   is_loading: boolean;
   /** 后端当前等待用户决策的工具调用；非审批期间为 null。 */
   pending_approval: ToolApprovalRequest | null;
@@ -126,22 +131,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
     return active_streams.get(streamKey(get().conversation_id)) ?? null;
   }
 
-  /** 重新计算侧栏标记与当前视图的生成状态；所有流变化后调用。 */
+  /** 重新计算当前视图的生成状态；流变化后调用。侧栏标记不在这里维护。 */
   function syncStreamState(): void {
-    const ids = new Set<string>();
-    for (const stream of active_streams.values()) {
-      if (stream.conversation_id) {
-        ids.add(stream.conversation_id);
-      }
-    }
-    for (const conversation_id of detached_streams.keys()) {
-      ids.add(conversation_id);
-    }
     const current_id = get().conversation_id;
     const stream = active_streams.get(streamKey(current_id)) ?? null;
     const detached = current_id ? detached_streams.get(current_id) : undefined;
     set({
-      generating_conversation_ids: [...ids],
       is_generating: Boolean(stream) || Boolean(detached),
       is_stream_connected: Boolean(stream),
       request_id: stream?.request_id ?? detached?.request_id ?? null,
@@ -383,6 +378,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
       syncStreamState();
       // 侧栏需要立刻出现这个会话（含生成中标记）。
       void useSessionStore.getState().refresh();
+      // 后端已登记这条生成，用权威列表校准侧栏标记。
+      void get().syncActiveGenerations();
       const current_id = get().conversation_id;
       if (current_id !== null && current_id !== event.conversationId) {
         // 用户已在别的会话里，界面不改，生成继续在后台跑。
@@ -532,7 +529,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     assistant_node_id: null,
     is_generating: false,
     is_stream_connected: false,
-    generating_conversation_ids: [],
+    active_generation_ids: [],
     is_loading: false,
     pending_approval: null,
     last_error: null,
@@ -633,11 +630,21 @@ export const useChatStore = create<ChatState>()((set, get) => {
         // 后台校准失败不打扰用户；下次轮询或会话加载会再对齐。
         return;
       }
-      const active_ids = new Set(items.map((item) => item.conversationId));
+      const active_ids = Array.from(
+        new Set(items.map((item) => item.conversationId)),
+      );
+      const previous_ids = get().active_generation_ids;
+      const is_same =
+        previous_ids.length === active_ids.length &&
+        active_ids.every((conversation_id) => previous_ids.includes(conversation_id));
+      if (!is_same) {
+        // 侧栏标记的唯一权威：每次成功响应都整体覆盖，不做本地增删推测。
+        set({ active_generation_ids: active_ids });
+      }
       let changed = false;
       for (const conversation_id of [...detached_streams.keys()]) {
         // 后端已无该任务：脉冲与停止入口立即收口。
-        if (!active_ids.has(conversation_id)) {
+        if (!active_ids.includes(conversation_id)) {
           detached_streams.delete(conversation_id);
           changed = true;
         }
@@ -709,6 +716,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
           requestId: request_id,
           isTemp: options?.isTemp ?? false,
           modelConfigId: options?.modelConfigId ?? null,
+          model: options?.model ?? null,
+          reasoningEffort: options?.reasoningEffort ?? null,
           attachments,
           onEvent: (event) => {
             if (event.type === "started") {
@@ -737,6 +746,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
             .pushToast("未收到会话信息，请从左侧会话列表打开刚创建的会话", "error");
         }
         void useSessionStore.getState().refresh();
+        // 生成已收尾，让后端列表立刻收口侧栏标记。
+        void get().syncActiveGenerations();
       }
       return succeeded;
     },
@@ -752,6 +763,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       try {
         await stopGenerationApi(request_id);
+        // 停止已受理，立即用后端列表收口侧栏标记。
+        await get().syncActiveGenerations();
       } catch (error) {
         reportError(error, "停止生成失败");
       }
@@ -811,6 +824,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
           assistantNodeId: assistant_node_id,
           requestId: request_id,
           modelConfigId: options?.modelConfigId ?? null,
+          model: options?.model ?? null,
+          reasoningEffort: options?.reasoningEffort ?? null,
           onEvent: (event) => handleStreamEvent(event, stream),
         });
       } catch (error) {
@@ -824,6 +839,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           await reloadSnapshot();
         }
         void useSessionStore.getState().refresh();
+        void get().syncActiveGenerations();
       }
     },
 

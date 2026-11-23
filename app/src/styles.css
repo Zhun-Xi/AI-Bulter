@@ -117,3 +117,177 @@
     }
   }
 }
+
+/* 助手消息的 Markdown 排版：与全局 14px / 1.75 的字号节奏对齐。 */
+.markdown-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.markdown-content > *:first-child {
+  margin-top: 0;
+}
+
+.markdown-content > *:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-content p,
+.markdown-content ul,
+.markdown-content ol,
+.markdown-content blockquote,
+.markdown-content pre,
+.markdown-content table,
+.markdown-content .katex-display {
+  margin: 0.7em 0;
+}
+
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3,
+.markdown-content h4 {
+  margin: 1.1em 0 0.5em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+
+.markdown-content h1 {
+  font-size: 1.32em;
+}
+
+.markdown-content h2 {
+  font-size: 1.18em;
+}
+
+.markdown-content h3 {
+  font-size: 1.06em;
+}
+
+.markdown-content h4 {
+  font-size: 1em;
+}
+
+.markdown-content ul,
+.markdown-content ol {
+  padding-left: 1.4em;
+}
+
+.markdown-content ul {
+  list-style: disc;
+}
+
+.markdown-content ol {
+  list-style: decimal;
+}
+
+.markdown-content li + li {
+  margin-top: 0.25em;
+}
+
+.markdown-content li > ul,
+.markdown-content li > ol {
+  margin: 0.25em 0;
+}
+
+.markdown-content strong {
+  font-weight: 600;
+}
+
+.markdown-content a {
+  color: var(--color-accent-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.markdown-content code {
+  border-radius: 6px;
+  background-color: var(--color-canvas);
+  padding: 0.1em 0.35em;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.markdown-content pre {
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background-color: var(--color-canvas);
+  padding: 10px 12px;
+}
+
+.markdown-content pre code {
+  background-color: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.markdown-content blockquote {
+  border-left: 3px solid var(--color-line-strong);
+  padding-left: 10px;
+  color: var(--color-muted);
+}
+
+.markdown-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown-content th,
+.markdown-content td {
+  border: 1px solid var(--color-line);
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.markdown-content th {
+  background-color: var(--color-canvas);
+  font-weight: 600;
+}
+
+.markdown-content hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--color-line);
+}
+
+.markdown-content img {
+  max-width: 100%;
+  border-radius: var(--radius-control);
+}
+
+.markdown-content .katex {
+  font-size: 1.02em;
+}
+
+.markdown-content .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+
+/* 流式光标贴在最后一个块的末尾，随增量自然后移。 */
+.markdown-content-streaming > *:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 15px;
+  margin-left: 2px;
+  border-radius: 1px;
+  vertical-align: -2px;
+  background-color: color-mix(in srgb, var(--color-fg) 45%, transparent);
+  animation: markdown-caret-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes markdown-caret-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}

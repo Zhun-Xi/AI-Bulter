@@ -316,3 +316,26 @@ async fn legacy_doc_without_libreoffice_returns_readable_error() {
     assert_eq!(error.code(), "documentError");
     assert!(error.to_string().contains("LibreOffice"), "{error}");
 }
+
+/// 坏文件只影响自身：同一入口随后解析合法文件仍成功。
+/// 对应拖拽/选择文件失败后提示错误、但用户仍可继续添加与发送的链路。
+#[tokio::test]
+async fn corrupt_file_error_does_not_block_later_extraction() {
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let broken = dir.path().join("broken.docx");
+    std::fs::write(&broken, b"not a valid zip package").expect("写入坏文件失败");
+
+    let error = extract_document(&broken)
+        .await
+        .expect_err("损坏的 docx 应当失败");
+    assert!(matches!(&error, AppError::Document(_)), "{error}");
+    assert_eq!(error.code(), "documentError");
+
+    let material = extract_document(&fixture_path("sample.docx"))
+        .await
+        .expect("坏文件之后仍应能解析合法文档");
+    assert!(
+        material.texts.iter().any(|section| !section.text.trim().is_empty()),
+        "合法文档应当提取到非空文本"
+    );
+}

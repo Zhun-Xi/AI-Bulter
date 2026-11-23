@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Brain, ChevronRight, FileText } from "lucide-react";
 import type {
@@ -7,14 +7,16 @@ import type {
   ToolApprovalRequest,
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { MarkdownContent } from "@/shared/ui/markdown_content";
 import { BranchSwitcher } from "./branch_switcher";
 import { MessageActions } from "./message_actions";
+import type { ChatModelSelection } from "./model_selector";
 import { ToolCallCard } from "./tool_call_card";
 
 export interface MessageItemProps {
   node: ConversationNode;
   is_generating: boolean;
-  model_config_id: string | null;
+  model_selection: ChatModelSelection;
   pending_approval: ToolApprovalRequest | null;
   on_resolve_approval: (decision: ToolApprovalDecision) => Promise<boolean>;
 }
@@ -23,7 +25,7 @@ export interface MessageItemProps {
 export function MessageItem({
   node,
   is_generating,
-  model_config_id,
+  model_selection,
   pending_approval,
   on_resolve_approval,
 }: MessageItemProps) {
@@ -34,6 +36,9 @@ export function MessageItem({
   const has_reasoning = is_assistant && (node.reasoningContent ?? "").trim().length > 0;
   const has_tool_calls = node.toolCalls.length > 0;
   const has_error_message = node.status === "error" && Boolean(node.errorMessage);
+  // 只有思考、没有正文时被停止：展开思考区，明确告知未生成正文。
+  const is_reasoning_only_stop =
+    node.status === "interrupted" && !has_content && has_reasoning;
 
   return (
     <div
@@ -55,7 +60,11 @@ export function MessageItem({
         )}
       >
         {has_reasoning ? (
-          <ReasoningBlock text={node.reasoningContent} is_streaming={is_streaming} />
+          <ReasoningBlock
+            text={node.reasoningContent}
+            is_streaming={is_streaming}
+            default_open={is_reasoning_only_stop}
+          />
         ) : null}
         <div
           className={cn(
@@ -66,9 +75,13 @@ export function MessageItem({
           )}
         >
           {has_content ? (
-            <p className="whitespace-pre-wrap break-words">{node.content}</p>
+            is_assistant ? (
+              <MarkdownContent content={node.content} is_streaming={is_streaming} />
+            ) : (
+              <p className="whitespace-pre-wrap break-words">{node.content}</p>
+            )
           ) : has_error_message || has_tool_calls ? null : (
-            <EmptyContentLabel node={node} />
+            <EmptyContentLabel node={node} has_reasoning={has_reasoning} />
           )}
           {has_error_message ? (
             <p
@@ -80,7 +93,7 @@ export function MessageItem({
               {node.errorMessage}
             </p>
           ) : null}
-          {is_streaming ? (
+          {is_streaming && !(is_assistant && has_content) ? (
             <span
               aria-hidden="true"
               className="ml-1 inline-block h-4 w-1 animate-pulse rounded-sm bg-fg/50 align-middle"
@@ -143,7 +156,7 @@ export function MessageItem({
           <MessageActions
             node={node}
             is_generating={is_generating}
-            model_config_id={model_config_id}
+            model_selection={model_selection}
           />
         </div>
       </div>
@@ -154,11 +167,21 @@ export function MessageItem({
 function ReasoningBlock({
   text,
   is_streaming,
+  default_open = false,
 }: {
   text: string;
   is_streaming: boolean;
+  default_open?: boolean;
 }) {
-  const [is_open, setOpen] = useState(false);
+  const [is_open, setOpen] = useState(default_open);
+
+  // 停止时从「生成中」切到「仅思考」需要自动展开，不能让内容藏在折叠区里。
+  useEffect(() => {
+    if (default_open) {
+      setOpen(true);
+    }
+  }, [default_open]);
+
   return (
     <div className="w-full overflow-hidden rounded-card border border-line bg-canvas/60">
       <button
@@ -187,12 +210,27 @@ function ReasoningBlock({
   );
 }
 
-function EmptyContentLabel({ node }: { node: ConversationNode }) {
+function EmptyContentLabel({
+  node,
+  has_reasoning,
+}: {
+  node: ConversationNode;
+  has_reasoning: boolean;
+}) {
   if (node.status === "streaming") {
     return <span className="animate-pulse text-muted">正在生成…</span>;
   }
   if (node.status === "error") {
     return <span className="text-muted">本次生成失败，未产生内容。可尝试重新生成。</span>;
+  }
+  if (node.status === "interrupted") {
+    return (
+      <span className="text-muted">
+        {has_reasoning
+          ? "已停止，仅保留思考过程，未生成正文"
+          : "已停止，未生成内容"}
+      </span>
+    );
   }
   return <span className="text-muted">（空消息）</span>;
 }

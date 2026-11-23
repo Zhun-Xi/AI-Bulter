@@ -3,15 +3,16 @@ import { MessageSquare } from "lucide-react";
 import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState } from "@/shared/ui/empty_state";
 import { MessageItem } from "./message_item";
+import type { ChatModelSelection } from "./model_selector";
 
 export interface MessageListProps {
-  model_config_id: string | null;
+  model_selection: ChatModelSelection;
 }
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
 
 /** 仅渲染活跃分支：活跃节点回溯到根。 */
-export function MessageList({ model_config_id }: MessageListProps) {
+export function MessageList({ model_selection }: MessageListProps) {
   const nodes = useChatStore((state) => state.nodes);
   const active_node_id = useChatStore((state) => state.active_node_id);
   const is_loading = useChatStore((state) => state.is_loading);
@@ -76,7 +77,7 @@ export function MessageList({ model_config_id }: MessageListProps) {
               key={node.id}
               node={node}
               is_generating={is_generating}
-              model_config_id={model_config_id}
+              model_selection={model_selection}
               pending_approval={pending_approval}
               on_resolve_approval={resolveToolApproval}
             />

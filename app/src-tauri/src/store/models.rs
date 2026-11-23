@@ -1,5 +1,7 @@
 //! 对外 DTO。所有类型走 `serde(rename_all = "camelCase")`，与前端 TypeScript 类型一一对应。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,21 +247,52 @@ pub struct ModelConfigExtraParam {
     pub value: String,
 }
 
+/// 单个模型的差异化设置；厂商层继续持有 API Key、Base URL、方言与默认强度。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSetting {
+    /// 缺省为 `true`；为 `false` 时不发送思考参数，对话页快捷强度也会隐藏。
+    #[serde(default = "default_supports_reasoning")]
+    pub supports_reasoning: bool,
+    /// 该模型的默认强度；`None` 表示继承厂商层 `reasoning_effort`。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+fn default_supports_reasoning() -> bool {
+    true
+}
+
+impl Default for ModelSetting {
+    fn default() -> Self {
+        Self {
+            supports_reasoning: true,
+            reasoning_effort: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfigView {
     pub id: String,
     pub name: String,
     pub base_url: String,
+    /// 对话与连通性测试使用的主模型，恒为 `models` 的第一项。
     pub model: String,
+    /// 该配置下可用的全部模型，`model` 是其中的主模型。
+    pub models: Vec<String>,
     pub temperature: f64,
     pub max_tokens: Option<i64>,
     /// 模型上下文窗口，供请求前预算与压缩使用。
     pub context_window: i64,
     /// 推理参数方言：`none` / `openai` / `deepseek` / `anthropic` / `gemini`。
     pub reasoning_dialect: String,
-    /// 思考强度：`off` / `minimal` / `low` / `medium` / `high` / `max`。
+    /// 厂商默认思考强度：`off` / `minimal` / `low` / `medium` / `high` / `max`。
     pub reasoning_effort: String,
+    /// 模型级覆盖：key 为模型名；缺省条目表示继承厂商设置并支持思考。
+    #[serde(default)]
+    pub model_settings: BTreeMap<String, ModelSetting>,
     /// 用户追加的请求参数，保存为条目数组以保留类型与顺序。
     pub extra_params: Vec<ModelConfigExtraParam>,
     pub is_default: bool,
@@ -274,7 +307,12 @@ pub struct ModelConfigInput {
     pub id: Option<String>,
     pub name: String,
     pub base_url: String,
+    /// 兼容旧调用方；传了 `models` 时以 `models` 为准，可省略或传空。
+    #[serde(default)]
     pub model: String,
+    /// 可保存多个模型；未传时回退为 `[model]`，保存后 `model` 取第一项。
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
     /// `None` 表示不改动已有 Key；新建配置时可为空，但测试与对话会报未配置。
     pub api_key: Option<String>,
     pub temperature: Option<f64>,
@@ -288,6 +326,9 @@ pub struct ModelConfigInput {
     /// 未传时保留已有值，新建配置默认 `off`。
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// 未传时保留已有值；只会保存当前 `models` 内的条目。
+    #[serde(default)]
+    pub model_settings: Option<BTreeMap<String, ModelSetting>>,
     /// 未传时保留已有值，新建配置默认空列表。
     #[serde(default)]
     pub extra_params: Option<Vec<ModelConfigExtraParam>>,

@@ -25,7 +25,7 @@ import {
 } from "@/api/document_api";
 import { cn } from "@/shared/lib/cn";
 import { useAppStore } from "@/stores/app_store";
-import { ModelSelector } from "./model_selector";
+import { ModelSelector, type ChatModelSelection } from "./model_selector";
 
 const MAX_ATTACHMENT_COUNT = 10;
 
@@ -51,15 +51,13 @@ export interface ChatComposerProps {
   ) => boolean | Promise<boolean>;
   on_stop: () => void;
   configs: ModelConfigView[];
-  selected_config_id: string | null;
-  on_select_config: (config_id: string) => void;
+  selection: ChatModelSelection;
+  on_selection_change: (selection: ChatModelSelection) => void;
   on_manage_configs: () => void;
   show_suggestions?: boolean;
   /** 受控草稿；不传时使用组件内部状态。 */
   draft_text?: string;
   on_draft_change?: (text: string) => void;
-  /** 临时会话下反转卡片黑白配色。 */
-  is_inverted?: boolean;
 }
 
 /** 对话输入卡片：文本域、附件、模型选择与发送/停止。 */
@@ -68,19 +66,22 @@ export function ChatComposer({
   on_send,
   on_stop,
   configs,
-  selected_config_id,
-  on_select_config,
+  selection,
+  on_selection_change,
   on_manage_configs,
   show_suggestions = false,
   draft_text,
   on_draft_change,
-  is_inverted = false,
 }: ChatComposerProps) {
   const [inner_draft, setInnerDraft] = useState("");
   const [attachments, setAttachments] = useState<UploadedDocument[]>([]);
   const [is_extracting, setExtracting] = useState(false);
+  /** 系统文件对话框已弹出、尚未返回；与解析态分开，用于即时反馈。 */
+  const [is_picking, setPicking] = useState(false);
   const [is_dragging, setDragging] = useState(false);
   const textarea_ref = useRef<HTMLTextAreaElement | null>(null);
+  /** 系统文件对话框是否已打开；用于拦住重复触发。 */
+  const is_picking_ref = useRef(false);
   const pushToast = useAppStore((state) => state.pushToast);
   const is_controlled = draft_text !== undefined;
   const draft = is_controlled ? draft_text : inner_draft;
@@ -124,15 +125,22 @@ export function ChatComposer({
 
   async function handlePick(): Promise<void> {
     // 生成中不打开文件选择：本轮回复尚未结束，新附件无法发送。
-    if (is_extracting || is_generating) {
+    // picking 期间按钮仍可点，用 ref 拦住重复弹框。
+    if (is_picking_ref.current || is_extracting || is_generating) {
       return;
     }
-    setExtracting(true);
+    is_picking_ref.current = true;
+    // 立即反馈，原生对话框创建期间不再毫无响应。
+    setPicking(true);
     try {
-      apply_pick_result(await pick_documents());
+      // 只有真正选到文件、开始解析时才进入解析态；取消选择保持可输入可发送。
+      const result = await pick_documents(() => setExtracting(true));
+      apply_pick_result(result);
     } catch (error) {
       pushToast(error instanceof Error ? error.message : "选择文件失败", "error");
     } finally {
+      is_picking_ref.current = false;
+      setPicking(false);
       setExtracting(false);
     }
   }
@@ -279,9 +287,7 @@ export function ChatComposer({
         <div
           className={cn(
             "pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-panel border-2 border-dashed",
-            is_inverted
-              ? "border-white/40 bg-black/50 text-white"
-              : "border-accent bg-bg/90 text-fg",
+            "border-accent bg-bg/90 text-fg",
           )}
         >
           <span className="text-[13px] font-medium">松开以添加文件</span>
@@ -290,11 +296,8 @@ export function ChatComposer({
 
       <div
         className={cn(
-          "rounded-panel border shadow-card",
-          "transition-[border-color,box-shadow] focus-within:shadow-float",
-          is_inverted
-            ? "border-[#2b2d33] bg-[#17181b] focus-within:border-[#3d4048]"
-            : "border-line bg-bg focus-within:border-line-strong",
+          "rounded-panel border border-line bg-bg shadow-card",
+          "transition-[border-color,box-shadow] focus-within:border-line-strong focus-within:shadow-float",
         )}
       >
         {attachments.length > 0 || is_extracting ? (
@@ -304,9 +307,7 @@ export function ChatComposer({
                 key={`${attachment.name}-${index}`}
                 className={cn(
                   "inline-flex max-w-[220px] items-center gap-1.5 rounded-full border px-2 py-1 text-[11.5px]",
-                  is_inverted
-                    ? "border-[#3d4048] text-[#d5d8dd]"
-                    : "border-line bg-canvas text-fg",
+                  "border-line bg-canvas text-fg",
                 )}
               >
                 <FileText size={12} className="shrink-0" />
@@ -339,9 +340,7 @@ export function ChatComposer({
           className={cn(
             "block max-h-48 min-h-[56px] w-full resize-none bg-transparent px-4 pb-1.5 pt-4",
             "text-[14px] leading-[1.7] focus:outline-none max-md:text-[16px]",
-            is_inverted
-              ? "text-white caret-white placeholder:text-[#8b9098]"
-              : "text-fg caret-fg placeholder:text-muted",
+            "text-fg caret-fg placeholder:text-muted",
           )}
           onChange={(event) => updateDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -360,28 +359,43 @@ export function ChatComposer({
           <button
             type="button"
             aria-label="添加附件"
-            title={is_generating ? "生成中无法添加附件" : "添加附件"}
+            title={
+              is_generating
+                ? "生成中无法添加附件"
+                : is_picking
+                  ? "正在打开文件选择…"
+                  : "添加附件"
+            }
             disabled={is_extracting || is_generating}
             onClick={() => void handlePick()}
             className={cn(
               "relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border transition-colors max-md:size-11",
               "after:absolute after:-inset-1.5 after:content-['']",
-              is_inverted
-                ? "border-[#3d4048] text-[#d5d8dd] hover:bg-white/10"
-                : "border-line text-muted hover:bg-canvas hover:text-fg",
+              "border-line text-muted hover:bg-canvas hover:text-fg",
               (is_extracting || is_generating) && "cursor-not-allowed opacity-60",
             )}
           >
-            {is_extracting ? <Loader2 size={15} className="animate-spin" /> : <Plus size={16} />}
+            {is_extracting || is_picking ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <Plus size={16} />
+            )}
           </button>
+          {is_picking ? (
+            <span
+              className="ml-1 min-w-0 truncate text-[11.5px] text-muted"
+              title="正在打开文件选择…"
+            >
+              正在打开…
+            </span>
+          ) : null}
           <div className="min-w-0 flex-1" />
 
           <ModelSelector
             configs={configs}
-            selected_config_id={selected_config_id}
-            on_select_config={on_select_config}
+            selection={selection}
+            on_selection_change={on_selection_change}
             on_manage_configs={on_manage_configs}
-            is_inverted={is_inverted}
           />
 
           {is_generating ? (
@@ -393,9 +407,7 @@ export function ChatComposer({
               className={cn(
                 "relative inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
                 "after:absolute after:-inset-1.5 after:content-['']",
-                is_inverted
-                  ? "bg-white/10 text-white hover:bg-white/15"
-                  : "bg-hover text-fg hover:bg-line",
+                "bg-hover text-fg hover:bg-line",
               )}
             >
               <Square size={11} fill="currentColor" />
@@ -412,9 +424,7 @@ export function ChatComposer({
                 "after:absolute after:-inset-1.5 after:content-['']",
                 can_send
                   ? "bg-accent-soft text-accent-fg hover:bg-[#b6efd0] active:bg-[#a9ebc8]"
-                  : is_inverted
-                    ? "cursor-not-allowed bg-white/10 text-white/35"
-                    : "cursor-not-allowed bg-canvas text-muted/70",
+                  : "cursor-not-allowed bg-canvas text-muted/70",
               )}
             >
               <ArrowUp size={16} strokeWidth={2.2} />

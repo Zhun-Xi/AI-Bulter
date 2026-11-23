@@ -279,7 +279,7 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
         <>
           <div className="mx-3 mt-2 h-px bg-line/80" />
           <ScrollArea className="mt-1 min-h-0 flex-1">
-            <div className="flex flex-col gap-4 px-2 pb-3 pt-1">
+            <div className="flex min-w-0 flex-col gap-4 px-2 pb-3 pt-1">
               {is_searching ? (
                 <SessionGroup
                   title="搜索结果"

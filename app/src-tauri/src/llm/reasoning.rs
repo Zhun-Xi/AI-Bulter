@@ -7,6 +7,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::error::{AppError, AppResult};
+use crate::store::models::ModelSetting;
+
 /// Anthropic 要求 `budget_tokens` 至少 1024。
 const MIN_THINKING_BUDGET: i64 = 1024;
 
@@ -174,6 +177,49 @@ impl ReasoningParams {
     }
 }
 
+/// 按「请求覆盖 > 模型默认 > 厂商默认」解析一次请求的思考参数。
+///
+/// `ModelSetting` 缺省（`None`）表示该模型支持思考并继承厂商默认；
+/// `supports_reasoning = false` 的模型只接受显式 `off`，其它强度直接拒绝，
+/// 避免绕过前端隐藏逻辑硬塞思考参数。
+pub fn resolve_reasoning_params(
+    dialect: &str,
+    provider_effort: &str,
+    setting: Option<&ModelSetting>,
+    override_effort: Option<&str>,
+    model_label: &str,
+) -> AppResult<Option<ReasoningParams>> {
+    let override_effort = override_effort
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    if let Some(effort) = override_effort.as_deref()
+        && !ALL_EFFORT_IDS.contains(&effort)
+    {
+        return Err(AppError::InvalidInput(format!(
+            "思考强度 {effort} 不受支持，可选 {ALL_EFFORT_IDS:?}"
+        )));
+    }
+    let supports_reasoning = setting.is_none_or(|setting| setting.supports_reasoning);
+    if !supports_reasoning {
+        if override_effort.as_deref().is_some_and(|effort| effort != "off") {
+            return Err(AppError::InvalidInput(format!(
+                "模型 {model_label} 不支持思考强度设置"
+            )));
+        }
+        return Ok(None);
+    }
+    let model_effort = setting
+        .and_then(|setting| setting.reasoning_effort.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let effort = override_effort
+        .as_deref()
+        .or(model_effort)
+        .unwrap_or(provider_effort);
+    Ok(ReasoningParams::from_config(dialect, effort))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +303,72 @@ mod tests {
         };
         params.apply_to_body(&mut body);
         assert_eq!(body["thinkingConfig"]["thinkingBudget"], 6000);
+    }
+
+    fn model_setting(supports_reasoning: bool, effort: Option<&str>) -> ModelSetting {
+        ModelSetting {
+            supports_reasoning,
+            reasoning_effort: effort.map(str::to_string),
+        }
+    }
+
+    fn resolved_effort(params: Option<ReasoningParams>) -> Option<&'static str> {
+        params.map(|params| params.effort.id())
+    }
+
+    #[test]
+    fn missing_model_setting_inherits_provider_effort() {
+        let params =
+            resolve_reasoning_params("openai", "medium", None, None, "m").expect("应解析成功");
+        assert_eq!(resolved_effort(params), Some("medium"));
+    }
+
+    #[test]
+    fn model_default_overrides_provider_and_request_override_wins() {
+        let setting = model_setting(true, Some("low"));
+        let params = resolve_reasoning_params("openai", "medium", Some(&setting), None, "m")
+            .expect("模型默认应生效");
+        assert_eq!(resolved_effort(params), Some("low"));
+
+        let params =
+            resolve_reasoning_params("openai", "medium", Some(&setting), Some("max"), "m")
+                .expect("请求覆盖应生效");
+        assert_eq!(resolved_effort(params), Some("max"));
+    }
+
+    #[test]
+    fn unsupported_model_only_accepts_explicit_off() {
+        let setting = model_setting(false, Some("high"));
+        assert!(
+            resolve_reasoning_params("openai", "medium", Some(&setting), None, "m")
+                .expect("缺省应不发送")
+                .is_none()
+        );
+        assert!(
+            resolve_reasoning_params("openai", "medium", Some(&setting), Some("off"), "m")
+                .expect("显式关闭应允许")
+                .is_none()
+        );
+        assert!(matches!(
+            resolve_reasoning_params("openai", "medium", Some(&setting), Some("high"), "m"),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_override_effort_is_rejected() {
+        assert!(matches!(
+            resolve_reasoning_params("openai", "medium", None, Some("bogus"), "m"),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn none_dialect_never_sends_even_with_override() {
+        let setting = model_setting(true, Some("high"));
+        let params =
+            resolve_reasoning_params("none", "high", Some(&setting), Some("max"), "m")
+                .expect("方言为 none 时应静默跳过");
+        assert!(params.is_none());
     }
 }

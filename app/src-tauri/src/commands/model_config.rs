@@ -1,5 +1,6 @@
 //! 模型配置与连通性测试命令。
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use tauri::State;
@@ -12,7 +13,9 @@ use crate::llm::reasoning::{ALL_DIALECT_IDS, ALL_EFFORT_IDS};
 use crate::llm::secret_store::secret_ref_for_config;
 use crate::session::now_millis;
 use crate::store::model_config_store::{self, ModelConfigRow};
-use crate::store::models::{ChatRole, ModelConfigInput, ModelConfigView, TestModelResult};
+use crate::store::models::{
+    ChatRole, ModelConfigInput, ModelConfigView, ModelSetting, TestModelResult,
+};
 
 #[tauri::command]
 pub fn list_model_configs(state: State<'_, AppState>) -> AppResult<Vec<ModelConfigView>> {
@@ -82,6 +85,71 @@ fn normalize_choice(
     }
 }
 
+fn normalize_models(values: &[String]) -> AppResult<Vec<String>> {
+    let mut models: Vec<String> = Vec::new();
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if !models.iter().any(|existing| existing == value) {
+            models.push(value.to_string());
+        }
+    }
+    if models.is_empty() {
+        return Err(AppError::InvalidInput("至少选择一个模型".into()));
+    }
+    Ok(models)
+}
+
+/// `models` 是权威列表；只有未传 `models` 时才回退到旧的 `model` 字段。
+fn resolve_models(models: Option<&[String]>, fallback_model: &str) -> AppResult<Vec<String>> {
+    match models {
+        Some(entries) => normalize_models(entries),
+        None => {
+            let model = fallback_model.trim();
+            if model.is_empty() {
+                return Err(AppError::InvalidInput("至少选择一个模型".into()));
+            }
+            Ok(vec![model.to_string()])
+        }
+    }
+}
+
+/// 归一化模型级设置：剪掉已不在 `models` 中的条目，校验强度，不支持思考的模型清空强度。
+fn normalize_model_settings(
+    input: Option<BTreeMap<String, ModelSetting>>,
+    existing: Option<&BTreeMap<String, ModelSetting>>,
+    models: &[String],
+) -> AppResult<BTreeMap<String, ModelSetting>> {
+    let source = input.or_else(|| existing.cloned()).unwrap_or_default();
+    let mut normalized = BTreeMap::new();
+    for (model, setting) in source {
+        if !models.iter().any(|candidate| candidate == &model) {
+            continue;
+        }
+        let reasoning_effort = setting
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| normalize_choice(Some(value), "off", ALL_EFFORT_IDS, "思考强度"))
+            .transpose()?;
+        normalized.insert(
+            model,
+            ModelSetting {
+                supports_reasoning: setting.supports_reasoning,
+                reasoning_effort: if setting.supports_reasoning {
+                    reasoning_effort
+                } else {
+                    None
+                },
+            },
+        );
+    }
+    Ok(normalized)
+}
+
 #[tauri::command]
 pub fn save_model_config(
     state: State<'_, AppState>,
@@ -89,12 +157,13 @@ pub fn save_model_config(
 ) -> AppResult<ModelConfigView> {
     let name = input.name.trim().to_string();
     let base_url = input.base_url.trim().to_string();
-    let model = input.model.trim().to_string();
-    if name.is_empty() || base_url.is_empty() || model.is_empty() {
+    if name.is_empty() || base_url.is_empty() {
         return Err(AppError::InvalidInput(
-            "名称、base_url 与模型名都不能为空".into(),
+            "名称和 base_url 不能为空".into(),
         ));
     }
+    // `models` 是权威列表，`model` 仅作旧调用方的回退；主模型恒取 `models[0]`。
+    let models = resolve_models(input.models.as_deref(), &input.model)?;
     validate_base_url(&base_url)?;
     let temperature = input.temperature.unwrap_or(0.7);
     if !(0.0..=2.0).contains(&temperature) {
@@ -132,6 +201,12 @@ pub fn save_model_config(
         .as_ref()
         .map(|row| row.id.clone())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    let model_settings = normalize_model_settings(
+        input.model_settings,
+        existing.as_ref().map(|row| &row.model_settings),
+        &models,
+    )?;
 
     let reasoning_dialect = normalize_choice(
         input.reasoning_dialect.as_deref(),
@@ -188,7 +263,8 @@ pub fn save_model_config(
         id: config_id.clone(),
         name,
         base_url,
-        model,
+        model: models[0].clone(),
+        models,
         secret_ref,
         temperature,
         max_tokens: input.max_tokens,
@@ -203,6 +279,7 @@ pub fn save_model_config(
             }),
         reasoning_dialect,
         reasoning_effort,
+        model_settings,
         extra_params,
         created_at: existing.as_ref().map(|row| row.created_at).unwrap_or(now),
         updated_at: now,
@@ -446,8 +523,20 @@ fn parse_model_ids(body: &str) -> AppResult<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_model_ids, validate_base_url};
+    use super::{
+        normalize_model_settings, normalize_models, parse_model_ids, resolve_models,
+        validate_base_url,
+    };
     use crate::error::AppError;
+    use crate::store::models::ModelSetting;
+    use std::collections::BTreeMap;
+
+    fn setting(supports_reasoning: bool, effort: Option<&str>) -> ModelSetting {
+        ModelSetting {
+            supports_reasoning,
+            reasoning_effort: effort.map(str::to_string),
+        }
+    }
 
     fn assert_valid(base_url: &str) {
         assert!(
@@ -518,6 +607,43 @@ mod tests {
     }
 
     #[test]
+    fn resolve_models_accepts_models_without_legacy_model() {
+        // 回归：传了 models 时不应再强制要求 model。
+        let models = resolve_models(Some(&["deepseek-chat".into()]), "").expect("应接受 models");
+        assert_eq!(models, vec!["deepseek-chat"]);
+    }
+
+    #[test]
+    fn resolve_models_falls_back_to_legacy_model() {
+        let models = resolve_models(None, " deepseek-chat ").expect("应接受旧 model 字段");
+        assert_eq!(models, vec!["deepseek-chat"]);
+        assert!(matches!(
+            resolve_models(None, "   "),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn normalize_models_trims_and_dedupes_in_first_seen_order() {
+        let models = normalize_models(&[
+            " deepseek-chat ".into(),
+            "deepseek-reasoner".into(),
+            "deepseek-chat".into(),
+            "   ".into(),
+        ])
+        .expect("应归一化成功");
+        assert_eq!(models, vec!["deepseek-chat", "deepseek-reasoner"]);
+    }
+
+    #[test]
+    fn normalize_models_rejects_empty_list() {
+        assert!(matches!(
+            normalize_models(&[" ".into(), "".into()]),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
     fn parses_model_ids_with_sort_and_dedup() {
         let ids = parse_model_ids(r#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"}]}"#)
             .expect("解析模型列表失败");
@@ -535,5 +661,42 @@ mod tests {
             Err(AppError::Llm(_))
         ));
         assert_eq!(parse_model_ids(r#"{"data":[]}"#).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn normalize_model_settings_prunes_removed_models_and_clears_unsupported_effort() {
+        let mut input = BTreeMap::new();
+        input.insert("keep".to_string(), setting(true, Some("high")));
+        input.insert("removed".to_string(), setting(true, Some("low")));
+        input.insert("no-reasoning".to_string(), setting(false, Some("medium")));
+        let models = vec!["keep".to_string(), "no-reasoning".to_string()];
+
+        let normalized = normalize_model_settings(Some(input), None, &models).expect("应归一化成功");
+        assert_eq!(normalized.len(), 2);
+        assert_eq!(
+            normalized.get("keep").and_then(|item| item.reasoning_effort.as_deref()),
+            Some("high")
+        );
+        assert_eq!(normalized["no-reasoning"].reasoning_effort, None);
+        assert!(!normalized.contains_key("removed"));
+    }
+
+    #[test]
+    fn normalize_model_settings_rejects_invalid_effort_and_keeps_existing_on_none() {
+        let mut input = BTreeMap::new();
+        input.insert("model-a".to_string(), setting(true, Some("bogus")));
+        assert!(matches!(
+            normalize_model_settings(Some(input), None, &["model-a".to_string()]),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        let mut existing = BTreeMap::new();
+        existing.insert("model-a".to_string(), setting(true, Some("low")));
+        let kept = normalize_model_settings(None, Some(&existing), &["model-a".to_string()])
+            .expect("未传时应保留旧值");
+        assert_eq!(
+            kept.get("model-a").and_then(|item| item.reasoning_effort.as_deref()),
+            Some("low")
+        );
     }
 }

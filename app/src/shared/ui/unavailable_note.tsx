@@ -2,14 +2,12 @@ import { Info } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 
 export interface UnavailableNoteProps {
-  /** 能力归属阶段，例如「第三阶段」。 */
-  phase: string;
   description?: string;
   className?: string;
 }
 
-/** 后续阶段能力的统一说明：只做告知，不提供无行为的假按钮。 */
-export function UnavailableNote({ phase, description, className }: UnavailableNoteProps) {
+/** 尚未开放能力的统一说明：面向用户表达期待，不暴露内部阶段信息。 */
+export function UnavailableNote({ description, className }: UnavailableNoteProps) {
   return (
     <div
       className={cn(
@@ -19,7 +17,7 @@ export function UnavailableNote({ phase, description, className }: UnavailableNo
     >
       <Info size={16} className="mt-0.5 shrink-0 text-accent" />
       <div className="min-w-0 text-[13px]">
-        <p className="font-medium text-fg">该能力属于{phase}，当前版本暂未开放</p>
+        <p className="font-medium text-fg">即将上线，敬请期待</p>
         {description ? <p className="mt-1 text-muted">{description}</p> : null}
       </div>
     </div>

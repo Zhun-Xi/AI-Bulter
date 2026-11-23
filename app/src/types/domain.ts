@@ -138,16 +138,26 @@ export interface ModelConfigExtraParam {
   value: string;
 }
 
+/** 单个模型的差异化设置；缺省继承厂商层默认。 */
+export interface ModelSetting {
+  supportsReasoning: boolean;
+  /** 该模型默认强度；null 表示跟随厂商层。 */
+  reasoningEffort: ModelReasoningEffort | null;
+}
+
 export interface ModelConfigView {
   id: string;
   name: string;
   baseUrl: string;
   model: string;
+  models: string[];
   temperature: number;
   maxTokens: number | null;
   contextWindow: number;
   reasoningDialect: ModelReasoningDialect;
   reasoningEffort: ModelReasoningEffort;
+  /** 模型级覆盖；key 为模型名，缺省条目表示继承厂商设置并支持思考。 */
+  modelSettings: Record<string, ModelSetting>;
   extraParams: ModelConfigExtraParam[];
   isDefault: boolean;
   hasApiKey: boolean;
@@ -159,13 +169,17 @@ export interface ModelConfigInput {
   id?: string | null;
   name: string;
   baseUrl: string;
-  model: string;
+  /// 兼容字段；传了 models 时以 models 为准，可省略。
+  model?: string | null;
+  models?: string[] | null;
   apiKey?: string | null;
   temperature?: number | null;
   maxTokens?: number | null;
   contextWindow?: number | null;
   reasoningDialect?: ModelReasoningDialect | null;
   reasoningEffort?: ModelReasoningEffort | null;
+  /** 未传时保留已有值；只会保存当前 models 内的条目。 */
+  modelSettings?: Record<string, ModelSetting> | null;
   extraParams?: ModelConfigExtraParam[] | null;
   isDefault?: boolean | null;
 }

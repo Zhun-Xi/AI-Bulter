@@ -26,7 +26,7 @@ export function AppShell() {
   const refreshSessions = useSessionStore((state) => state.refresh);
   const syncActiveGenerations = useChatStore((state) => state.syncActiveGenerations);
   const has_generating = useChatStore(
-    (state) => state.generating_conversation_ids.length > 0,
+    (state) => state.active_generation_ids.length > 0 || state.is_generating,
   );
 
   useEffect(() => {

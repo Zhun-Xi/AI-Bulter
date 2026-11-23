@@ -7,6 +7,8 @@ import type {
   ConversationSummary,
   McpServerView,
   ModelConfigView,
+  ModelReasoningEffort,
+  ModelSetting,
   ToolApprovalDecision,
   ToolApprovalRequest,
 } from "@/types/domain";
@@ -189,6 +191,43 @@ function sanitizeApprovalRules(value: unknown): Record<string, MockToolApprovalP
   return rules;
 }
 
+const MOCK_REASONING_EFFORTS: ModelReasoningEffort[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "max",
+];
+
+/** 旧数据没有模型级设置时补空对象；只保留当前模型列表内的合法条目。 */
+function sanitizeModelSettings(
+  value: unknown,
+  models: string[],
+): Record<string, ModelSetting> {
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+  const settings: Record<string, ModelSetting> = {};
+  for (const [model, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!models.includes(model) || !raw || typeof raw !== "object") {
+      continue;
+    }
+    const entry = raw as { supportsReasoning?: unknown; reasoningEffort?: unknown };
+    const supports_reasoning = entry.supportsReasoning !== false;
+    const effort =
+      typeof entry.reasoningEffort === "string" &&
+      MOCK_REASONING_EFFORTS.includes(entry.reasoningEffort as ModelReasoningEffort)
+        ? (entry.reasoningEffort as ModelReasoningEffort)
+        : null;
+    settings[model] = {
+      supportsReasoning: supports_reasoning,
+      reasoningEffort: supports_reasoning ? effort : null,
+    };
+  }
+  return settings;
+}
+
 function readStoredDatabase(): MockDatabase | null {
   try {
     const raw = window.localStorage.getItem(MOCK_STORAGE_KEY);
@@ -199,16 +238,28 @@ function readStoredDatabase(): MockDatabase | null {
     if (parsed.version !== 1 || !Array.isArray(parsed.conversations) || !Array.isArray(parsed.model_configs)) {
       return null;
     }
-    const model_configs: ModelConfigView[] = parsed.model_configs.map((config) => ({
-      ...config,
-      reasoningDialect: config.reasoningDialect ?? "none",
-      reasoningEffort: config.reasoningEffort ?? "off",
-      extraParams: Array.isArray(config.extraParams) ? config.extraParams : [],
-    }));
+    const model_configs: ModelConfigView[] = parsed.model_configs.map((config) => {
+      const models =
+        Array.isArray(config.models) && config.models.length > 0
+          ? config.models
+          : [config.model];
+      return {
+        ...config,
+        models,
+        reasoningDialect: config.reasoningDialect ?? "none",
+        reasoningEffort: config.reasoningEffort ?? "off",
+        modelSettings: sanitizeModelSettings(config.modelSettings, models),
+        extraParams: Array.isArray(config.extraParams) ? config.extraParams : [],
+      };
+    });
     const model_configs_need_defaults = parsed.model_configs.some(
       (config) =>
+        !Array.isArray(config.models) ||
+        config.models.length === 0 ||
         !config.reasoningDialect ||
         !config.reasoningEffort ||
+        !config.modelSettings ||
+        typeof config.modelSettings !== "object" ||
         !Array.isArray(config.extraParams),
     );
     const needs_defaults =

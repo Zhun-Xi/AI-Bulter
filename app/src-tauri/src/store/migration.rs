@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 6;
+pub const LATEST_SCHEMA_VERSION: i32 = 8;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -24,6 +24,14 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (
         6,
         include_str!("../../migrations/0006_node_reasoning_content.sql"),
+    ),
+    (
+        7,
+        include_str!("../../migrations/0007_model_config_models.sql"),
+    ),
+    (
+        8,
+        include_str!("../../migrations/0008_model_settings.sql"),
     ),
 ];
 
@@ -121,6 +129,68 @@ mod tests {
                 Ok(())
             })
             .expect("迁移执行失败");
+    }
+
+    #[test]
+    fn migration_0007_backfills_models_for_existing_configs() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                // 模拟已发布的 v6 库：只执行到 0006，版本停在 6。
+                for (version, sql) in MIGRATIONS.iter().take(6) {
+                    conn.execute_batch(sql)?;
+                    conn.pragma_update(None, "user_version", *version)?;
+                }
+                conn.execute(
+                    "INSERT INTO model_configs (id, name, base_url, model, created_at, updated_at) \
+                     VALUES ('cfg1', '旧配置', 'https://api.example.com/v1', 'old-model', 1, 1)",
+                    [],
+                )?;
+
+                run_migrations(conn)?;
+
+                let models: String = conn.query_row(
+                    "SELECT models FROM model_configs WHERE id = 'cfg1'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(models, r#"["old-model"]"#);
+                Ok(())
+            })
+            .expect("v6 库升级失败");
+    }
+
+    #[test]
+    fn migration_0008_adds_empty_model_settings_for_existing_configs() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                // 模拟已发布的 v7 库：只执行到 0007，版本停在 7。
+                for (version, sql) in MIGRATIONS.iter().take(7) {
+                    conn.execute_batch(sql)?;
+                    conn.pragma_update(None, "user_version", *version)?;
+                }
+                conn.execute(
+                    "INSERT INTO model_configs \
+                     (id, name, base_url, model, models, created_at, updated_at) \
+                     VALUES ('cfg1', '旧配置', 'https://api.example.com/v1', 'old-model', \
+                             '[\"old-model\"]', 1, 1)",
+                    [],
+                )?;
+
+                run_migrations(conn)?;
+
+                let (model_settings, models): (String, String) = conn.query_row(
+                    "SELECT model_settings, models FROM model_configs WHERE id = 'cfg1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                // 空设置表示继承厂商默认且支持思考，旧配置行为不变。
+                assert_eq!(model_settings, "{}");
+                assert_eq!(models, r#"["old-model"]"#);
+                Ok(())
+            })
+            .expect("v7 库升级失败");
     }
 
     #[test]

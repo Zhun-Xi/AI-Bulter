@@ -145,7 +145,7 @@ export function MemoryPage() {
       setSelectedId(null);
     }
     setDeleteTarget(null);
-    pushToast("示例数据已删除（仅本地）");
+    pushToast("示例内容已删除（仅本页）");
   }
 
   function openRecord(record_id: string): void {
@@ -159,7 +159,7 @@ export function MemoryPage() {
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 py-4 md:px-8 md:py-6">
         <div className="flex items-center gap-2.5 rounded-panel border border-accent/20 bg-accent-soft/50 p-3 text-[12.5px] text-accent-fg">
           <Info size={15} className="shrink-0" />
-          <p className="min-w-0">示例数据 · 真实记忆库将在第二阶段接入</p>
+          <p className="min-w-0">示例内容 · 真实记忆功能正在准备中，这里的示例不会保存</p>
         </div>
 
         <div className="rounded-panel border border-line bg-bg p-4 shadow-card">
@@ -380,7 +380,7 @@ export function MemoryPage() {
         <DialogContent>
           <DialogHeader
             title="删除记忆"
-            description="该操作仅影响当前页面的示例数据，不会改动真实记忆库，刷新页面后示例会恢复。"
+            description="该操作仅影响当前页面的示例内容，刷新页面后会恢复。"
           />
           <DialogFooter>
             <Button
@@ -468,7 +468,7 @@ function MemoryDetailPanel({
               {replaced_record.content}
             </button>
           ) : (
-            <p className="mt-1 text-[13px] text-muted">替代记录已不在当前示例数据中。</p>
+            <p className="mt-1 text-[13px] text-muted">替代记录已不在当前示例内容中。</p>
           )}
         </div>
       ) : null}

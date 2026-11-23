@@ -138,7 +138,7 @@ export function SchedulePage() {
           <div className="flex items-center gap-2.5 rounded-panel border border-accent/20 bg-accent-soft/50 p-4 text-[12.5px] text-accent-fg">
             <Info size={15} className="shrink-0" />
             <p className="min-w-0">
-              日程与时间轴将在第三阶段接入（含外部日历、闹钟、备忘录汇总）。当前展示为静态示例布局。
+              日程功能正在准备中，当前展示为示例布局。
             </p>
           </div>
 
@@ -156,7 +156,7 @@ export function SchedulePage() {
                 {option.label}
               </Button>
             ))}
-            <span className="text-[11.5px] text-muted">未开放（第三阶段）</span>
+            <span className="text-[11.5px] text-muted">即将上线</span>
           </div>
 
           <section className="rounded-panel border border-line bg-bg shadow-card">

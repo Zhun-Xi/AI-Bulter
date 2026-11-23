@@ -5,7 +5,17 @@ import { getAppMeta } from "@/api/app_api";
 import { readErrorMessage, useAppStore } from "@/stores/app_store";
 import { Button } from "@/shared/ui/button";
 
-const TECH_STACK_SUMMARY = "Tauri 2（Rust）· React 19 · TypeScript · Vite · SQLite";
+/** 平台名称按用户熟悉的规范大小写展示。 */
+function formatPlatform(platform: string): string {
+  const value = platform.trim();
+  const known: Record<string, string> = {
+    windows: "Windows",
+    macos: "macOS",
+    darwin: "macOS",
+    linux: "Linux",
+  };
+  return known[value.toLowerCase()] ?? value;
+}
 
 export function AboutPage() {
   const pushToast = useAppStore((state) => state.pushToast);
@@ -47,7 +57,7 @@ export function AboutPage() {
       <section className="rounded-panel border border-line bg-bg p-5 shadow-card md:p-6">
         <div className="flex flex-col gap-1">
           <h2 className="text-[15px] font-medium tracking-[-0.01em] text-fg">关于</h2>
-          <p className="text-[12px] text-muted">AI-Bulter 阶段一可用原型。</p>
+          <p className="text-[12px] text-muted">本地优先的个人 AI 助手。</p>
         </div>
 
         {is_loading ? (
@@ -88,7 +98,7 @@ export function AboutPage() {
             </div>
             <div className="flex items-center justify-between gap-4 py-2.5 last:border-0">
               <dt className="shrink-0 text-[12px] text-muted">平台</dt>
-              <dd className="font-medium text-fg">{app_meta.platform}</dd>
+              <dd className="font-medium text-fg">{formatPlatform(app_meta.platform)}</dd>
             </div>
           </dl>
         ) : null}
@@ -96,7 +106,6 @@ export function AboutPage() {
         <p className="mt-4 text-[12.5px] leading-relaxed text-muted">
           AI-Bulter 是本地优先的个人 AI 助手：会话、记忆与日程都留在你自己的设备上。
         </p>
-        <p className="mt-1.5 text-[12px] text-muted">技术栈：{TECH_STACK_SUMMARY}</p>
       </section>
     </div>
   );

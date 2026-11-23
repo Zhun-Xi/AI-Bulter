@@ -20,18 +20,19 @@ import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
 import { DeleteMessageDialog } from "./delete_message_dialog";
 import { EditMessageDialog } from "./edit_message_dialog";
+import type { ChatModelSelection } from "./model_selector";
 
 export interface MessageActionsProps {
   node: ConversationNode;
   is_generating: boolean;
-  model_config_id: string | null;
+  model_selection: ChatModelSelection;
 }
 
 /** 消息悬浮操作区：复制、编辑、重新生成与删除。 */
 export function MessageActions({
   node,
   is_generating,
-  model_config_id,
+  model_selection,
 }: MessageActionsProps) {
   const nodes = useChatStore((state) => state.nodes);
   const editNode = useChatStore((state) => state.editNode);
@@ -95,7 +96,9 @@ export function MessageActions({
 
   function handleRegenerate(): void {
     void regenerateMessage(node.id, {
-      modelConfigId: model_config_id,
+      modelConfigId: model_selection.config_id,
+      model: model_selection.model,
+      reasoningEffort: model_selection.reasoning_effort,
     });
   }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { AlertCircle, Menu } from "lucide-react";
 import type { ConversationAttachment, ModelConfigView } from "@/types/domain";
@@ -14,15 +14,31 @@ import { BranchTreeDialog } from "./branch_tree_dialog";
 import { ChatComposer } from "./chat_composer";
 import { ChatHeader } from "./chat_header";
 import { MessageList } from "./message_list";
+import type { ChatModelSelection } from "./model_selector";
 
 const NO_MODEL_MESSAGE = "尚未配置可用的模型，请先在设置中完成模型配置。";
+
+/** 未发送的新会话页在内存里使用的选择键。 */
+const NEW_CONVERSATION_KEY = "__new__";
+
+/**
+ * 会话级的模型与强度选择：仅内存态，不写库、不回写配置。
+ * 键为会话 id；新会话页用固定键暂存，首条消息创建会话后迁移过去。
+ */
+const conversation_model_selections = new Map<string, ChatModelSelection>();
+
+const EMPTY_MODEL_SELECTION: ChatModelSelection = {
+  config_id: null,
+  model: null,
+  reasoning_effort: null,
+};
 
 interface ComposerBindingProps {
   is_generating: boolean;
   on_stop: () => void;
   configs: ModelConfigView[];
-  selected_config_id: string | null;
-  on_select_config: (config_id: string) => void;
+  selection: ChatModelSelection;
+  on_selection_change: (selection: ChatModelSelection) => void;
   on_manage_configs: () => void;
 }
 
@@ -41,17 +57,28 @@ export function ChatPage() {
   const clearConversation = useChatStore((state) => state.clear);
   const sendMessage = useChatStore((state) => state.sendMessage);
   const stopGeneration = useChatStore((state) => state.stopGeneration);
+  const syncActiveGenerations = useChatStore((state) => state.syncActiveGenerations);
 
   const configs = useModelConfigStore((state) => state.configs);
   const effective_config_id = useModelConfigStore((state) => state.effective_config_id);
+  const is_configs_loading = useModelConfigStore((state) => state.is_loading);
   const refreshModelConfigs = useModelConfigStore((state) => state.refresh);
   const draft_text = useComposeDraftStore((state) => state.draft_text);
   const setDraftText = useComposeDraftStore((state) => state.setDraftText);
   const draft_mode = useComposeDraftStore((state) => state.draft_mode);
   const resetDraftMode = useComposeDraftStore((state) => state.resetDraftMode);
 
-  const [selected_config_id, setSelectedConfigId] = useState<string | null>(null);
+  const [model_selection, setModelSelection] =
+    useState<ChatModelSelection>(EMPTY_MODEL_SELECTION);
+  /** 当前选择归属的会话键；用户改动时按它写回内存表。 */
+  const selection_key_ref = useRef(NEW_CONVERSATION_KEY);
   const [is_branch_tree_open, setBranchTreeOpen] = useState(false);
+
+  /** 选择变更的唯一出口：同时写入当前会话的内存记录。 */
+  function commitSelection(next: ChatModelSelection): void {
+    conversation_model_selections.set(selection_key_ref.current, next);
+    setModelSelection(next);
+  }
 
   useEffect(() => {
     void refreshModelConfigs();
@@ -59,6 +86,21 @@ export function ChatPage() {
 
   useEffect(() => {
     const selectConversation = useSessionStore.getState().select;
+    // 模型与强度按会话记忆：切到有记录的会话恢复记录，没有记录则回到配置默认。
+    const selection_key = conversationId ?? NEW_CONVERSATION_KEY;
+    selection_key_ref.current = selection_key;
+    if (conversationId) {
+      const stored_selection = conversation_model_selections.get(selection_key);
+      setModelSelection(
+        stored_selection ? { ...stored_selection } : EMPTY_MODEL_SELECTION,
+      );
+    } else {
+      // 新会话页不沿用上一个会话的选择，避免强度高亮串场。
+      conversation_model_selections.delete(NEW_CONVERSATION_KEY);
+      setModelSelection(EMPTY_MODEL_SELECTION);
+    }
+    // 切换会话时校准侧栏的生成标记，不依赖本地流是否还挂着。
+    void syncActiveGenerations();
     if (!conversationId) {
       clearConversation();
       selectConversation(null);
@@ -79,7 +121,13 @@ export function ChatPage() {
         navigate("/chat", { replace: true });
       }
     })();
-  }, [conversationId, loadConversation, clearConversation, navigate]);
+  }, [
+    conversationId,
+    loadConversation,
+    clearConversation,
+    navigate,
+    syncActiveGenerations,
+  ]);
 
   // 首条消息由后端创建会话，收到 started 回填 id 后再同步路由。
   // 必须读取执行时的 store 值：进入空白新会话页时，上一个 effect 刚清空会话，
@@ -90,26 +138,52 @@ export function ChatPage() {
     }
     const current_id = useChatStore.getState().conversation_id;
     if (current_id) {
+      // 首条消息刚创建会话：把新会话页的选择迁移到该会话，再同步路由。
+      const draft_selection = conversation_model_selections.get(NEW_CONVERSATION_KEY);
+      if (draft_selection && !conversation_model_selections.has(current_id)) {
+        conversation_model_selections.set(current_id, { ...draft_selection });
+      }
+      conversation_model_selections.delete(NEW_CONVERSATION_KEY);
       navigate(`/chat/${current_id}`, { replace: true });
     }
   }, [conversationId, chat_conversation_id, navigate]);
 
   useEffect(() => {
     if (!effective_config_id) {
-      setSelectedConfigId(null);
+      // 配置仍在加载时保留会话记忆，等加载完再判断是否需要回退。
+      if (is_configs_loading) {
+        return;
+      }
+      if (model_selection.config_id !== null || model_selection.model !== null) {
+        commitSelection(EMPTY_MODEL_SELECTION);
+      }
+      return;
+    }
+    const active_config = configs.find(
+      (config) => config.id === model_selection.config_id,
+    );
+    if (!active_config) {
+      const fallback =
+        configs.find((config) => config.id === effective_config_id) ?? configs[0];
+      if (fallback) {
+        commitSelection({
+          config_id: fallback.id,
+          model: fallback.model,
+          reasoning_effort: null,
+        });
+      }
       return;
     }
     if (
-      selected_config_id &&
-      configs.some((config) => config.id === selected_config_id)
+      !model_selection.model ||
+      !active_config.models.includes(model_selection.model)
     ) {
-      return;
+      commitSelection({ ...model_selection, model: active_config.model });
     }
-    setSelectedConfigId(effective_config_id);
-  }, [configs, effective_config_id, selected_config_id]);
+  }, [configs, effective_config_id, is_configs_loading, model_selection]);
 
   const selected_config =
-    configs.find((config) => config.id === selected_config_id) ?? null;
+    configs.find((config) => config.id === model_selection.config_id) ?? null;
   const is_model_available = selected_config
     ? selected_config.hasApiKey
     : configs.some((config) => config.hasApiKey);
@@ -150,8 +224,8 @@ export function ChatPage() {
     is_generating,
     on_stop: () => void stopGeneration(),
     configs,
-    selected_config_id,
-    on_select_config: setSelectedConfigId,
+    selection: model_selection,
+    on_selection_change: commitSelection,
     on_manage_configs: () => navigate("/settings/model"),
   };
 
@@ -160,7 +234,9 @@ export function ChatPage() {
     attachments: ConversationAttachment[],
   ): Promise<boolean> {
     return sendMessage(content, {
-      modelConfigId: selected_config_id,
+      modelConfigId: model_selection.config_id,
+      model: model_selection.model,
+      reasoningEffort: model_selection.reasoning_effort,
       attachments,
     });
   }
@@ -171,7 +247,9 @@ export function ChatPage() {
   ): Promise<boolean> {
     return useChatStore.getState().sendMessage(content, {
       isTemp: draft_mode === "temp",
-      modelConfigId: selected_config_id,
+      modelConfigId: model_selection.config_id,
+      model: model_selection.model,
+      reasoningEffort: model_selection.reasoning_effort,
       attachments,
     });
   }
@@ -185,7 +263,7 @@ export function ChatPage() {
           binding={composer_binding}
           draft_text={draft_text}
           on_draft_change={setDraftText}
-          is_inverted={draft_mode === "temp"}
+          is_temp={draft_mode === "temp"}
         />
       </div>
     );
@@ -247,26 +325,22 @@ export function ChatPage() {
           />
         </div>
       ) : is_loading ? (
-        <MessageList model_config_id={selected_config_id} />
+        <MessageList model_selection={model_selection} />
       ) : !has_messages ? (
         <ChatHero
           on_send={handleSend}
           binding={composer_binding}
-          is_inverted={Boolean(conversation?.isTemp)}
+          is_temp={Boolean(conversation?.isTemp)}
         />
       ) : (
         <>
-          <MessageList model_config_id={selected_config_id} />
+          <MessageList model_selection={model_selection} />
           <div
             className="shrink-0"
             style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
           >
             <div className="mx-auto w-full max-w-[780px] px-3 pb-3 pt-1 md:px-6 md:pb-5">
-              <ChatComposer
-                {...composer_binding}
-                on_send={handleSend}
-                is_inverted={Boolean(conversation?.isTemp)}
-              />
+              <ChatComposer {...composer_binding} on_send={handleSend} />
             </div>
           </div>
         </>
@@ -297,7 +371,7 @@ function ChatHero({
   binding,
   draft_text,
   on_draft_change,
-  is_inverted = false,
+  is_temp = false,
 }: {
   on_send: (
     content: string,
@@ -306,7 +380,7 @@ function ChatHero({
   binding: ComposerBindingProps;
   draft_text?: string;
   on_draft_change?: (text: string) => void;
-  is_inverted?: boolean;
+  is_temp?: boolean;
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-12 pt-4 md:pb-20">
@@ -316,13 +390,19 @@ function ChatHero({
             记录点点滴滴
           </h1>
         </div>
+        {is_temp ? (
+          <p className="mb-2 flex justify-center">
+            <span className="inline-flex items-center rounded-full border border-line bg-canvas px-2.5 py-1 text-[12px] font-medium text-[#5b6068]">
+              临时会话：关闭应用后不会保存
+            </span>
+          </p>
+        ) : null}
         <ChatComposer
           {...binding}
           on_send={on_send}
           show_suggestions
           draft_text={draft_text}
           on_draft_change={on_draft_change}
-          is_inverted={is_inverted}
         />
       </div>
     </div>

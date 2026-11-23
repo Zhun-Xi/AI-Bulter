@@ -25,8 +25,7 @@ export function SyncPage() {
         </ul>
 
         <UnavailableNote
-          phase="第三阶段"
-          description="当前版本不提供任何同步开关或账号入口。"
+          description="跨设备同步正在准备中，上线后可在这里管理同步方式与已连接设备。"
           className="mt-4"
         />
       </section>

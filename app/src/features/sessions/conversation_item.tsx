@@ -55,9 +55,9 @@ export function ConversationItem({
   const convertTemp = useSessionStore((state) => state.convertTemp);
   const folders = useSessionStore((state) => state.folders);
   const moveToFolder = useSessionStore((state) => state.moveToFolder);
-  // 后台生成标记：按会话键控，允许多个会话同时生成。
+  // 后台生成标记：以后端 list_active_generations 为唯一权威，切走/切回/刷新一致。
   const is_generating = useChatStore((state) =>
-    state.generating_conversation_ids.includes(conversation.id),
+    state.active_generation_ids.includes(conversation.id),
   );
 
   const [is_menu_open, setMenuOpen] = useState(false);
@@ -173,7 +173,7 @@ export function ConversationItem({
           setMenuOpen(true);
         }}
         className={cn(
-          "group flex min-h-8 cursor-pointer select-none items-center gap-2 rounded-control px-2 py-1.5 text-[12.5px] text-[#3f444b]",
+          "group flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-control px-2 py-1.5 text-[12.5px] text-[#3f444b]",
           "hover:bg-white/70 hover:text-fg max-md:min-h-11",
           is_active && "bg-bg font-medium text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]",
         )}
@@ -192,7 +192,7 @@ export function ConversationItem({
             临时
           </span>
         ) : null}
-        <span className="shrink-0 text-[10.5px] text-muted/80 max-md:hidden group-hover:hidden">
+        <span className="shrink-0 whitespace-nowrap tabular-nums text-[10.5px] text-muted/80 max-md:hidden group-hover:hidden">
           {formatRelativeTime(conversation.lastMessageAt)}
         </span>
 

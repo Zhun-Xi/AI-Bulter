@@ -5,6 +5,7 @@ import type {
   ModelConfigView,
   ModelReasoningDialect,
   ModelReasoningEffort,
+  ModelSetting,
   TestModelResult,
 } from "@/types/domain";
 import {
@@ -53,6 +54,46 @@ function normalizeReasoningEffort(
     throw createMockError("invalidInput", `思考强度 ${effort} 不受支持`);
   }
   return effort;
+}
+
+function normalizeModels(values: string[] | null | undefined, fallback: string): string[] {
+  const models: string[] = [];
+  for (const value of values ?? [fallback]) {
+    const trimmed = value.trim();
+    if (trimmed && !models.includes(trimmed)) {
+      models.push(trimmed);
+    }
+  }
+  if (models.length === 0) {
+    throw createMockError("invalidInput", "至少选择一个模型");
+  }
+  return models;
+}
+
+/** 与后端一致：剪掉已移除模型，校验强度，不支持思考的模型清空强度。 */
+function normalizeModelSettings(
+  input: Record<string, ModelSetting> | null | undefined,
+  existing: Record<string, ModelSetting> | undefined,
+  models: string[],
+): Record<string, ModelSetting> {
+  const source = input ?? existing ?? {};
+  const normalized: Record<string, ModelSetting> = {};
+  for (const model of models) {
+    const setting = source[model];
+    if (!setting) {
+      continue;
+    }
+    const supports_reasoning = setting.supportsReasoning !== false;
+    let reasoning_effort: ModelReasoningEffort | null = null;
+    if (supports_reasoning && setting.reasoningEffort != null) {
+      reasoning_effort = normalizeReasoningEffort(setting.reasoningEffort, "off");
+    }
+    normalized[model] = {
+      supportsReasoning: supports_reasoning,
+      reasoningEffort: reasoning_effort,
+    };
+  }
+  return normalized;
 }
 
 function listModelConfigs(): ModelConfigView[] {
@@ -113,9 +154,10 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
   const name = (input.name ?? "").trim();
   const base_url = (input.baseUrl ?? "").trim();
   const model = (input.model ?? "").trim();
-  if (!name || !base_url || !model) {
-    throw createMockError("invalidInput", "名称、base_url 与模型名都不能为空");
+  if (!name || !base_url) {
+    throw createMockError("invalidInput", "名称和 base_url 不能为空");
   }
+  const models = normalizeModels(input.models, model);
   validateBaseUrl(base_url);
   const temperature = input.temperature ?? 0.7;
   if (temperature < 0 || temperature > 2) {
@@ -183,13 +225,19 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
     id: config_id,
     name,
     baseUrl: base_url,
-    model,
+    model: models[0],
+    models,
     temperature,
     maxTokens: input.maxTokens ?? existing?.maxTokens ?? null,
     contextWindow:
       input.contextWindow ?? existing?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     reasoningDialect: reasoning_dialect,
     reasoningEffort: reasoning_effort,
+    modelSettings: normalizeModelSettings(
+      input.modelSettings,
+      existing?.modelSettings,
+      models,
+    ),
     extraParams: extra_param_validation.normalized,
     isDefault: is_default,
     hasApiKey: has_api_key,
@@ -321,7 +369,7 @@ async function listAvailableModels(args: MockArgs): Promise<string[]> {
     demo = ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"];
   }
   const existing = loadMockDatabase()
-    .model_configs.map((config) => config.model)
+    .model_configs.flatMap((config) => (config.models ?? [config.model]))
     .filter(Boolean);
   return Array.from(new Set([...demo, ...existing])).sort();
 }

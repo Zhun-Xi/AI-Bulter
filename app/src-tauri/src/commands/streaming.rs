@@ -12,7 +12,7 @@ use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::error::{AppError, AppResult};
 use crate::llm::openai_compatible::OpenAiCompatibleProvider;
 use crate::llm::provider::ChatProvider;
-use crate::llm::reasoning::ReasoningParams;
+use crate::llm::reasoning::{ReasoningParams, resolve_reasoning_params};
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::conversation_tree;
 use crate::store::model_config_store;
@@ -22,6 +22,7 @@ use crate::store::tool_approval_store;
 use super::conversation::rename_default_conversation_title;
 use super::with_conversation_repo;
 
+#[derive(Debug)]
 struct ActiveModel {
     id: String,
     base_url: String,
@@ -34,7 +35,12 @@ struct ActiveModel {
     extra_params: serde_json::Map<String, serde_json::Value>,
 }
 
-fn resolve_active_model(state: &AppState, model_config_id: Option<&str>) -> AppResult<ActiveModel> {
+fn resolve_active_model(
+    state: &AppState,
+    model_config_id: Option<&str>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+) -> AppResult<ActiveModel> {
     let config = match model_config_id {
         Some(config_id) => state
             .db
@@ -45,17 +51,35 @@ fn resolve_active_model(state: &AppState, model_config_id: Option<&str>) -> AppR
             .with_conn(|conn| model_config_store::find_default_model_config_row(conn))?
             .ok_or(AppError::NotConfigured)?,
     };
+    // 先校验请求参数，再去读钥匙串；非法模型/强度不应触达外部密钥存储。
+    let model = match model.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(model) => {
+            if !config.models.iter().any(|candidate| candidate == model) {
+                return Err(AppError::InvalidInput(format!(
+                    "模型 {model} 不在配置「{}」的模型列表中",
+                    config.name
+                )));
+            }
+            model.to_string()
+        }
+        None => config.model.clone(),
+    };
+    let reasoning = resolve_reasoning_params(
+        &config.reasoning_dialect,
+        &config.reasoning_effort,
+        config.model_settings.get(&model),
+        reasoning_effort,
+        &model,
+    )?;
     let api_key = state
         .secrets
         .get_api_key(&config.id)?
         .ok_or(AppError::NotConfigured)?;
-    let reasoning =
-        ReasoningParams::from_config(&config.reasoning_dialect, &config.reasoning_effort);
     let extra_params = crate::llm::extra_params::build_body_params(&config.extra_params);
     Ok(ActiveModel {
         id: config.id,
         base_url: config.base_url,
-        model: config.model,
+        model,
         api_key,
         temperature: config.temperature,
         max_tokens: config.max_tokens,
@@ -95,6 +119,10 @@ pub async fn send_message(
     is_temp: Option<bool>,
     on_event: Channel<ChatStreamEvent>,
     model_config_id: Option<String>,
+    // 本次请求使用的具体模型；缺省为配置的主模型。
+    model: Option<String>,
+    // 本次请求的思考强度临时覆盖；缺省走模型/厂商默认。
+    reasoning_effort: Option<String>,
     attachments: Option<Vec<ConversationAttachment>>,
 ) -> AppResult<()> {
     let mut content = content.trim().to_string();
@@ -116,7 +144,12 @@ pub async fn send_message(
             repo.load_summary(existing_id).map(|_| ())
         })?;
     }
-    let model = resolve_active_model(app_state, model_config_id.as_deref())?;
+    let model = resolve_active_model(
+        app_state,
+        model_config_id.as_deref(),
+        model.as_deref(),
+        reasoning_effort.as_deref(),
+    )?;
     let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
 
     let target_id = conversation_id.clone().unwrap_or_else(|| {
@@ -272,9 +305,16 @@ pub async fn regenerate_message(
     request_id: String,
     on_event: Channel<ChatStreamEvent>,
     model_config_id: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
 ) -> AppResult<()> {
     let app_state = state.inner();
-    let model = resolve_active_model(app_state, model_config_id.as_deref())?;
+    let model = resolve_active_model(
+        app_state,
+        model_config_id.as_deref(),
+        model.as_deref(),
+        reasoning_effort.as_deref(),
+    )?;
     let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
 
     let cancel = app_state
@@ -407,11 +447,41 @@ mod tests {
         }
     }
 
+    /// 插入一条无 Key 的默认配置；模型/强度校验发生在读钥匙串之前，测试无需真实密钥。
+    fn insert_config(
+        state: &AppState,
+        models: &[&str],
+        model_settings: std::collections::BTreeMap<String, crate::store::models::ModelSetting>,
+    ) {
+        let row = model_config_store::ModelConfigRow {
+            id: "cfg1".into(),
+            name: "测试厂商".into(),
+            base_url: "https://api.example.com/v1".into(),
+            model: models[0].to_string(),
+            models: models.iter().map(|model| model.to_string()).collect(),
+            secret_ref: None,
+            temperature: 0.7,
+            max_tokens: None,
+            is_default: true,
+            context_window: model_config_store::DEFAULT_CONTEXT_WINDOW,
+            reasoning_dialect: "openai".into(),
+            reasoning_effort: "medium".into(),
+            model_settings,
+            extra_params: vec![],
+            created_at: 1,
+            updated_at: 1,
+        };
+        state
+            .db
+            .with_conn(|conn| model_config_store::insert_model_config(conn, &row, true))
+            .expect("插入配置失败");
+    }
+
     #[test]
     fn resolve_active_model_without_default_reports_not_configured() {
         let state = test_state();
         assert!(matches!(
-            resolve_active_model(&state, None),
+            resolve_active_model(&state, None, None, None),
             Err(AppError::NotConfigured)
         ));
     }
@@ -420,8 +490,44 @@ mod tests {
     fn resolve_active_model_with_unknown_id_reports_not_found() {
         let state = test_state();
         assert!(matches!(
-            resolve_active_model(&state, Some("missing-config")),
+            resolve_active_model(&state, Some("missing-config"), None, None),
             Err(AppError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn resolve_active_model_rejects_model_outside_config() {
+        let state = test_state();
+        insert_config(&state, &["model-a", "model-b"], Default::default());
+        let error = resolve_active_model(&state, Some("cfg1"), Some("model-c"), None)
+            .expect_err("不在列表中的模型应被拒绝");
+        assert!(matches!(error, AppError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn resolve_active_model_rejects_invalid_or_unsupported_effort() {
+        let state = test_state();
+        let mut model_settings = std::collections::BTreeMap::new();
+        model_settings.insert(
+            "model-b".to_string(),
+            crate::store::models::ModelSetting {
+                supports_reasoning: false,
+                reasoning_effort: None,
+            },
+        );
+        insert_config(&state, &["model-a", "model-b"], model_settings);
+
+        let invalid = resolve_active_model(&state, Some("cfg1"), Some("model-a"), Some("bogus"))
+            .expect_err("非法强度应被拒绝");
+        assert!(matches!(invalid, AppError::InvalidInput(_)));
+
+        let unsupported = resolve_active_model(
+            &state,
+            Some("cfg1"),
+            Some("model-b"),
+            Some("high"),
+        )
+        .expect_err("不支持思考的模型应拒绝强度覆盖");
+        assert!(matches!(unsupported, AppError::InvalidInput(_)));
     }
 }

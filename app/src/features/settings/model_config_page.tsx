@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, Info, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import { Check, Info, Pencil, Plus, Star, Trash2, X } from "lucide-react";
 import type {
   ModelConfigExtraParam,
   ModelConfigInput,
@@ -9,6 +9,7 @@ import type {
   ModelExtraParamType,
   ModelReasoningDialect,
   ModelReasoningEffort,
+  ModelSetting,
 } from "@/types/domain";
 import { listAvailableModels } from "@/api/model_config_api";
 import { useModelConfigStore } from "@/stores/model_config_store";
@@ -24,6 +25,12 @@ import {
   MODEL_EXTRA_PARAM_TYPES,
   validateModelExtraParams,
 } from "@/shared/lib/model_extra_params";
+import {
+  REASONING_DIALECT_OPTIONS,
+  REASONING_EFFORT_OPTIONS,
+  findDialectLabel,
+  findEffortLabel,
+} from "@/shared/lib/model_reasoning_options";
 import { SectionHeader } from "@/shared/ui/section_header";
 import { EmptyState } from "@/shared/ui/empty_state";
 import { Button } from "@/shared/ui/button";
@@ -42,33 +49,41 @@ const DEFAULT_TEMPERATURE = 0.7;
 const DEFAULT_CONTEXT_WINDOW = 65536;
 const MIN_CONTEXT_WINDOW = 1024;
 
-const REASONING_DIALECT_OPTIONS: {
-  value: ModelReasoningDialect;
-  label: string;
-  hint: string;
-}[] = [
-  { value: "none", label: "不发送", hint: "不追加任何思考字段，兼容大多数网关。" },
-  { value: "openai", label: "OpenAI", hint: "发送 reasoning_effort。" },
-  { value: "deepseek", label: "DeepSeek", hint: "发送 thinking.type = enabled。" },
-  { value: "anthropic", label: "Anthropic", hint: "发送 thinking.budget_tokens。" },
-  { value: "gemini", label: "Gemini", hint: "发送 thinkingConfig.thinkingBudget。" },
-];
+const DEFAULT_MODEL_SETTING: ModelSetting = {
+  supportsReasoning: true,
+  reasoningEffort: null,
+};
 
-const REASONING_EFFORT_OPTIONS: { value: ModelReasoningEffort; label: string }[] = [
-  { value: "off", label: "关闭（不发送）" },
-  { value: "minimal", label: "最低" },
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" },
-  { value: "max", label: "最高" },
-];
-
-function findDialectLabel(dialect: ModelReasoningDialect): string {
-  return REASONING_DIALECT_OPTIONS.find((option) => option.value === dialect)?.label ?? dialect;
+function findModelSetting(
+  settings: Record<string, ModelSetting>,
+  model: string,
+): ModelSetting {
+  return settings[model] ?? DEFAULT_MODEL_SETTING;
 }
 
-function findEffortLabel(effort: ModelReasoningEffort): string {
-  return REASONING_EFFORT_OPTIONS.find((option) => option.value === effort)?.label ?? effort;
+/** 模型列表变化后只保留仍在列表中的模型设置。 */
+function pruneModelSettings(
+  settings: Record<string, ModelSetting>,
+  models: string[],
+): Record<string, ModelSetting> {
+  const next: Record<string, ModelSetting> = {};
+  for (const model of models) {
+    if (settings[model]) {
+      next[model] = settings[model];
+    }
+  }
+  return next;
+}
+
+function updateModelSetting(
+  settings: Record<string, ModelSetting>,
+  model: string,
+  patch: Partial<ModelSetting>,
+): Record<string, ModelSetting> {
+  return {
+    ...settings,
+    [model]: { ...findModelSetting(settings, model), ...patch },
+  };
 }
 
 function extraParamValuePlaceholder(value_type: ModelExtraParamType): string {
@@ -84,11 +99,46 @@ function extraParamValuePlaceholder(value_type: ModelExtraParamType): string {
   }
 }
 
+/** 卡片展示用的强度文案；「关闭」与「不发送」是同一件事。 */
+function findEffortSummary(effort: ModelReasoningEffort): string {
+  return effort === "off" ? "不发送思考参数" : findEffortLabel(effort);
+}
+
+/**
+ * 汇总各模型的默认强度，避免把厂商默认值冒充成实际会发送的强度。
+ * 全部跟随厂商时注明厂商值；逐模型显式值一致时注明覆盖范围；有差异则如实说明。
+ */
+function summarizeDefaultEffort(config: ModelConfigView): string {
+  if (config.reasoningDialect === "none") {
+    return "不发送思考参数";
+  }
+  const supported_models = config.models.filter(
+    (model) => config.modelSettings?.[model]?.supportsReasoning !== false,
+  );
+  if (supported_models.length === 0) {
+    return "无支持思考的模型";
+  }
+  const explicit_efforts = supported_models.map(
+    (model) => config.modelSettings?.[model]?.reasoningEffort ?? null,
+  );
+  if (explicit_efforts.every((effort) => effort === null)) {
+    return `跟随厂商默认（当前：${findEffortSummary(config.reasoningEffort)}）`;
+  }
+  const first_effort = explicit_efforts[0];
+  if (
+    first_effort !== null &&
+    explicit_efforts.every((effort) => effort === first_effort)
+  ) {
+    return `全部模型：${findEffortSummary(first_effort)}`;
+  }
+  return "按模型分别设置";
+}
+
 /** 会被厂商预设自动填充的字段。 */
 const AUTO_FILL_FIELDS = [
   "name",
   "base_url",
-  "model",
+  "models",
   "context_window",
   "reasoning_dialect",
   "reasoning_effort",
@@ -112,7 +162,7 @@ function createFieldEditedState(config: ModelConfigView | null): FieldEditedStat
   return {
     name: is_existing,
     base_url: is_existing,
-    model: is_existing,
+    models: is_existing,
     context_window: is_existing,
     reasoning_dialect: is_existing,
     reasoning_effort: is_existing,
@@ -123,13 +173,14 @@ interface ModelConfigFormState {
   provider_id: string;
   name: string;
   base_url: string;
-  model: string;
+  models: string[];
   api_key: string;
   temperature: string;
   max_tokens: string;
   context_window: string;
   reasoning_dialect: ModelReasoningDialect;
   reasoning_effort: ModelReasoningEffort;
+  model_settings: Record<string, ModelSetting>;
   extra_params: ModelConfigExtraParam[];
   is_default: boolean;
 }
@@ -137,7 +188,7 @@ interface ModelConfigFormState {
 type ModelConfigField =
   | "name"
   | "base_url"
-  | "model"
+  | "models"
   | "api_key"
   | "temperature"
   | "max_tokens"
@@ -155,22 +206,29 @@ function createFormState(
       provider_id: CUSTOM_PROVIDER_ID,
       name: "",
       base_url: "",
-      model: "",
+      models: [],
       api_key: "",
       temperature: String(DEFAULT_TEMPERATURE),
       max_tokens: "",
       context_window: String(DEFAULT_CONTEXT_WINDOW),
       reasoning_dialect: "none",
       reasoning_effort: "off",
+      model_settings: {},
       extra_params: [],
       is_default: !has_existing_configs,
     };
+  }
+  const models = config.models.length > 0 ? [...config.models] : [config.model];
+  const model_settings: Record<string, ModelSetting> = {};
+  for (const model of models) {
+    const setting = config.modelSettings?.[model];
+    model_settings[model] = setting ? { ...setting } : { ...DEFAULT_MODEL_SETTING };
   }
   return {
     provider_id: find_provider_preset_by_base_url(config.baseUrl)?.id ?? CUSTOM_PROVIDER_ID,
     name: config.name,
     base_url: config.baseUrl,
-    model: config.model,
+    models,
     api_key: "",
     temperature: String(config.temperature),
     max_tokens: config.maxTokens != null ? String(config.maxTokens) : "",
@@ -179,6 +237,7 @@ function createFormState(
     ),
     reasoning_dialect: config.reasoningDialect ?? "none",
     reasoning_effort: config.reasoningEffort ?? "off",
+    model_settings,
     extra_params: config.extraParams.map((entry) => ({ ...entry })),
     is_default: config.isDefault,
   };
@@ -191,7 +250,9 @@ function buildFormInput(
   const errors: ModelConfigFieldErrors = {};
   const name = form.name.trim();
   const base_url = form.base_url.trim();
-  const model = form.model.trim();
+  const models = Array.from(
+    new Set(form.models.map((model) => model.trim()).filter(Boolean)),
+  );
   const api_key = form.api_key.trim();
 
   if (!name) {
@@ -205,8 +266,20 @@ function buildFormInput(
     // `http:///path` 会被 URL 解析器误当成主机名，这里按原始输入即时拦截。
     errors.base_url = "Base URL 缺少主机名";
   }
-  if (!model) {
-    errors.model = "请填写模型名";
+  if (models.length === 0) {
+    errors.models = "请至少选择一个模型";
+  }
+  const model_settings: Record<string, ModelSetting> = {};
+  for (const model of models) {
+    const setting = form.model_settings[model];
+    if (!setting) {
+      continue;
+    }
+    const supports_reasoning = setting.supportsReasoning !== false;
+    model_settings[model] = {
+      supportsReasoning: supports_reasoning,
+      reasoningEffort: supports_reasoning ? setting.reasoningEffort : null,
+    };
   }
   if (!config && !api_key) {
     errors.api_key = "请填写 API Key";
@@ -256,13 +329,15 @@ function buildFormInput(
       id: config?.id ?? null,
       name,
       baseUrl: base_url,
-      model,
+      model: models[0],
+      models,
       apiKey: api_key || null,
       temperature,
       maxTokens: max_tokens,
       contextWindow: context_window,
       reasoningDialect: form.reasoning_dialect,
       reasoningEffort: form.reasoning_effort,
+      modelSettings: model_settings,
       extraParams: extra_params,
       isDefault: form.is_default,
     },
@@ -276,6 +351,39 @@ function sortConfigs(configs: ModelConfigView[]): ModelConfigView[] {
     }
     return left.createdAt - right.createdAt;
   });
+}
+
+interface ModelConfigGroup {
+  id: string;
+  label: string;
+  configs: ModelConfigView[];
+}
+
+/**
+ * 按预设厂商归类；匹配不到预设的配置统一进入末尾「自定义」组，不与预设厂商合并。
+ * 传入的配置需已排好序，组内顺序沿用该顺序。
+ */
+function groupConfigsByProvider(configs: ModelConfigView[]): ModelConfigGroup[] {
+  const preset_groups: ModelConfigGroup[] = MODEL_PROVIDER_PRESETS.filter(
+    (preset) => preset.id !== CUSTOM_PROVIDER_ID,
+  ).map((preset) => ({ id: preset.id, label: preset.label, configs: [] }));
+  const custom_group: ModelConfigGroup = {
+    id: CUSTOM_PROVIDER_ID,
+    label: "自定义",
+    configs: [],
+  };
+
+  for (const config of configs) {
+    const preset = find_provider_preset_by_base_url(config.baseUrl);
+    const group = preset
+      ? preset_groups.find((item) => item.id === preset.id)
+      : undefined;
+    (group ?? custom_group).configs.push(config);
+  }
+
+  return [...preset_groups, custom_group].filter(
+    (group) => group.configs.length > 0,
+  );
 }
 
 export function ModelConfigPage() {
@@ -303,6 +411,7 @@ export function ModelConfigPage() {
   }, [refresh]);
 
   const sorted_configs = sortConfigs(configs);
+  const grouped_configs = groupConfigsByProvider(sorted_configs);
   const is_initial_loading = is_first_load || (is_loading && sorted_configs.length === 0);
 
   function openCreateForm(): void {
@@ -413,32 +522,47 @@ export function ModelConfigPage() {
         </div>
       ) : null}
 
-      <div className="flex flex-col gap-3">
-        {sorted_configs.map((config) => {
-          const test_result = test_results[config.id];
-          const is_testing = testing_ids.includes(config.id);
-          return (
-            <article
-              key={config.id}
-              className="rounded-panel border border-line bg-bg p-4 shadow-card"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <h3 className="truncate text-[14px] font-medium text-fg">
-                      {config.name}
-                    </h3>
-                    {config.isDefault ? (
-                      <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[10.5px] leading-5 text-accent-fg">
-                        默认
-                      </span>
-                    ) : null}
-                  </div>
-                  <p className="mt-0.5 truncate text-[12px] text-muted" title={config.baseUrl}>
-                    {config.model} · {config.baseUrl}
-                  </p>
-                </div>
-                <span
+      <div className="flex flex-col gap-5">
+        {grouped_configs.map((group) => (
+          <section key={group.id} className="flex flex-col gap-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-[13px] font-medium text-fg">{group.label}</h2>
+              <span className="text-[11.5px] text-muted">
+                {group.configs.length} 个配置
+              </span>
+            </div>
+            {group.configs.map((config) => {
+              const test_result = test_results[config.id];
+              const is_testing = testing_ids.includes(config.id);
+              const models_text =
+                config.models.length > 0
+                  ? config.models.join("、")
+                  : config.model;
+              return (
+                <article
+                  key={config.id}
+                  className="rounded-panel border border-line bg-bg p-4 shadow-card"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <h3 className="truncate text-[14px] font-medium text-fg">
+                          {config.name}
+                        </h3>
+                        {config.isDefault ? (
+                          <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[10.5px] leading-5 text-accent-fg">
+                            默认
+                          </span>
+                        ) : null}
+                      </div>
+                      <p
+                        className="mt-0.5 truncate text-[12px] text-muted"
+                        title={`${models_text} · ${config.baseUrl}`}
+                      >
+                        {models_text} · {config.baseUrl}
+                      </p>
+                    </div>
+                    <span
                   className={
                     config.hasApiKey
                       ? "shrink-0 rounded-full bg-canvas px-2 text-[10.5px] leading-5 text-muted"
@@ -468,15 +592,14 @@ export function ModelConfigPage() {
                       : DEFAULT_CONTEXT_WINDOW}
                   </dd>
                 </div>
-                {config.reasoningDialect !== "none" && config.reasoningEffort !== "off" ? (
-                  <div className="flex items-center gap-1.5">
-                    <dt className="text-muted">思考强度</dt>
-                    <dd className="text-fg">
-                      {findDialectLabel(config.reasoningDialect)} ·{" "}
-                      {findEffortLabel(config.reasoningEffort)}
-                    </dd>
-                  </div>
-                ) : null}
+                <div className="flex items-center gap-1.5">
+                  <dt className="text-muted">推理参数格式</dt>
+                  <dd className="text-fg">{findDialectLabel(config.reasoningDialect)}</dd>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <dt className="text-muted">默认强度</dt>
+                  <dd className="text-fg">{summarizeDefaultEffort(config)}</dd>
+                </div>
                 {config.extraParams.length > 0 ? (
                   <div className="flex items-center gap-1.5">
                     <dt className="text-muted">额外参数</dt>
@@ -551,9 +674,11 @@ export function ModelConfigPage() {
                     : `连接失败 · ${test_result.message}`}
                 </p>
               ) : null}
-            </article>
-          );
-        })}
+                </article>
+              );
+            })}
+          </section>
+        ))}
       </div>
 
       <ModelConfigDialog
@@ -632,6 +757,8 @@ function ModelConfigDialog({
     createFieldEditedState(config),
   );
   const [errors, setErrors] = useState<ModelConfigFieldErrors>({});
+  const [is_discard_open, setDiscardOpen] = useState(false);
+  const [is_model_panel_open, setModelPanelOpen] = useState(false);
   const [model_options, setModelOptions] = useState<string[]>([]);
   const [model_fetch_state, setModelFetchState] = useState<
     "idle" | "loading" | "error" | "empty"
@@ -642,10 +769,17 @@ function ModelConfigDialog({
       setForm(createFormState(config, has_existing_configs));
       setFieldEdited(createFieldEditedState(config));
       setErrors({});
+      setDiscardOpen(false);
+      setModelPanelOpen(false);
       setModelOptions([]);
       setModelFetchState("idle");
     }
   }, [open, config, has_existing_configs]);
+
+  // 用户继续编辑说明还不想放弃，收起确认面板。
+  useEffect(() => {
+    setDiscardOpen(false);
+  }, [form]);
 
   // Base URL 稳定 800ms 后尝试拉取候选模型；失败只提示可手填，不打断保存。
   useEffect(() => {
@@ -705,12 +839,14 @@ function ModelConfigDialog({
 
     setForm((previous) => {
       if (preset.id === CUSTOM_PROVIDER_ID) {
+        const models = field_edited.models ? previous.models : [];
         return {
           ...previous,
           provider_id,
           name: should_clear_name ? "" : previous.name,
           base_url: field_edited.base_url ? previous.base_url : "",
-          model: field_edited.model ? previous.model : "",
+          models,
+          model_settings: pruneModelSettings(previous.model_settings, models),
           reasoning_dialect: field_edited.reasoning_dialect
             ? previous.reasoning_dialect
             : "none",
@@ -720,13 +856,15 @@ function ModelConfigDialog({
         };
       }
 
+      const models = field_edited.models ? previous.models : [preset.model];
       return {
         ...previous,
         provider_id,
         // 脏标记是唯一判据：用户编辑过的字段一律保留，哪怕值恰好等于预设值。
         name: field_edited.name ? previous.name : preset.label,
         base_url: field_edited.base_url ? previous.base_url : preset.base_url,
-        model: field_edited.model ? previous.model : preset.model,
+        models,
+        model_settings: pruneModelSettings(previous.model_settings, models),
         context_window:
           field_edited.context_window || preset.context_window === null
             ? previous.context_window
@@ -748,7 +886,7 @@ function ModelConfigDialog({
       const next_errors = { ...previous };
       delete next_errors.name;
       delete next_errors.base_url;
-      delete next_errors.model;
+      delete next_errors.models;
       delete next_errors.context_window;
       return next_errors;
     });
@@ -758,7 +896,16 @@ function ModelConfigDialog({
     key: Key,
     value: ModelConfigFormState[Key],
   ): void {
-    setForm((previous) => ({ ...previous, [key]: value }));
+    setForm((previous) => {
+      const next: ModelConfigFormState = { ...previous, [key]: value };
+      if (key === "models" && Array.isArray(value)) {
+        next.model_settings = pruneModelSettings(
+          previous.model_settings,
+          value as string[],
+        );
+      }
+      return next;
+    });
     if (typeof key === "string" && isAutoFillField(key)) {
       // 用户亲手改过该字段，后续切换厂商不得再覆盖。
       setFieldEdited((previous) => ({ ...previous, [key]: true }));
@@ -818,16 +965,42 @@ function ModelConfigDialog({
     }
   }
 
+  const initial_form = createFormState(config, has_existing_configs);
+  const has_unsaved_changes =
+    JSON.stringify(form) !== JSON.stringify(initial_form);
+
+  /** 取消/关闭统一出口：有未保存修改先确认，无修改直接关闭。 */
+  function requestClose(): void {
+    if (has_unsaved_changes) {
+      setDiscardOpen(true);
+      return;
+    }
+    onClose();
+  }
+
   return (
     <Dialog
       open={open}
       onOpenChange={(next_open) => {
-        if (!next_open) {
-          onClose();
+        if (next_open) {
+          return;
         }
+        // Esc / 点遮罩 / 关闭按钮都会走到这里：确认面板已展示时等用户选择。
+        if (is_discard_open) {
+          return;
+        }
+        requestClose();
       }}
     >
-      <DialogContent className="max-h-[calc(100vh-32px)] overflow-y-auto">
+      <DialogContent
+        className="max-h-[calc(100vh-32px)] overflow-y-auto"
+        onEscapeKeyDown={(event) => {
+          // 候选面板展开时 Esc 归面板处理，不能连带关闭整个编辑弹窗。
+          if (is_model_panel_open) {
+            event.preventDefault();
+          }
+        }}
+      >
         <DialogHeader
           title={config ? "编辑模型配置" : "新增模型配置"}
           description="API Key 仅写入系统钥匙串，保存后界面只显示是否已配置。"
@@ -872,27 +1045,103 @@ function ModelConfigDialog({
           </FormField>
 
           <FormField
-            label="模型名"
-            error={errors.model}
+            label="模型"
+            error={errors.models}
             hint={
               model_fetch_state === "loading"
                 ? "正在获取模型列表…"
                 : model_fetch_state === "error"
-                  ? "无法自动获取模型列表，可手动填写"
+                  ? "无法自动获取模型列表，可手动输入模型名后回车添加"
                   : model_fetch_state === "empty"
-                    ? "接口未返回任何模型，可手动填写模型名"
+                    ? "接口未返回任何模型，可手动输入模型名后回车添加"
                     : model_options.length > 0
-                      ? `已获取 ${model_options.length} 个候选，仍可手动填写`
-                      : undefined
+                      ? `已获取 ${model_options.length} 个候选，可多选；对话默认使用列表中的第一个模型`
+                      : "可多选；对话默认使用列表中的第一个模型"
             }
           >
-            <ModelNameCombobox
-              value={form.model}
+            <ModelMultiCombobox
+              value={form.models}
               options={model_options}
               placeholder="例如：gpt-4o-mini"
-              onChange={(value) => updateField("model", value)}
+              onChange={(models) => updateField("models", models)}
+              onPanelOpenChange={setModelPanelOpen}
             />
           </FormField>
+
+          {form.models.length > 0 ? (
+            <FormField
+              label="模型思考设置"
+              hint="同一厂商下每个模型可单独设置；关闭后对话页会隐藏该模型的快捷强度。"
+            >
+              <div className="space-y-2">
+                {form.models.map((model) => {
+                  const setting = findModelSetting(form.model_settings, model);
+                  const dialect_none = form.reasoning_dialect === "none";
+                  const effort_disabled = dialect_none || !setting.supportsReasoning;
+                  return (
+                    <div
+                      key={model}
+                      className="rounded-control border border-line bg-bg px-3 py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="min-w-0 truncate text-[13px] text-fg">{model}</span>
+                        <label className="flex shrink-0 items-center gap-2 text-[12px] text-muted">
+                          支持思考
+                          <Switch
+                            checked={setting.supportsReasoning}
+                            onCheckedChange={(checked) =>
+                              updateField(
+                                "model_settings",
+                                updateModelSetting(form.model_settings, model, {
+                                  supportsReasoning: checked,
+                                  reasoningEffort: checked
+                                    ? setting.reasoningEffort
+                                    : null,
+                                }),
+                              )
+                            }
+                          />
+                        </label>
+                      </div>
+                      <div className="mt-2 flex items-center justify-between gap-3">
+                        <span className="text-[12px] text-muted">默认强度</span>
+                        <select
+                          value={setting.reasoningEffort ?? ""}
+                          disabled={effort_disabled}
+                          onChange={(event) =>
+                            updateField(
+                              "model_settings",
+                              updateModelSetting(form.model_settings, model, {
+                                reasoningEffort:
+                                  (event.target.value as ModelReasoningEffort) || null,
+                              }),
+                            )
+                          }
+                          className="h-8 w-[180px] rounded-control border border-line bg-bg px-2 text-[12px] text-fg outline-none transition-colors focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <option value="">跟随厂商</option>
+                          {REASONING_EFFORT_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {dialect_none ? (
+                        <p className="mt-1.5 text-[11px] text-muted">
+                          厂商推理参数格式为“不发送”，不会发送思考字段。
+                        </p>
+                      ) : setting.supportsReasoning ? null : (
+                        <p className="mt-1.5 text-[11px] text-muted">
+                          该模型在对话页不会显示思考强度。
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </FormField>
+          ) : null}
 
           <FormField
             label="API Key"
@@ -972,17 +1221,22 @@ function ModelConfigDialog({
             </FormField>
             <FormField
               label="思考强度"
-              hint="关闭时不发送任何思考字段；其余按所选格式换算。"
+              hint={
+                form.reasoning_dialect === "none"
+                  ? "厂商推理参数格式为“不发送”，不会发送思考字段。"
+                  : "关闭时不发送任何思考字段；其余按所选格式换算。"
+              }
             >
               <select
                 value={form.reasoning_effort}
+                disabled={form.reasoning_dialect === "none"}
                 onChange={(event) =>
                   updateField(
                     "reasoning_effort",
                     event.target.value as ModelReasoningEffort,
                   )
                 }
-                className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-accent/60 focus:outline-none focus:ring-3 focus:ring-accent/10"
+                className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-accent/60 focus:outline-none focus:ring-3 focus:ring-accent/10 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {REASONING_EFFORT_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -1073,9 +1327,35 @@ function ModelConfigDialog({
               onCheckedChange={(checked) => updateField("is_default", checked)}
             />
           </div>
+          {is_discard_open ? (
+            <div className="rounded-control border border-line bg-canvas p-3">
+              <p className="text-[12.5px] text-fg">有未保存的修改，确定放弃吗？</p>
+              <p className="mt-0.5 text-[11.5px] text-muted">
+                放弃后本次编辑的内容不会保存。
+              </p>
+              <div className="mt-2.5 flex items-center justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="max-md:h-11"
+                  onClick={() => setDiscardOpen(false)}
+                >
+                  继续编辑
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  className="max-md:h-11"
+                  onClick={onClose}
+                >
+                  放弃修改
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </DialogBody>
         <DialogFooter>
-          <Button variant="secondary" className="max-md:h-11" onClick={onClose}>
+          <Button variant="secondary" className="max-md:h-11" onClick={requestClose}>
             取消
           </Button>
           <Button
@@ -1114,27 +1394,47 @@ function FormField({
 }
 
 /**
- * 可自由输入的模型名下拉。
+ * 可自由输入、可多选的模型下拉。
  *
- * 不使用原生 `datalist`：Chromium 在输入值命中某个候选时会把其余候选一并过滤掉，
- * 导致「已获取 2 个候选」却只显示当前这一项。这里始终展示全部候选，
- * 当前值只做选中高亮，输入框仍可任意编辑。
+ * 交互参考 dsh-Go 的模型选择面板：展开后始终展示全部候选并支持勾选，
+ * 候选超过 8 个时提供搜索框与全选/取消全选；已选模型以标签展示，
+ * 输入框仍可手动输入模型名后回车添加。
  */
-function ModelNameCombobox({
+function ModelMultiCombobox({
   value,
   options,
   placeholder,
   onChange,
+  onPanelOpenChange,
 }: {
-  value: string;
+  value: string[];
   options: string[];
   placeholder?: string;
-  onChange: (value: string) => void;
+  onChange: (value: string[]) => void;
+  onPanelOpenChange?: (open: boolean) => void;
 }) {
   const [is_open, setOpen] = useState(false);
+  // 仅记录键盘导航的选中项；指针悬停只走 CSS 高亮，不影响回车语义。
   const [active_index, setActiveIndex] = useState(-1);
+  const [draft, setDraft] = useState("");
+  const [search, setSearch] = useState("");
   const container_ref = useRef<HTMLDivElement>(null);
+  const input_ref = useRef<HTMLInputElement>(null);
   const has_options = options.length > 0;
+  const show_search = options.length > 8;
+  const search_text = search.trim().toLowerCase();
+  const filtered_options = search_text
+    ? options.filter((option) => option.toLowerCase().includes(search_text))
+    : options;
+  const all_picked =
+    has_options && options.every((option) => value.includes(option));
+  const selected_candidate_count = options.filter((option) =>
+    value.includes(option),
+  ).length;
+
+  useEffect(() => {
+    onPanelOpenChange?.(is_open);
+  }, [is_open, onPanelOpenChange]);
 
   useEffect(() => {
     if (!is_open) {
@@ -1142,40 +1442,128 @@ function ModelNameCombobox({
     }
     function handle_pointer_down(event: PointerEvent): void {
       if (!container_ref.current?.contains(event.target as Node)) {
-        setOpen(false);
-        setActiveIndex(-1);
+        closePanel();
       }
     }
     document.addEventListener("pointerdown", handle_pointer_down);
     return () => document.removeEventListener("pointerdown", handle_pointer_down);
   }, [is_open]);
 
-  function selectOption(option: string): void {
-    onChange(option);
+  useEffect(() => {
+    if (!is_open) {
+      return;
+    }
+    // 焦点可能落在组合框输入框之外（例如标签的「移除」按钮），
+    // 因此在捕获阶段统一拦截 Esc：只收面板，并把焦点还给输入框。
+    function handle_escape(event: KeyboardEvent): void {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      // 先聚焦再收面板：输入框的 focus 处理器会重新展开面板，必须让它先入队。
+      input_ref.current?.focus();
+      closePanel();
+    }
+    document.addEventListener("keydown", handle_escape, true);
+    return () => document.removeEventListener("keydown", handle_escape, true);
+  }, [is_open]);
+
+  function closePanel(): void {
     setOpen(false);
     setActiveIndex(-1);
+    setSearch("");
+  }
+
+  function toggleOption(option: string): void {
+    onChange(
+      value.includes(option)
+        ? value.filter((item) => item !== option)
+        : [...value, option],
+    );
+  }
+
+  function addDraft(): void {
+    const model = draft.trim();
+    if (!model) {
+      return;
+    }
+    if (!value.includes(model)) {
+      onChange([...value, model]);
+    }
+    setDraft("");
+  }
+
+  function toggleAll(): void {
+    if (all_picked) {
+      onChange(value.filter((item) => !options.includes(item)));
+    } else {
+      onChange(Array.from(new Set([...value, ...options])));
+    }
+  }
+
+  function moveActive(step: number): void {
+    if (filtered_options.length === 0) {
+      setActiveIndex(-1);
+      return;
+    }
+    setOpen(true);
+    setActiveIndex((previous) => {
+      const next = previous + step;
+      if (next < 0) {
+        return filtered_options.length - 1;
+      }
+      return next % filtered_options.length;
+    });
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
+    if (event.key === "Backspace" && !draft && value.length > 0) {
+      onChange(value.slice(0, -1));
+      return;
+    }
     if (!has_options) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        addDraft();
+      }
       return;
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setOpen(true);
-      setActiveIndex((previous) => (previous + 1) % options.length);
+      moveActive(1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setOpen(true);
-      setActiveIndex((previous) =>
-        previous <= 0 ? options.length - 1 : previous - 1,
-      );
-    } else if (event.key === "Enter" && is_open && active_index >= 0) {
+      moveActive(-1);
+    } else if (event.key === "Enter") {
       event.preventDefault();
-      selectOption(options[active_index]);
-    } else if (event.key === "Escape") {
-      setOpen(false);
-      setActiveIndex(-1);
+      // 输入了自定义模型名时优先添加；只有输入框为空才采纳键盘选中项。
+      if (draft.trim()) {
+        addDraft();
+        return;
+      }
+      const active_option = filtered_options[active_index];
+      if (is_open && active_option) {
+        toggleOption(active_option);
+      }
+    }
+  }
+
+  function handleSearchKeyDown(
+    event: ReactKeyboardEvent<HTMLInputElement>,
+  ): void {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveActive(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveActive(-1);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const active_option = filtered_options[active_index];
+      if (active_option) {
+        toggleOption(active_option);
+      }
     }
   }
 
@@ -1185,65 +1573,151 @@ function ModelNameCombobox({
       className="relative"
       onBlur={(event) => {
         if (!container_ref.current?.contains(event.relatedTarget as Node | null)) {
-          setOpen(false);
-          setActiveIndex(-1);
+          closePanel();
         }
       }}
     >
-      <TextInput
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={is_open && has_options}
-        value={value}
-        placeholder={placeholder}
-        onChange={(event) => {
-          onChange(event.target.value);
-          setOpen(true);
-          setActiveIndex(-1);
-        }}
-        onFocus={() => {
-          if (has_options) {
-            setOpen(true);
-          }
-        }}
+      <div
+        className="flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-control border border-line bg-bg px-2 py-1.5 focus-within:border-accent"
         onClick={() => {
           if (has_options) {
             setOpen(true);
           }
         }}
-        onKeyDown={handleKeyDown}
-      />
+      >
+        {value.map((model) => (
+          <span
+            key={model}
+            className="inline-flex max-w-full items-center gap-1 rounded-full bg-canvas px-2 py-0.5 text-[12px] text-fg"
+          >
+            <span className="truncate">{model}</span>
+            <button
+              type="button"
+              aria-label={`移除 ${model}`}
+              // 窄屏下用 44x44 的伪元素扩大触控热区，视觉尺寸保持不变。
+              className="relative shrink-0 rounded-full p-0.5 text-muted after:absolute after:left-1/2 after:top-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] hover:text-fg max-md:after:size-11"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onChange(value.filter((item) => item !== model));
+              }}
+            >
+              <X size={11} />
+            </button>
+          </span>
+        ))}
+        <input
+          ref={input_ref}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={is_open && has_options}
+          value={draft}
+          placeholder={value.length === 0 ? placeholder : "输入模型名后回车添加"}
+          className="min-w-[120px] flex-1 bg-transparent py-0.5 text-[13px] text-fg outline-none placeholder:text-muted"
+          onChange={(event) => {
+            setDraft(event.target.value);
+            if (has_options) {
+              setOpen(true);
+            }
+            setActiveIndex(-1);
+          }}
+          onFocus={() => {
+            if (has_options) {
+              setOpen(true);
+            }
+          }}
+          onKeyDown={handleKeyDown}
+        />
+      </div>
+
       {is_open && has_options ? (
-        <ul
-          role="listbox"
-          className="absolute z-50 mt-1 max-h-56 w-full overflow-y-auto rounded-control border border-line bg-bg py-1 shadow-lg"
-        >
-          {options.map((option, index) => {
-            const is_selected = option === value;
-            const is_active = index === active_index;
-            return (
-              <li key={option} role="option" aria-selected={is_selected}>
-                <button
-                  type="button"
-                  // 防止点击候选项时输入框先失焦导致面板关闭。
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectOption(option)}
-                  onMouseEnter={() => setActiveIndex(index)}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[13px] text-fg",
-                    is_active ? "bg-canvas" : "hover:bg-canvas",
-                    is_selected && "font-medium",
-                  )}
-                >
-                  <span className="truncate">{option}</span>
-                  {is_selected ? (
-                    <Check size={13} className="shrink-0 text-accent-fg" />
-                  ) : null}
-                </button>
+        <div className="absolute z-50 mt-1 w-full overflow-hidden rounded-control border border-line bg-bg shadow-lg">
+          <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5">
+            <span className="text-[11.5px] text-muted">
+              候选 {options.length} 个
+            </span>
+            <button
+              type="button"
+              className="text-[11.5px] text-accent-fg hover:underline"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={toggleAll}
+            >
+              {all_picked ? "取消全选" : "全选"}
+            </button>
+          </div>
+          {show_search ? (
+            <div className="border-b border-line px-2 py-1.5">
+              <input
+                value={search}
+                placeholder="搜索模型"
+                className="w-full rounded-control bg-canvas px-2 py-1 text-[12.5px] text-fg outline-none placeholder:text-muted"
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setActiveIndex(-1);
+                }}
+                onKeyDown={handleSearchKeyDown}
+              />
+            </div>
+          ) : null}
+          <ul
+            role="listbox"
+            aria-multiselectable="true"
+            className="max-h-56 overflow-y-auto py-1"
+          >
+            {filtered_options.length === 0 ? (
+              <li className="px-3 py-2 text-[12.5px] text-muted">
+                没有匹配的模型
               </li>
-            );
-          })}
-        </ul>
+            ) : (
+              filtered_options.map((option, index) => {
+                const is_selected = value.includes(option);
+                const is_active = index === active_index;
+                return (
+                  <li key={option} role="option" aria-selected={is_selected}>
+                    <button
+                      type="button"
+                      // 防止点击候选项时输入框先失焦导致面板关闭。
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => toggleOption(option)}
+                      className={cn(
+                        "flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px]",
+                        // 已选项置灰，和未选项区分开。
+                        is_selected ? "text-muted" : "text-fg",
+                        is_active ? "bg-canvas" : "hover:bg-canvas",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "flex size-3.5 shrink-0 items-center justify-center rounded-[4px] border",
+                          is_selected
+                            ? "border-accent bg-accent text-accent-fg"
+                            : "border-line",
+                        )}
+                      >
+                        {is_selected ? <Check size={10} /> : null}
+                      </span>
+                      <span className="truncate">{option}</span>
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+          <div className="flex items-center justify-between gap-3 border-t border-line px-3 py-1.5">
+            <span className="text-[11.5px] text-muted">
+              已选 {value.length} 个 · 候选已选 {selected_candidate_count}/
+              {options.length}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={closePanel}
+            >
+              完成
+            </Button>
+          </div>
+        </div>
       ) : null}
     </div>
   );

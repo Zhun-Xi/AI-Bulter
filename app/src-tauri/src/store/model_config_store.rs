@@ -1,10 +1,12 @@
 //! 模型配置仓储：默认项唯一性由事务保证；API Key 只以 `secret_ref` 的形式记录。
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
-use super::models::{ModelConfigExtraParam, ModelConfigView};
+use super::models::{ModelConfigExtraParam, ModelConfigView, ModelSetting};
 
 /// 与迁移默认值保持一致；新建配置未显式指定时使用。
 pub const DEFAULT_CONTEXT_WINDOW: i64 = 65536;
@@ -15,6 +17,7 @@ pub struct ModelConfigRow {
     pub name: String,
     pub base_url: String,
     pub model: String,
+    pub models: Vec<String>,
     pub secret_ref: Option<String>,
     pub temperature: f64,
     pub max_tokens: Option<i64>,
@@ -22,6 +25,8 @@ pub struct ModelConfigRow {
     pub context_window: i64,
     pub reasoning_dialect: String,
     pub reasoning_effort: String,
+    /// 模型级覆盖；序列化为 JSON 对象保存。
+    pub model_settings: BTreeMap<String, ModelSetting>,
     pub extra_params: Vec<ModelConfigExtraParam>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -34,11 +39,13 @@ impl ModelConfigRow {
             name: self.name.clone(),
             base_url: self.base_url.clone(),
             model: self.model.clone(),
+            models: self.models.clone(),
             temperature: self.temperature,
             max_tokens: self.max_tokens,
             context_window: self.context_window,
             reasoning_dialect: self.reasoning_dialect.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
+            model_settings: self.model_settings.clone(),
             extra_params: self.extra_params.clone(),
             is_default: self.is_default,
             has_api_key: self.secret_ref.is_some(),
@@ -50,10 +57,12 @@ impl ModelConfigRow {
 
 const CONFIG_COLUMNS: &str = "id, name, base_url, model, secret_ref, temperature, max_tokens, \
      is_default, created_at, updated_at, context_window, reasoning_dialect, reasoning_effort, \
-     extra_params";
+     extra_params, models, model_settings";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
     let extra_params_text: String = row.get(13)?;
+    let models_text: String = row.get(14)?;
+    let model_settings_text: String = row.get(15)?;
     Ok(ModelConfigRow {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -69,6 +78,8 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
         reasoning_dialect: row.get(11)?,
         reasoning_effort: row.get(12)?,
         extra_params: serde_json::from_str(&extra_params_text).unwrap_or_default(),
+        models: serde_json::from_str(&models_text).unwrap_or_default(),
+        model_settings: serde_json::from_str(&model_settings_text).unwrap_or_default(),
     })
 }
 
@@ -127,10 +138,13 @@ pub fn insert_model_config(
     }
     let extra_params =
         serde_json::to_string(&row.extra_params).unwrap_or_else(|_| "[]".to_string());
+    let models = serde_json::to_string(&row.models).unwrap_or_else(|_| "[]".to_string());
+    let model_settings =
+        serde_json::to_string(&row.model_settings).unwrap_or_else(|_| "{}".to_string());
     tx.execute(
         "INSERT INTO model_configs \
-         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, reasoning_dialect, reasoning_effort, extra_params) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, reasoning_dialect, reasoning_effort, extra_params, models, model_settings) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             row.id,
             row.name,
@@ -145,7 +159,9 @@ pub fn insert_model_config(
             row.context_window,
             row.reasoning_dialect,
             row.reasoning_effort,
-            extra_params
+            extra_params,
+            models,
+            model_settings
         ],
     )?;
     tx.commit()?;
@@ -171,11 +187,15 @@ pub fn update_model_config(
     }
     let extra_params =
         serde_json::to_string(&row.extra_params).unwrap_or_else(|_| "[]".to_string());
+    let models = serde_json::to_string(&row.models).unwrap_or_else(|_| "[]".to_string());
+    let model_settings =
+        serde_json::to_string(&row.model_settings).unwrap_or_else(|_| "{}".to_string());
     tx.execute(
         "UPDATE model_configs \
          SET name = ?2, base_url = ?3, model = ?4, secret_ref = COALESCE(?5, secret_ref), \
              temperature = ?6, max_tokens = ?7, updated_at = ?8, context_window = ?9, \
-             reasoning_dialect = ?10, reasoning_effort = ?11, extra_params = ?12 \
+             reasoning_dialect = ?10, reasoning_effort = ?11, extra_params = ?12, models = ?13, \
+             model_settings = ?14 \
          WHERE id = ?1",
         params![
             row.id,
@@ -189,7 +209,9 @@ pub fn update_model_config(
             row.context_window,
             row.reasoning_dialect,
             row.reasoning_effort,
-            extra_params
+            extra_params,
+            models,
+            model_settings
         ],
     )?;
     if make_default {
@@ -293,6 +315,7 @@ mod tests {
             name: format!("配置-{id}"),
             base_url: "https://api.example.com/v1".into(),
             model: "test-model".into(),
+            models: vec!["test-model".into()],
             secret_ref: Some(format!("model_config:{id}")),
             temperature: 0.7,
             max_tokens: None,
@@ -300,6 +323,7 @@ mod tests {
             context_window: DEFAULT_CONTEXT_WINDOW,
             reasoning_dialect: "none".into(),
             reasoning_effort: "off".into(),
+            model_settings: BTreeMap::new(),
             extra_params: vec![],
             created_at: updated_at,
             updated_at,
@@ -358,6 +382,23 @@ mod tests {
                 Ok(())
             })
             .expect("保存推理参数失败");
+    }
+
+    #[test]
+    fn persists_multiple_models_and_primary_model() {
+        let database = setup();
+        database
+            .with_conn(|conn| {
+                let mut row = sample_row("a", 1);
+                row.models = vec!["test-model".into(), "test-reasoner".into()];
+                insert_model_config(conn, &row, true)?;
+
+                let stored = find_model_config_row(conn, "a")?.expect("配置应存在");
+                assert_eq!(stored.models, vec!["test-model", "test-reasoner"]);
+                assert_eq!(stored.model, "test-model");
+                Ok(())
+            })
+            .expect("多模型保存失败");
     }
 
     #[test]

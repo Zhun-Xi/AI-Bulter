@@ -30,8 +30,7 @@ export function PersonaPage() {
         </ul>
 
         <UnavailableNote
-          phase="第三阶段"
-          description="人格卡片会与记忆召回一起接入提示词装配。当前页面不提供任何配置项或开关。"
+          description="人格设置正在打磨中，上线后可在这里定义助手的角色、语气与行为边界。"
           className="mt-4"
         />
       </section>

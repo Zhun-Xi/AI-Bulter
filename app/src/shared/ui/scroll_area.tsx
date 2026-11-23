@@ -14,8 +14,18 @@ export function ScrollArea({ children, className, viewportClassName }: ScrollAre
       type="hover"
       className={cn("relative overflow-hidden", className)}
     >
-      <ScrollAreaPrimitive.Viewport className={cn("size-full", viewportClassName)}>
-        {children}
+      <ScrollAreaPrimitive.Viewport
+        className={cn("size-full", viewportClassName)}
+        // 关闭 Radix 自动注入的 display:table 包裹层，否则内容按 max-content 撑宽，
+        // 侧栏行会超出容器并被 overflow-hidden 裁掉右侧。
+        disableImplicitContentElement
+      >
+        <ScrollAreaPrimitive.Content
+          className="w-full"
+          style={{ display: "block", minWidth: 0 }}
+        >
+          {children}
+        </ScrollAreaPrimitive.Content>
       </ScrollAreaPrimitive.Viewport>
       <ScrollAreaPrimitive.Scrollbar
         orientation="vertical"
