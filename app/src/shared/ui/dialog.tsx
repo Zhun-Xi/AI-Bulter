@@ -28,7 +28,8 @@ export function DialogContent({
           <button
             type="button"
             aria-label="关闭"
-            className="absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-control text-muted transition-colors hover:bg-hover hover:text-fg"
+            // 窄屏补到 44px 触控热区（图标不变），宽屏保持紧凑。
+            className="absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-control text-muted transition-colors hover:bg-hover hover:text-fg max-md:right-1.5 max-md:top-1.5 max-md:size-11"
           >
             <X size={15} />
           </button>
@@ -46,7 +47,7 @@ export function DialogHeader({
   description?: string;
 }) {
   return (
-    <div className="mb-4 pr-8">
+    <div className="mb-4 max-md:pr-12 pr-8">
       <DialogPrimitive.Title className="text-[15px] font-semibold tracking-[-0.01em] text-fg">
         {title}
       </DialogPrimitive.Title>

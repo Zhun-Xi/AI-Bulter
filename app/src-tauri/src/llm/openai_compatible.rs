@@ -353,14 +353,17 @@ impl ChatProvider for OpenAiCompatibleProvider {
             let url = self.chat_completions_url();
             let builder = self
                 .client
-                .post(url)
+                .post(url.clone())
                 .bearer_auth(&self.api_key)
                 .json(&self.build_body(&request));
-            let mut event_source = EventSource::new(builder)
-                .map_err(|err| AppError::Llm(format!("创建流式请求失败: {err}")))?;
+            let mut event_source = EventSource::new(builder).map_err(|err| {
+                tracing::error!(url = %url, error = %err, "创建模型流式请求失败");
+                AppError::Llm(friendly_model_error(&url, &err.to_string()))
+            })?;
             // 关闭自动重连：失败即上报，由前端决定是否重试。
             event_source.set_retry_policy(Box::new(Never));
 
+            let stream_url = std::sync::Arc::new(url);
             let stream: ChatEventStream = Box::pin(stream::try_unfold(
                 StreamRuntime {
                     event_source,
@@ -369,66 +372,80 @@ impl ChatProvider for OpenAiCompatibleProvider {
                     finish_reason: None,
                     completed_emitted: false,
                 },
-                |mut runtime| async move {
-                    loop {
-                        if let Some(event) = runtime.pending.pop_front() {
-                            return Ok(Some((event, runtime)));
-                        }
-                        match runtime.event_source.next().await {
-                            Some(Ok(Event::Open)) => continue,
-                            Some(Ok(Event::Message(message))) => {
-                                if message.data.trim() == "[DONE]" {
-                                    runtime.event_source.close();
-                                    return complete_stream(runtime);
+                move |mut runtime| {
+                    let stream_url = std::sync::Arc::clone(&stream_url);
+                    async move {
+                        loop {
+                            if let Some(event) = runtime.pending.pop_front() {
+                                return Ok(Some((event, runtime)));
+                            }
+                            match runtime.event_source.next().await {
+                                Some(Ok(Event::Open)) => continue,
+                                Some(Ok(Event::Message(message))) => {
+                                    if message.data.trim() == "[DONE]" {
+                                        runtime.event_source.close();
+                                        return complete_stream(runtime);
+                                    }
+                                    if let Some(chunk) = parse_stream_chunk(&message.data) {
+                                        if let Some(reasoning) =
+                                            chunk.reasoning_delta.filter(|text| !text.is_empty())
+                                        {
+                                            runtime
+                                                .pending
+                                                .push_back(ProviderEvent::ReasoningDelta(reasoning));
+                                        }
+                                        if let Some(text) =
+                                            chunk.text_delta.filter(|text| !text.is_empty())
+                                        {
+                                            runtime
+                                                .pending
+                                                .push_back(ProviderEvent::TextDelta(text));
+                                        }
+                                        for fragment in chunk.tool_call_fragments {
+                                            let event =
+                                                runtime.accumulator.apply_fragment(fragment);
+                                            runtime.pending.push_back(event);
+                                        }
+                                        if let Some(reason) = chunk.finish_reason {
+                                            runtime.finish_reason = Some(reason);
+                                        }
+                                    }
                                 }
-                                if let Some(chunk) = parse_stream_chunk(&message.data) {
-                                    if let Some(reasoning) =
-                                        chunk.reasoning_delta.filter(|text| !text.is_empty())
-                                    {
-                                        runtime
-                                            .pending
-                                            .push_back(ProviderEvent::ReasoningDelta(reasoning));
-                                    }
-                                    if let Some(text) =
-                                        chunk.text_delta.filter(|text| !text.is_empty())
-                                    {
-                                        runtime.pending.push_back(ProviderEvent::TextDelta(text));
-                                    }
-                                    for fragment in chunk.tool_call_fragments {
-                                        let event = runtime.accumulator.apply_fragment(fragment);
-                                        runtime.pending.push_back(event);
-                                    }
-                                    if let Some(reason) = chunk.finish_reason {
-                                        runtime.finish_reason = Some(reason);
-                                    }
+                                Some(Err(reqwest_eventsource::Error::InvalidStatusCode(
+                                    status,
+                                    response,
+                                ))) => {
+                                    let body = response.text().await.unwrap_or_default();
+                                    let detail = format!(
+                                        "HTTP {}: {}",
+                                        status.as_u16(),
+                                        truncate_text(&body, RESPONSE_BODY_PREVIEW_CHARS)
+                                    );
+                                    tracing::error!(url = %stream_url, error = %detail, "模型服务返回错误状态");
+                                    return Err(AppError::Llm(friendly_model_error(
+                                        &stream_url, &detail,
+                                    )));
                                 }
+                                Some(Err(reqwest_eventsource::Error::InvalidContentType(
+                                    content_type,
+                                    response,
+                                ))) => {
+                                    let body = response.text().await.unwrap_or_default();
+                                    return Err(AppError::Llm(format!(
+                                        "响应不是事件流（{}）: {}",
+                                        content_type.to_str().unwrap_or("unknown"),
+                                        truncate_text(&body, RESPONSE_BODY_PREVIEW_CHARS)
+                                    )));
+                                }
+                                Some(Err(err)) => {
+                                    let detail = err.to_string();
+                                    tracing::error!(url = %stream_url, error = %detail, "模型流式请求失败");
+                                    return Err(AppError::Llm(friendly_model_error(
+                                        &stream_url, &detail,
+                                    )));
+                                }
+                                None => return complete_stream(runtime),
                             }
-                            Some(Err(reqwest_eventsource::Error::InvalidStatusCode(
-                                status,
-                                response,
-                            ))) => {
-                                let body = response.text().await.unwrap_or_default();
-                                return Err(AppError::Llm(format!(
-                                    "HTTP {}: {}",
-                                    status.as_u16(),
-                                    truncate_text(&body, RESPONSE_BODY_PREVIEW_CHARS)
-                                )));
-                            }
-                            Some(Err(reqwest_eventsource::Error::InvalidContentType(
-                                content_type,
-                                response,
-                            ))) => {
-                                let body = response.text().await.unwrap_or_default();
-                                return Err(AppError::Llm(format!(
-                                    "响应不是事件流（{}）: {}",
-                                    content_type.to_str().unwrap_or("unknown"),
-                                    truncate_text(&body, RESPONSE_BODY_PREVIEW_CHARS)
-                                )));
-                            }
-                            Some(Err(err)) => {
-                                return Err(AppError::Llm(format!("流式请求失败: {err}")));
-                            }
-                            None => return complete_stream(runtime),
                         }
                     }
                 },
@@ -445,26 +462,77 @@ impl ChatProvider for OpenAiCompatibleProvider {
             let url = self.chat_completions_url();
             let response = self
                 .client
-                .post(url)
+                .post(url.clone())
                 .bearer_auth(&self.api_key)
                 .json(&self.build_body(&request))
                 .send()
                 .await
-                .map_err(|err| AppError::Llm(format!("网络请求失败: {err}")))?;
+                .map_err(|err| {
+                    tracing::error!(url = %url, error = %err, "模型请求失败");
+                    AppError::Llm(friendly_model_error(&url, &err.to_string()))
+                })?;
             let status = response.status();
             let body = response
                 .text()
                 .await
                 .map_err(|err| AppError::Llm(format!("读取响应失败: {err}")))?;
             if !status.is_success() {
-                return Err(AppError::Llm(format!(
+                let detail = format!(
                     "HTTP {}: {}",
                     status.as_u16(),
                     truncate_text(&body, RESPONSE_BODY_PREVIEW_CHARS)
-                )));
+                );
+                tracing::error!(url = %url, error = %detail, "模型服务返回错误状态");
+                return Err(AppError::Llm(friendly_model_error(&url, &detail)));
             }
             Ok(body)
         })
+    }
+}
+
+/// 把底层连接/HTTP 错误映射成用户可读的中文提示；原始细节由调用方写入日志。
+fn friendly_model_error(url: &str, detail: &str) -> String {
+    let host = host_from_url(url);
+    let lower = detail.to_lowercase();
+    if [
+        "error sending request",
+        "connection",
+        "timed out",
+        "dns",
+        "connect",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return format!("无法连接模型服务（{host}），请检查网络或模型服务是否可用后重试。");
+    }
+    if lower.contains("401") || lower.contains("unauthorized") {
+        return "模型服务鉴权失败，请检查 API Key 是否正确。".to_string();
+    }
+    if lower.contains("403") {
+        return "模型服务拒绝了请求，请检查 API Key 权限。".to_string();
+    }
+    if lower.contains("404") {
+        return format!("模型接口地址不存在（{host}），请检查 Base URL 是否正确。");
+    }
+    if lower.contains("429") {
+        return "模型服务请求过于频繁，请稍后重试。".to_string();
+    }
+    format!("模型服务请求失败：{detail}")
+}
+
+/// 从 URL 中截取 `host[:port]`；解析不出时退回完整 URL。
+fn host_from_url(url: &str) -> String {
+    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let host = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    if host.is_empty() {
+        url.to_string()
+    } else {
+        host.to_string()
     }
 }
 
@@ -802,6 +870,25 @@ mod tests {
             }])
         );
         assert_eq!(body["tool_choice"], "auto");
+    }
+
+    #[test]
+    fn friendly_model_error_maps_common_failures_to_chinese() {
+        let url = "http://127.0.0.1:18080/v1/chat/completions";
+        let connection = friendly_model_error(url, "error sending request for url (...)");
+        assert!(connection.contains("无法连接模型服务"));
+        assert!(connection.contains("127.0.0.1:18080"));
+        assert!(!connection.contains("error sending request"));
+
+        assert!(friendly_model_error(url, "HTTP 401: Unauthorized").contains("鉴权失败"));
+        assert!(friendly_model_error(url, "HTTP 403: Forbidden").contains("拒绝"));
+        let not_found = friendly_model_error(url, "HTTP 404: not found");
+        assert!(not_found.contains("模型接口地址不存在"));
+        assert!(not_found.contains("127.0.0.1:18080"));
+        assert!(friendly_model_error(url, "HTTP 429: too many requests").contains("过于频繁"));
+        assert!(
+            friendly_model_error(url, "HTTP 500: internal").starts_with("模型服务请求失败")
+        );
     }
 
     #[test]

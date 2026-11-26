@@ -49,6 +49,9 @@ pub enum ChatStreamEvent {
         server_id: String,
         tool_name: String,
         arguments_json: String,
+        /// 审批卡展示用摘要；其他工具为 `None`。
+        #[serde(default)]
+        summary: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCallFinished {
@@ -142,10 +145,12 @@ mod tests {
             server_id: "builtin-echo".into(),
             tool_name: "echo".into(),
             arguments_json: "{}".into(),
+            summary: Some("删除记忆：用户不吃香菜".into()),
         })
         .unwrap();
         assert_eq!(required["type"], "toolApprovalRequired");
         assert_eq!(required["toolCallId"], "call_1");
+        assert_eq!(required["summary"], "删除记忆：用户不吃香菜");
 
         let finished = serde_json::to_value(ChatStreamEvent::ToolCallFinished {
             tool_call_id: "call_1".into(),

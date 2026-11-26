@@ -18,6 +18,7 @@ const TRUNCATION_SUFFIX: &str = "…（已截断）";
 
 pub async fn execute_tool(
     state: &AppState,
+    context: &crate::memory::models::MemoryTurnContext,
     registry: &ToolRegistry,
     call: &ToolCallRequest,
 ) -> ToolCallResult {
@@ -47,6 +48,28 @@ pub async fn execute_tool(
     };
     if !row.enabled {
         return ToolCallResult::failure(format!("MCP 服务器 {server_id} 已停用"));
+    }
+
+    if server_id == crate::memory::BUILTIN_MEMORY_SERVER_ID {
+        // 内置记忆库在进程内执行，不经过 MCP 连接。
+        let outcome = tokio::time::timeout(
+            TOOL_TIMEOUT,
+            crate::memory::builtin_mcp::execute(
+                &state.memory,
+                &state.db,
+                context,
+                &tool_name,
+                &arguments,
+            ),
+        )
+        .await;
+        return match outcome {
+            Ok(Ok(text)) => ToolCallResult::success(truncate_tool_result(text)),
+            Ok(Err(message)) => ToolCallResult::failure(format!("工具执行失败: {message}")),
+            Err(_) => {
+                ToolCallResult::failure(format!("工具执行超时（{} 秒）", TOOL_TIMEOUT.as_secs()))
+            }
+        };
     }
 
     let outcome = tokio::time::timeout(
@@ -105,7 +128,54 @@ mod tests {
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
+            memory: crate::memory::MemoryService::new(std::env::temp_dir()),
             data_dir: std::path::PathBuf::from("."),
+        }
+    }
+
+    fn memory_context() -> crate::memory::models::MemoryTurnContext {
+        crate::memory::models::MemoryTurnContext {
+            conversation_id: "conv-1".into(),
+            user_node_id: None,
+            user_content: String::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// 内置记忆工具需要一个使用假向量模型的 MemoryService，且不联网。
+    fn memory_state(temp: &tempfile::TempDir) -> AppState {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                migration::run_migrations(conn)?;
+                Ok(())
+            })
+            .expect("迁移失败");
+        let data_dir = temp.path().join("data");
+        std::fs::create_dir_all(&data_dir).expect("数据目录创建失败");
+        AppState {
+            db: database,
+            temp_sessions: TempSessionStore::new(),
+            generation: GenerationRegistry::new(),
+            secrets: SecretStore::new(),
+            approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
+            mcp: crate::mcp::McpManager::new(),
+            compaction_cache: crate::llm::compaction::CompactionCache::new(),
+            memory: crate::memory::MemoryService::with_embedder(
+                data_dir,
+                std::sync::Arc::new(crate::memory::embedder::FakeEmbedder::new(8)),
+            ),
+            data_dir: temp.path().to_path_buf(),
+        }
+    }
+
+    fn memory_call(tool_name: &str, arguments_json: &str) -> ToolCallRequest {
+        ToolCallRequest {
+            id: "call_memory".into(),
+            server_id: crate::memory::BUILTIN_MEMORY_SERVER_ID.into(),
+            tool_name: tool_name.into(),
+            model_name: format!("builtin-memory__{tool_name}"),
+            arguments_json: arguments_json.into(),
         }
     }
 
@@ -132,6 +202,7 @@ mod tests {
         enable_echo(&state);
         let result = execute_tool(
             &state,
+            &memory_context(),
             &ToolRegistry::default(),
             &echo_call(r#"{"text":"hi"}"#),
         )
@@ -145,13 +216,19 @@ mod tests {
     async fn invalid_arguments_and_unknown_server_are_failures() {
         let state = test_state();
         enable_echo(&state);
-        let result = execute_tool(&state, &ToolRegistry::default(), &echo_call("not-json")).await;
+        let result = execute_tool(
+            &state,
+            &memory_context(),
+            &ToolRegistry::default(),
+            &echo_call("not-json"),
+        )
+        .await;
         assert!(result.is_error);
         assert!(result.content.contains("JSON"));
 
         let mut call = echo_call("{}");
         call.server_id = "missing".into();
-        let result = execute_tool(&state, &ToolRegistry::default(), &call).await;
+        let result = execute_tool(&state, &memory_context(), &ToolRegistry::default(), &call).await;
         assert!(result.is_error);
         assert!(result.content.contains("不存在"));
     }
@@ -161,6 +238,7 @@ mod tests {
         let state = test_state();
         let result = execute_tool(
             &state,
+            &memory_context(),
             &ToolRegistry::default(),
             &echo_call(r#"{"text":"hi"}"#),
         )
@@ -175,9 +253,81 @@ mod tests {
         let mut call = echo_call("{}");
         call.server_id = String::new();
         call.tool_name = String::new();
-        let result = execute_tool(&state, &ToolRegistry::default(), &call).await;
+        let result = execute_tool(&state, &memory_context(), &ToolRegistry::default(), &call).await;
         assert!(result.is_error);
         assert!(result.content.contains("未知工具"));
+    }
+
+    #[tokio::test]
+    async fn builtin_memory_tools_execute_in_process() {
+        let temp = tempfile::tempdir().expect("临时目录创建失败");
+        let state = memory_state(&temp);
+        let context = crate::memory::models::MemoryTurnContext {
+            conversation_id: "conv-1".into(),
+            user_node_id: Some("node-1".into()),
+            user_content: "记住我每周三打羽毛球".into(),
+            attachments: Vec::new(),
+        };
+
+        let added = execute_tool(
+            &state,
+            &context,
+            &ToolRegistry::default(),
+            &memory_call("add_memory", r#"{"content":"用户每周三晚上打羽毛球"}"#),
+        )
+        .await;
+        assert!(added.ok, "{}", added.content);
+        let added_json: serde_json::Value =
+            serde_json::from_str(&added.content).expect("新增结果应为 JSON");
+        assert_eq!(added_json["event"], "ADD");
+        let id = added_json["id"].as_str().expect("应返回 id").to_string();
+
+        let searched = execute_tool(
+            &state,
+            &context,
+            &ToolRegistry::default(),
+            &memory_call("search_memory", r#"{"query":"用户每周三晚上打羽毛球"}"#),
+        )
+        .await;
+        assert!(searched.ok, "{}", searched.content);
+        let searched_json: serde_json::Value =
+            serde_json::from_str(&searched.content).expect("检索结果应为 JSON");
+        let results = searched_json["results"].as_array().expect("应有 results");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["id"], id);
+
+        let deleted = execute_tool(
+            &state,
+            &context,
+            &ToolRegistry::default(),
+            &memory_call("delete_memory", &format!(r#"{{"id":"{id}"}}"#)),
+        )
+        .await;
+        assert!(deleted.ok, "{}", deleted.content);
+        let deleted_json: serde_json::Value =
+            serde_json::from_str(&deleted.content).expect("删除结果应为 JSON");
+        assert_eq!(deleted_json["event"], "DELETE");
+        assert_eq!(deleted_json["id"], id);
+    }
+
+    #[tokio::test]
+    async fn disabled_builtin_memory_is_a_failure() {
+        let temp = tempfile::tempdir().expect("临时目录创建失败");
+        let state = memory_state(&temp);
+        state
+            .db
+            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-memory", false))
+            .expect("停用内置记忆库失败");
+
+        let result = execute_tool(
+            &state,
+            &memory_context(),
+            &ToolRegistry::default(),
+            &memory_call("search_memory", r#"{"query":"任意"}"#),
+        )
+        .await;
+        assert!(result.is_error);
+        assert!(result.content.contains("已停用"));
     }
 
     #[test]

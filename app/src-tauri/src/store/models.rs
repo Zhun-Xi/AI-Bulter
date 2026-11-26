@@ -131,6 +131,18 @@ pub struct ToolCallView {
     pub result_preview: Option<String>,
     #[serde(default)]
     pub error_message: Option<String>,
+    /// 审批卡与历史回放共用的内容摘要（如「删除记忆：用户不吃香菜」）。
+    ///
+    /// 审批发起时写入并随节点持久化，因此重新打开会话也能显示人类可读文案，
+    /// 不会退化成裸 UUID。
+    #[serde(default)]
+    pub approval_summary: Option<String>,
+    /// 发起审批的时刻；无审批的工具为 `None`。
+    #[serde(default)]
+    pub approval_requested_at: Option<i64>,
+    /// 审批得到决策的时刻（允许或拒绝）；用于把审批等待从执行耗时里剔除。
+    #[serde(default)]
+    pub approval_resolved_at: Option<i64>,
     #[serde(default)]
     pub started_at: i64,
     #[serde(default)]
@@ -148,6 +160,9 @@ pub struct ToolApprovalRequest {
     pub server_id: String,
     pub tool_name: String,
     pub arguments_json: String,
+    /// 审批卡展示用摘要（如删除记忆的内容），不参与执行。
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -157,6 +172,9 @@ pub struct ConversationAttachment {
     pub name: String,
     /// 提取后的纯文本；权威副本随用户节点持久化。
     pub text: String,
+    /// 上传时的本地绝对路径；仅用于复制原始依据，不进入请求正文。
+    #[serde(default)]
+    pub source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -431,6 +449,9 @@ mod tests {
             status: ToolCallStatus::AwaitingApproval,
             result_preview: None,
             error_message: None,
+            approval_summary: Some("删除记忆：用户不吃香菜".into()),
+            approval_requested_at: Some(12),
+            approval_resolved_at: Some(15),
             started_at: 10,
             finished_at: Some(20),
         };
@@ -442,6 +463,21 @@ mod tests {
         assert_eq!(value["status"], "awaiting_approval");
         assert_eq!(value["startedAt"], 10);
         assert_eq!(value["finishedAt"], 20);
+        assert_eq!(value["approvalSummary"], "删除记忆：用户不吃香菜");
+        assert_eq!(value["approvalRequestedAt"], 12);
+        assert_eq!(value["approvalResolvedAt"], 15);
+    }
+
+    #[test]
+    fn old_tool_call_view_without_approval_fields_still_deserializes() {
+        // 旧节点 JSON 没有审批相关字段，必须能按默认值读取，否则历史会话打不开。
+        let raw = r#"{"id":"call_1","serverId":"builtin-echo","toolName":"echo",
+            "modelName":"builtin-echo__echo","argumentsJson":"{}","status":"success",
+            "resultPreview":null,"errorMessage":null,"startedAt":1,"finishedAt":2}"#;
+        let view: ToolCallView = serde_json::from_str(raw).expect("旧节点应可反序列化");
+        assert_eq!(view.approval_summary, None);
+        assert_eq!(view.approval_requested_at, None);
+        assert_eq!(view.approval_resolved_at, None);
     }
 
     #[test]
@@ -468,6 +504,7 @@ mod tests {
                 server_id: "builtin-echo".into(),
                 tool_name: "echo".into(),
                 arguments_json: "{}".into(),
+                summary: None,
             }),
             active_request_id: Some("r1".into()),
         };

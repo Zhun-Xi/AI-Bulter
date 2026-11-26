@@ -26,6 +26,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+hex = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -51,6 +53,15 @@ zip = { version = "9.8", default-features = false, features = ["deflate-flate2"]
 pdf-extract = "0.12"
 hayro = "0.9"
 tempfile = "3"
+
+# 本地跨端向量模型：只启用 ONNX CPU 推理与 rustls TLS，关闭图像/GPU 等无关特性。
+# 不使用 hf-hub：模型文件由 memory::embedder 通过 reqwest 自行下载，规避镜像 HEAD/Content-Range 兼容问题。
+# tokenizers 要求 onig 或 fancy-regex 二选一，选纯 Rust 的 fancy-regex（不引入 onig）。
+fastembed = { version = "7.8", default-features = false, features = [
+    "onnx",
+    "ort-download-binaries-rustls-tls",
+    "fancy-regex",
+] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

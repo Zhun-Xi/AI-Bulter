@@ -30,6 +30,12 @@ export interface ToolCallView {
   status: ToolCallStatus;
   resultPreview: string | null;
   errorMessage: string | null;
+  /** 审批卡与历史回放共用的内容摘要；随节点持久化，回放时仍可见。 */
+  approvalSummary?: string | null;
+  /** 发起审批的时刻；无审批为 null。 */
+  approvalRequestedAt?: number | null;
+  /** 审批决策时刻；用于把审批等待从执行耗时中剔除。 */
+  approvalResolvedAt?: number | null;
   startedAt: number;
   finishedAt: number | null;
 }
@@ -42,6 +48,8 @@ export interface ToolApprovalRequest {
   serverId: string;
   toolName: string;
   argumentsJson: string;
+  /** 审批卡展示用的内容摘要（如「删除记忆：用户不吃香菜」）；无摘要时为 null。 */
+  summary?: string | null;
 }
 
 export type ToolApprovalDecision = "allow_once" | "always_allow" | "deny";
@@ -50,6 +58,8 @@ export type ToolApprovalDecision = "allow_once" | "always_allow" | "deny";
 export interface ConversationAttachment {
   name: string;
   text: string;
+  /** 上传时的本地绝对路径；仅用于复制原始依据，不进入请求正文。 */
+  sourcePath?: string | null;
 }
 
 /** 本地文件提取结果，供发送前暂存。 */
@@ -57,6 +67,8 @@ export interface UploadedDocument {
   name: string;
   text: string;
   warnings: string[];
+  /** 桌面端返回的源文件绝对路径；浏览器预览为 null。 */
+  sourcePath?: string | null;
 }
 
 /** 一次文件选择/拖拽的结果；单个文件失败不影响其他文件。 */
@@ -262,6 +274,8 @@ export type ChatStreamEvent =
       serverId: string;
       toolName: string;
       argumentsJson: string;
+      /** 审批卡展示用的内容摘要；无摘要时为 null 或缺省。 */
+      summary?: string | null;
     }
   | {
       type: "toolCallFinished";
@@ -279,3 +293,149 @@ export type ChatStreamEvent =
       toolCalls: ToolCallView[];
     }
   | { type: "error"; message: string };
+
+/** 记忆分类，与后端 `MemoryCategory` 一致。 */
+export type MemoryCategory =
+  | "profile"
+  | "preference"
+  | "plan"
+  | "procedure"
+  | "fact"
+  | "other";
+
+/** 记忆来源，与后端 `MemorySource` 一致。 */
+export type MemorySource = "dialog" | "document" | "manual" | "agent";
+
+export type MemoryStatus = "active" | "archived";
+
+export type MemoryHistoryEvent = "ADD" | "UPDATE" | "DELETE" | "ARCHIVE" | "RESTORE";
+
+/** 向量模型状态，与后端 `MemoryEmbeddingState` 一致。 */
+export type MemoryEmbeddingState = "notLoaded" | "loading" | "ready" | "failed";
+
+/** 记忆摘要中的证据引用。 */
+export interface MemoryEvidenceRef {
+  evidenceId: string;
+  dir: string;
+  promptExcerpt: string;
+  files: string[];
+  status: MemoryStatus;
+  createdAt: number;
+}
+
+/** 证据详情：在摘要基础上补充 `用户提示词.md` 全文。 */
+export interface MemoryEvidenceDetail extends MemoryEvidenceRef {
+  userPrompt: string;
+}
+
+export interface MemoryRecord {
+  id: string;
+  content: string;
+  category: MemoryCategory;
+  source: MemorySource;
+  sourceConversationId: string | null;
+  sourceConversationTitle: string | null;
+  sourceNodeId: string | null;
+  sourceExcerpt: string | null;
+  status: MemoryStatus;
+  evidence: MemoryEvidenceRef[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemorySearchHit {
+  memory: MemoryRecord;
+  score: number;
+}
+
+export interface MemoryHistoryEntry {
+  id: string;
+  memoryId: string;
+  event: MemoryHistoryEvent;
+  oldContent: string | null;
+  newContent: string | null;
+  source: string | null;
+  createdAt: number;
+}
+
+export interface MemoryDetail {
+  memory: MemoryRecord;
+  history: MemoryHistoryEntry[];
+  evidence: MemoryEvidenceDetail[];
+}
+
+/** 原始依据目录占用快照。 */
+export interface MemoryEvidenceUsage {
+  bytes: number;
+  files: number;
+  records: number;
+}
+
+export interface MemoryStats {
+  total: number;
+  active: number;
+  archived: number;
+  addedThisWeek: number;
+  lastUpdatedAt: number | null;
+}
+
+/** 原始依据保存策略：全存 / 全不存 / 交给 AI 判断。 */
+export type MemoryEvidencePolicy = "all" | "none" | "ai";
+
+export interface MemorySettings {
+  autoRecallEnabled: boolean;
+  evidencePolicy: MemoryEvidencePolicy;
+}
+
+/** 向量模型阶段：与 state 正交，loading 里还要区分下载与构建会话。 */
+export type MemoryEmbeddingPhase = "idle" | "downloading" | "loading";
+
+export interface MemoryEmbeddingStatus {
+  state: MemoryEmbeddingState;
+  model: string;
+  dim: number;
+  cacheDir: string;
+  error: string | null;
+  /** 模型文件是否已全部缓存到本地。 */
+  cacheReady: boolean;
+  phase: MemoryEmbeddingPhase;
+  /** 已完成下载的文件数。 */
+  filesDone: number;
+  /** 模型文件总数。 */
+  filesTotal: number;
+  /** 当前文件已下载字节数；未开始下载时为 0。 */
+  downloadedBytes: number;
+  /** 当前文件总字节数；未知时为 0。 */
+  totalBytes: number;
+  /** 当前正在下载的文件名；未下载时为 null。 */
+  currentFile: string | null;
+  /** 当前文件进度百分比 0–100；跨文件会从 100 跳回 0，UI 不应直接使用。 */
+  percent: number;
+  /** 本次下载会话累计已下载字节（跨文件单调递增）。 */
+  overallDownloadedBytes: number;
+  /** 本次下载会话需要下载的总字节。 */
+  overallTotalBytes: number;
+  /** 总进度百分比 0–100；UI 应使用它而不是 `percent`。 */
+  overallPercent: number;
+}
+
+/** 无关联记忆的证据记录清理待办项。 */
+export interface EvidenceCleanupItem {
+  id: string;
+  evidenceId: string;
+  promptExcerpt: string;
+  fileNames: string[];
+  memoryCount: number;
+  createdAt: number;
+}
+
+export interface MemoryListResult {
+  items: MemoryRecord[];
+  total: number;
+}
+
+export interface MemorySearchResult {
+  items: MemorySearchHit[];
+  /** 过门控后的真实命中数；`items` 已按 limit 截断。 */
+  total: number;
+}

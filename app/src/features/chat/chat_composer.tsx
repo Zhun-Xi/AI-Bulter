@@ -260,7 +260,11 @@ export function ChatComposer({
     }
     const content = trimmed;
     const submitted = attachments;
-    const payload = submitted.map(({ name, text }) => ({ name, text }));
+    const payload = submitted.map(({ name, text, sourcePath }) => ({
+      name,
+      text,
+      sourcePath: sourcePath ?? null,
+    }));
     // 先清空避免重复提交；失败时回填，草稿是空会话场景下的唯一副本。
     updateDraft("");
     setAttachments([]);

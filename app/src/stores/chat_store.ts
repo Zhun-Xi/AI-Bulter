@@ -210,6 +210,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       status: "awaiting_approval",
       resultPreview: null,
       errorMessage: null,
+      approvalSummary: pending.summary ?? null,
+      approvalRequestedAt: Date.now(),
+      approvalResolvedAt: null,
       startedAt: Date.now(),
       finishedAt: null,
     };
@@ -273,6 +276,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
               status: "running",
               resultPreview: null,
               errorMessage: null,
+              approvalSummary: null,
+              approvalRequestedAt: null,
+              approvalResolvedAt: null,
               startedAt: Date.now(),
               finishedAt: null,
               ...patch,
@@ -452,6 +458,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
             toolName: event.toolName,
             argumentsJson: event.argumentsJson,
             status: "awaiting_approval",
+            // 摘要随卡片一起保存，历史回放不再退化成裸 id。
+            approvalSummary: event.summary ?? null,
+            approvalRequestedAt: Date.now(),
           });
         }
         const request_id = get().request_id;
@@ -465,6 +474,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
               serverId: event.serverId,
               toolName: event.toolName,
               argumentsJson: event.argumentsJson,
+              summary: event.summary ?? null,
             },
           });
         }
@@ -477,6 +487,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
             status: event.status,
             resultPreview: event.resultPreview,
             errorMessage: event.errorMessage,
+            // 审批决策时刻：卡片据此把等待时间从执行耗时里剔除。
+            approvalResolvedAt:
+              get().pending_approval?.toolCallId === event.toolCallId
+                ? Date.now()
+                : undefined,
             finishedAt: Date.now(),
           });
         }

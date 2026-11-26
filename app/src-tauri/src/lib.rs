@@ -6,6 +6,7 @@ pub mod error;
 pub mod ingest;
 pub mod llm;
 pub mod mcp;
+pub mod memory;
 pub mod paths;
 pub mod schedule;
 pub mod session;
@@ -33,6 +34,8 @@ pub struct AppState {
     pub mcp: McpManager,
     /// 摘要压缩缓存：只存内存，进程重启自然丢失。
     pub compaction_cache: CompactionCache,
+    /// 记忆库业务服务；向量模型按需懒加载。
+    pub memory: crate::memory::MemoryService,
     pub data_dir: PathBuf,
 }
 
@@ -83,6 +86,7 @@ pub fn run() {
                 approvals: ApprovalRegistry::new(),
                 mcp: McpManager::new(),
                 compaction_cache: CompactionCache::new(),
+                memory: crate::memory::MemoryService::new(data_dir.clone()),
                 data_dir,
             });
             Ok(())
@@ -123,6 +127,22 @@ pub fn run() {
             commands::model_config::set_default_model_config,
             commands::model_config::get_effective_model_config,
             commands::model_config::test_model_config,
+            commands::memory::list_memories,
+            commands::memory::search_memories,
+            commands::memory::get_memory,
+            commands::memory::create_memory,
+            commands::memory::update_memory,
+            commands::memory::set_memory_status,
+            commands::memory::delete_memory,
+            commands::memory::get_memory_stats,
+            commands::memory::get_memory_evidence_usage,
+            commands::memory::get_memory_settings,
+            commands::memory::save_memory_settings,
+            commands::memory::get_memory_embedding_status,
+            commands::memory::load_memory_embedding,
+            commands::memory::open_evidence_folder,
+            commands::memory::list_pending_evidence_cleanups,
+            commands::memory::resolve_evidence_cleanup,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

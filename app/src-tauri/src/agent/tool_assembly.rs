@@ -26,6 +26,11 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
     let mut definitions = Vec::new();
     let mut builtin_echo_enabled = false;
     for row in rows.iter().filter(|row| row.enabled) {
+        if row.id == crate::memory::BUILTIN_MEMORY_SERVER_ID {
+            // 内置记忆库使用进程内定义（含精确参数 Schema），不连接 MCP。
+            definitions.extend(crate::memory::builtin_mcp::tool_definitions());
+            continue;
+        }
         if row.id == BUILTIN_ECHO_SERVER_ID {
             // 内置 Echo 使用进程内定义（含精确参数 Schema），不走 MCP 目录。
             builtin_echo_enabled = true;
@@ -97,13 +102,22 @@ mod tests {
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
+            memory: crate::memory::MemoryService::new(std::env::temp_dir()),
             data_dir: std::path::PathBuf::from("."),
         }
+    }
+
+    fn disable_builtin_memory(state: &AppState) {
+        state
+            .db
+            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-memory", false))
+            .expect("停用内置记忆库失败");
     }
 
     #[tokio::test]
     async fn disabled_builtin_echo_is_not_exposed() {
         let state = test_state();
+        disable_builtin_memory(&state);
         let registry = build_tool_registry(&state).await;
         assert!(registry.is_empty());
     }
@@ -111,6 +125,7 @@ mod tests {
     #[tokio::test]
     async fn enabled_builtin_echo_uses_process_definition() {
         let state = test_state();
+        disable_builtin_memory(&state);
         state
             .db
             .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
@@ -127,6 +142,48 @@ mod tests {
             "string"
         );
         assert_eq!(registry.specs()[0].name, "builtin-echo__echo");
+    }
+
+    #[tokio::test]
+    async fn builtin_memory_tools_are_registered_by_default() {
+        let state = test_state();
+        let registry = build_tool_registry(&state).await;
+
+        assert_eq!(registry.all_definitions().len(), 6);
+        for tool in [
+            "search_memory",
+            "list_memories",
+            "search_evidence",
+            "add_memory",
+            "update_memory",
+            "delete_memory",
+        ] {
+            let model_name = format!("builtin-memory__{tool}");
+            let definition = registry
+                .find_by_model_name(&model_name)
+                .unwrap_or_else(|| panic!("应暴露 {model_name}"));
+            assert_eq!(definition.source, ToolSource::Builtin);
+            assert_eq!(definition.server_id, "builtin-memory");
+        }
+        assert!(registry
+            .all_definitions()
+            .iter()
+            .all(|definition| definition.parameters["additionalProperties"] == false));
+    }
+
+    #[tokio::test]
+    async fn disabled_builtin_memory_is_not_registered() {
+        let state = test_state();
+        disable_builtin_memory(&state);
+
+        let registry = build_tool_registry(&state).await;
+        assert!(registry
+            .all_definitions()
+            .iter()
+            .all(|definition| definition.server_id != "builtin-memory"));
+        assert!(registry
+            .find_by_model_name("builtin-memory__search_memory")
+            .is_none());
     }
 
     fn server_row() -> McpServerRow {

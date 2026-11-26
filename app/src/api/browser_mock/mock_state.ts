@@ -6,6 +6,10 @@ import type {
   ConversationNode,
   ConversationSummary,
   McpServerView,
+  MemoryHistoryEntry,
+  MemoryRecord,
+  MemorySettings,
+  MemoryStatus,
   ModelConfigView,
   ModelReasoningEffort,
   ModelSetting,
@@ -18,6 +22,8 @@ export const DEFAULT_CONVERSATION_TITLE = "新会话";
 export const TEMP_ID_PREFIX = "tmp_";
 export const BUILTIN_ECHO_SERVER_ID = "builtin-echo";
 export const BUILTIN_ECHO_SERVER_NAME = "内置 Echo（联调）";
+export const BUILTIN_MEMORY_SERVER_ID = "builtin-memory";
+export const BUILTIN_MEMORY_SERVER_NAME = "内置记忆库";
 
 export type MockArgs = Record<string, unknown>;
 export type MockHandler = (args: MockArgs) => unknown;
@@ -40,13 +46,47 @@ export interface MockConversationRecord {
 
 type MockToolApprovalPolicy = "allow" | "deny";
 
+/** 原始依据记录；mock 只保存提示词摘要与文件元数据，不落真实文件。 */
+export interface MockMemoryEvidence {
+  id: string;
+  dir: string;
+  promptHash: string;
+  promptExcerpt: string;
+  prompt: string;
+  files: { name: string; hash: string; size: number }[];
+  status: MemoryStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MockMemoryEvidenceLink {
+  memoryId: string;
+  evidenceId: string;
+  usedFiles: string[];
+  createdAt: number;
+}
+
+export interface MockMemoryEvidenceCleanup {
+  id: string;
+  evidenceId: string;
+  status: "pending" | "deleted" | "archived";
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
 interface MockDatabase {
-  version: 1;
+  version: 3;
   conversations: MockConversationRecord[];
   folders: ConversationFolder[];
   model_configs: ModelConfigView[];
   mcp_servers: McpServerView[];
   tool_approval_rules: Record<string, MockToolApprovalPolicy>;
+  memories: MemoryRecord[];
+  memory_evidence: MockMemoryEvidence[];
+  memory_evidence_link: MockMemoryEvidenceLink[];
+  memory_history: MemoryHistoryEntry[];
+  memory_evidence_cleanup: MockMemoryEvidenceCleanup[];
+  memory_settings: MemorySettings;
 }
 
 export function createMockError(code: string, message: string): MockErrorPayload {
@@ -104,6 +144,52 @@ export function createBuiltinEchoServer(now = Date.now()): McpServerView {
   };
 }
 
+/** 与后端 `0009_memory.sql` 一致：内置记忆库随迁移预置且默认启用。 */
+export function createBuiltinMemoryServer(now = Date.now()): McpServerView {
+  return {
+    id: BUILTIN_MEMORY_SERVER_ID,
+    name: BUILTIN_MEMORY_SERVER_NAME,
+    transport: { kind: "builtin", provider: "memory" },
+    enabled: true,
+    isBuiltin: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** `delete_memory` 强制逐次审批，不预置规则。 */
+const BUILTIN_MEMORY_ALLOW_TOOLS = [
+  "search_memory",
+  "list_memories",
+  "search_evidence",
+  "add_memory",
+  "update_memory",
+] as const;
+
+/** 补齐 5 条默认放行规则；已有规则（含用户改成的 deny）保持不变。 */
+function ensureBuiltinMemoryApprovalRules(
+  rules: Record<string, MockToolApprovalPolicy>,
+): boolean {
+  let changed = false;
+  for (const tool of BUILTIN_MEMORY_ALLOW_TOOLS) {
+    const key = `${BUILTIN_MEMORY_SERVER_ID}__${tool}`;
+    if (!(key in rules)) {
+      rules[key] = "allow";
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function createDefaultMemorySettings(): MemorySettings {
+  return { autoRecallEnabled: true, evidencePolicy: "all" };
+}
+
+/** v1/v2 数据没有 `evidencePolicy`；读到未知值时退回默认「全存」。 */
+function isEvidencePolicy(value: unknown): value is MemorySettings["evidencePolicy"] {
+  return value === "all" || value === "none" || value === "ai";
+}
+
 let database_cache: MockDatabase | null = null;
 
 function buildSeedDatabase(): MockDatabase {
@@ -134,7 +220,7 @@ function buildSeedDatabase(): MockDatabase {
     parentId: question_node.id,
     role: "assistant",
     content:
-      "AI-Bulter 是一个以对话为核心的个人助手原型：会话以节点树保存，任意一条消息都能编辑或重新生成；后续阶段会逐步接入记忆库、日程与外部渠道。当前阶段先打磨界面和节点级会话内核。",
+      "AI-Bulter 是一个以对话为核心的个人助手：会话以节点树保存，任意一条消息都能编辑或重新生成；内置记忆库可以让 AI 在对话中记住你的偏好与事实，日程与外部渠道仍在规划中。",
     reasoningContent: "",
     status: "complete",
     errorMessage: null,
@@ -168,13 +254,22 @@ function buildSeedDatabase(): MockDatabase {
   };
   refreshConversationSummary(first_conversation);
 
+  const tool_approval_rules: Record<string, MockToolApprovalPolicy> = {};
+  ensureBuiltinMemoryApprovalRules(tool_approval_rules);
+
   return {
-    version: 1,
+    version: 3,
     conversations: [first_conversation],
     folders: [],
     model_configs: [],
-    mcp_servers: [createBuiltinEchoServer(now)],
-    tool_approval_rules: {},
+    mcp_servers: [createBuiltinEchoServer(now), createBuiltinMemoryServer(now)],
+    tool_approval_rules,
+    memories: [],
+    memory_evidence: [],
+    memory_evidence_link: [],
+    memory_history: [],
+    memory_evidence_cleanup: [],
+    memory_settings: createDefaultMemorySettings(),
   };
 }
 
@@ -228,6 +323,18 @@ function sanitizeModelSettings(
   return settings;
 }
 
+/** v1 没有记忆字段；v2 也补齐可能缺失的可选字段。 */
+function normalizeMemoryRecord(record: MemoryRecord): MemoryRecord {
+  return {
+    ...record,
+    sourceConversationId: record.sourceConversationId ?? null,
+    sourceConversationTitle: record.sourceConversationTitle ?? null,
+    sourceNodeId: record.sourceNodeId ?? null,
+    sourceExcerpt: record.sourceExcerpt ?? null,
+    evidence: Array.isArray(record.evidence) ? record.evidence : [],
+  };
+}
+
 function readStoredDatabase(): MockDatabase | null {
   try {
     const raw = window.localStorage.getItem(MOCK_STORAGE_KEY);
@@ -235,7 +342,12 @@ function readStoredDatabase(): MockDatabase | null {
       return null;
     }
     const parsed = JSON.parse(raw) as Partial<MockDatabase>;
-    if (parsed.version !== 1 || !Array.isArray(parsed.conversations) || !Array.isArray(parsed.model_configs)) {
+    const raw_version = (parsed as { version?: unknown }).version;
+    if (
+      (raw_version !== 1 && raw_version !== 2 && raw_version !== 3) ||
+      !Array.isArray(parsed.conversations) ||
+      !Array.isArray(parsed.model_configs)
+    ) {
       return null;
     }
     const model_configs: ModelConfigView[] = parsed.model_configs.map((config) => {
@@ -262,7 +374,18 @@ function readStoredDatabase(): MockDatabase | null {
         typeof config.modelSettings !== "object" ||
         !Array.isArray(config.extraParams),
     );
+    const memory_fields_present =
+      Array.isArray(parsed.memories) &&
+      Array.isArray(parsed.memory_evidence) &&
+      Array.isArray(parsed.memory_evidence_link) &&
+      Array.isArray(parsed.memory_history) &&
+      Array.isArray(parsed.memory_evidence_cleanup) &&
+      Boolean(parsed.memory_settings) &&
+      typeof parsed.memory_settings?.autoRecallEnabled === "boolean" &&
+      isEvidencePolicy(parsed.memory_settings?.evidencePolicy);
     const needs_defaults =
+      raw_version !== 3 ||
+      !memory_fields_present ||
       !Array.isArray(parsed.mcp_servers) ||
       !parsed.tool_approval_rules ||
       model_configs_need_defaults;
@@ -276,16 +399,37 @@ function readStoredDatabase(): MockDatabase | null {
         attachments: Array.isArray(node.attachments) ? node.attachments : [],
       })),
     }));
+    const memory_settings: MemorySettings = {
+      autoRecallEnabled:
+        typeof parsed.memory_settings?.autoRecallEnabled === "boolean"
+          ? parsed.memory_settings.autoRecallEnabled
+          : true,
+      evidencePolicy: isEvidencePolicy(parsed.memory_settings?.evidencePolicy)
+        ? parsed.memory_settings.evidencePolicy
+        : "all",
+    };
     const database: MockDatabase = {
-      version: 1,
+      version: 3,
       conversations,
       folders: Array.isArray(parsed.folders) ? parsed.folders : [],
       model_configs,
       mcp_servers: Array.isArray(parsed.mcp_servers) ? parsed.mcp_servers : [],
       tool_approval_rules: sanitizeApprovalRules(parsed.tool_approval_rules),
+      memories: (Array.isArray(parsed.memories) ? parsed.memories : []).map(
+        normalizeMemoryRecord,
+      ),
+      memory_evidence: Array.isArray(parsed.memory_evidence) ? parsed.memory_evidence : [],
+      memory_evidence_link: Array.isArray(parsed.memory_evidence_link)
+        ? parsed.memory_evidence_link
+        : [],
+      memory_history: Array.isArray(parsed.memory_history) ? parsed.memory_history : [],
+      memory_evidence_cleanup: Array.isArray(parsed.memory_evidence_cleanup)
+        ? parsed.memory_evidence_cleanup
+        : [],
+      memory_settings,
     };
     if (needs_defaults) {
-      // 旧数据缺 MCP 字段：补默认值后立即写回，与迁移预置保持一致。
+      // v1 数据补齐记忆集合与默认设置后立即写回；不丢已有会话与配置。
       writeStoredDatabase(database);
     }
     return database;
@@ -324,10 +468,11 @@ export function loadMockDatabase(): MockDatabase {
 }
 
 /**
- * 载入本地数据时做三件事：
+ * 载入本地数据时做四件事：
  * 1. 丢弃没有任何节点的空会话（空会话不应落库）；
  * 2. 把上次刷新/关闭时残留的流式节点标记为中断，工具调用同步标记为取消；
- * 3. 补齐内置 Echo 条目，保证任一版本数据都有与后端一致的预置项。
+ * 3. 补齐内置 Echo 与内置记忆库条目，保证任一版本数据都有与后端一致的预置项；
+ * 4. 补齐内置记忆库的 5 条默认放行审批规则（不覆盖用户已有的 deny）。
  */
 function repairStoredDatabase(database: MockDatabase): MockDatabase {
   let changed = false;
@@ -367,6 +512,13 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
   let mcp_servers = database.mcp_servers;
   if (!mcp_servers.some((server) => server.id === BUILTIN_ECHO_SERVER_ID)) {
     mcp_servers = [createBuiltinEchoServer(), ...mcp_servers];
+    changed = true;
+  }
+  if (!mcp_servers.some((server) => server.id === BUILTIN_MEMORY_SERVER_ID)) {
+    mcp_servers = [...mcp_servers, createBuiltinMemoryServer()];
+    changed = true;
+  }
+  if (ensureBuiltinMemoryApprovalRules(database.tool_approval_rules)) {
     changed = true;
   }
 

@@ -5,6 +5,7 @@ import { useBreakpoint } from "@/shared/lib/use_breakpoint";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
+import { EvidenceCleanupDialog } from "@/features/memory/evidence_cleanup_dialog";
 import { Sidebar } from "./sidebar";
 
 /**
@@ -94,6 +95,8 @@ export function AppShell() {
       <div className="flex min-w-0 flex-1 flex-col bg-bg">
         <Outlet />
       </div>
+
+      <EvidenceCleanupDialog />
 
       {is_overlay_open ? (
         <div className="fixed inset-0 z-40">

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Brain, ChevronRight, FileText } from "lucide-react";
+import { Brain, ChevronRight, FileText, RefreshCw } from "lucide-react";
 import type {
   ConversationNode,
   ToolApprovalDecision,
   ToolApprovalRequest,
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { formatGenerationError } from "@/shared/lib/generation_error";
+import { Button } from "@/shared/ui/button";
 import { MarkdownContent } from "@/shared/ui/markdown_content";
 import { BranchSwitcher } from "./branch_switcher";
 import { MessageActions } from "./message_actions";
@@ -19,6 +21,8 @@ export interface MessageItemProps {
   model_selection: ChatModelSelection;
   pending_approval: ToolApprovalRequest | null;
   on_resolve_approval: (decision: ToolApprovalDecision) => Promise<boolean>;
+  /** 仅助手消息生成失败时注入，走现有的重新生成分支逻辑。 */
+  on_retry?: () => void;
 }
 
 /** 单条消息：内容块 + 标签 + 工具卡片 + 分支切换 + 悬浮操作区。 */
@@ -28,6 +32,7 @@ export function MessageItem({
   model_selection,
   pending_approval,
   on_resolve_approval,
+  on_retry,
 }: MessageItemProps) {
   const is_user = node.role === "user";
   const is_assistant = node.role === "assistant";
@@ -84,14 +89,28 @@ export function MessageItem({
             <EmptyContentLabel node={node} has_reasoning={has_reasoning} />
           )}
           {has_error_message ? (
-            <p
-              className={cn(
-                "whitespace-pre-wrap break-words text-[12.5px] text-danger",
-                has_content && "mt-1.5",
-              )}
-            >
-              {node.errorMessage}
-            </p>
+            <div className={cn("flex flex-col gap-1.5", has_content && "mt-1.5")}>
+              <p
+                title={node.errorMessage ?? undefined}
+                className="whitespace-pre-wrap break-words text-[12.5px] text-danger"
+              >
+                {formatGenerationError(node.errorMessage)}
+              </p>
+              {is_assistant && on_retry ? (
+                <div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="max-md:min-h-11"
+                    disabled={is_generating}
+                    onClick={on_retry}
+                  >
+                    <RefreshCw size={13} />
+                    重试
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           ) : null}
           {is_streaming && !(is_assistant && has_content) ? (
             <span
@@ -122,15 +141,22 @@ export function MessageItem({
         ) : null}
 
         {node.toolCalls.map((tool_call) => (
-          <ToolCallCard
-            key={tool_call.id}
-            tool_call={tool_call}
-            on_resolve_approval={
-              pending_approval?.toolCallId === tool_call.id
-                ? on_resolve_approval
-                : undefined
-            }
-          />
+          // data 属性供 MessageList 定位审批卡并滚动到完整可见。
+          <div key={tool_call.id} data-tool-call-id={tool_call.id}>
+            <ToolCallCard
+              tool_call={tool_call}
+              on_resolve_approval={
+                pending_approval?.toolCallId === tool_call.id
+                  ? on_resolve_approval
+                  : undefined
+              }
+              approval_summary={
+                pending_approval?.toolCallId === tool_call.id
+                  ? pending_approval?.summary ?? null
+                  : null
+              }
+            />
+          </div>
         ))}
 
         <div

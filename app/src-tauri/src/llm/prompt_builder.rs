@@ -6,13 +6,20 @@
 
 use chrono::Local;
 
+use crate::memory::prompt::{MEMORY_PROMPT_VERSION, MEMORY_USAGE_PROMPT};
 use crate::store::models::{ChatRole, ConversationNode};
 
 use super::provider::ChatMessage;
 
-pub const DEFAULT_PROMPT_VERSION: &str = "phase2-v1";
+/// 系统提示词版本；与记忆规则版本保持一致，避免两处常量漂移。
+pub const DEFAULT_PROMPT_VERSION: &str = MEMORY_PROMPT_VERSION;
 
-/// 固定的身份与表达约束；日期时间与工具约定由 [`build_system_prompt`] 动态拼接。
+/// 内置记忆库停用时的替代提示：不得承诺记忆能力，并给出启用入口。
+pub const MEMORY_DISABLED_PROMPT: &str = "内置记忆库已停用：当前没有记忆检索或写入工具。\
+不要承诺「查一下记忆」或「我记住了」，也不要假装调用记忆工具；\
+用户要求记住或忘记某些内容时，告知需要在 设置 → MCP 中启用内置记忆库。";
+
+/// 固定的身份与表达约束；日期与工具约定由 [`build_system_prompt`] 动态拼接。
 pub const DEFAULT_SYSTEM_PROMPT: &str = "你是 AI-Bulter，一个服务于单用户的个人记忆型助手。\
 回答保持简洁、直接，先给结论再补充必要说明。\
 不要编造任何记忆或事实；信息不足时明确说明，并询问用户。\
@@ -25,18 +32,27 @@ const TOOL_USAGE_PROMPT: &str = "工具使用约定：\
 不要臆造工具结果，也不要假装已经调用过工具；\
 工具返回错误时据实说明，不要编造成功的输出。";
 
-/// 拼接本次请求的系统提示词：身份约束 + 当前本地日期时间 + 工具使用约定。
-pub fn build_system_prompt() -> String {
+/// 拼接本次请求的系统提示词：身份约束 + 当前本地日期 + 工具使用约定 + 记忆规则。
+///
+/// 日期只精确到天：system 前缀逐分钟变化会击穿厂商的 prompt 前缀缓存，
+/// 而「把召回移出 system」的初衷正是保持前缀稳定。日期仍保留，供相对时间换算。
+/// `memory_enabled` 决定追加记忆使用规则还是停用说明。
+pub fn build_system_prompt(memory_enabled: bool) -> String {
     let now = Local::now();
+    let memory_prompt = if memory_enabled {
+        MEMORY_USAGE_PROMPT
+    } else {
+        MEMORY_DISABLED_PROMPT
+    };
     format!(
-        "{DEFAULT_SYSTEM_PROMPT}\n\n当前本地日期时间：{}。\n\n{TOOL_USAGE_PROMPT}",
-        now.format("%Y-%m-%d %H:%M:%S %A")
+        "{DEFAULT_SYSTEM_PROMPT}\n\n当前本地日期：{}。\n\n{TOOL_USAGE_PROMPT}\n\n{memory_prompt}",
+        now.format("%Y-%m-%d %A")
     )
 }
 
 /// 无压缩装配入口：从活跃路径派生请求消息，首条固定为系统提示词。
 pub fn build_chat_messages(path_nodes: &[ConversationNode]) -> Vec<ChatMessage> {
-    build_request_messages(path_nodes)
+    build_request_messages(path_nodes, true)
 }
 
 /// 把活跃路径装配成请求消息。
@@ -44,9 +60,12 @@ pub fn build_chat_messages(path_nodes: &[ConversationNode]) -> Vec<ChatMessage> 
 /// - 普通节点直接使用 `content`；
 /// - 助手节点先展开 `generation_meta.protocol_messages`，再追加非空的最终文本；
 /// - 内容为空的普通节点跳过（流式中的占位节点不进入请求）。
-pub fn build_request_messages(path_nodes: &[ConversationNode]) -> Vec<ChatMessage> {
+pub fn build_request_messages(
+    path_nodes: &[ConversationNode],
+    memory_enabled: bool,
+) -> Vec<ChatMessage> {
     let mut messages = Vec::with_capacity(path_nodes.len() + 1);
-    messages.push(system_message());
+    messages.push(system_message(memory_enabled));
 
     for node in path_nodes {
         if node.role == ChatRole::Assistant {
@@ -93,10 +112,10 @@ fn wire_content(node: &ConversationNode) -> String {
     content
 }
 
-fn system_message() -> ChatMessage {
+fn system_message(memory_enabled: bool) -> ChatMessage {
     ChatMessage {
         role: ChatRole::System,
-        content: Some(build_system_prompt()),
+        content: Some(build_system_prompt(memory_enabled)),
         tool_calls: None,
         tool_call_id: None,
     }
@@ -196,6 +215,7 @@ mod tests {
         user.attachments = vec![ConversationAttachment {
             name: "需求.docx".into(),
             text: "正文内容".into(),
+            source_path: None,
         }];
         let messages = build_chat_messages(&[user]);
         let content = messages[1].content.as_deref().expect("应有用户消息");
@@ -210,6 +230,7 @@ mod tests {
         user.attachments = vec![ConversationAttachment {
             name: "a.txt".into(),
             text: "文件正文".into(),
+            source_path: None,
         }];
         let messages = build_chat_messages(&[user]);
         assert_eq!(messages.len(), 2);
@@ -220,9 +241,39 @@ mod tests {
     fn system_prompt_contains_datetime_and_tool_conventions() {
         let messages = build_chat_messages(&[]);
         let system = messages[0].content.as_deref().expect("应有系统提示词");
-        assert!(system.contains("当前本地日期时间"));
+        assert!(system.contains("当前本地日期"));
         assert!(system.contains("合法 JSON"));
         assert!(system.contains("不要臆造工具结果"));
+        assert!(system.contains("长期记忆使用规则"));
+        assert!(system.contains("search_memory"));
+        assert_eq!(DEFAULT_PROMPT_VERSION, "memory-v2");
+    }
+
+    #[test]
+    fn enabled_memory_prompt_contains_usage_rules_only() {
+        let system = build_system_prompt(true);
+        assert!(system.contains("长期记忆使用规则"));
+        assert!(system.contains("search_memory"));
+        assert!(!system.contains(MEMORY_DISABLED_PROMPT));
+        assert!(!system.contains("内置记忆库已停用"));
+    }
+
+    #[test]
+    fn disabled_memory_prompt_contains_settings_hint_only() {
+        let system = build_system_prompt(false);
+        assert!(system.contains("内置记忆库已停用"));
+        assert!(system.contains("设置 → MCP"));
+        assert!(!system.contains("长期记忆使用规则"));
+        assert!(!system.contains("search_memory"));
+    }
+
+    #[test]
+    fn memory_rules_precede_no_concrete_memory_content() {
+        let messages = build_chat_messages(&[node("u1", ChatRole::User, "用户对花生过敏")]);
+        let system = messages[0].content.as_deref().expect("应有系统提示词");
+        assert!(system.contains("delete_memory"));
+        assert!(!system.contains("用户对花生过敏"), "系统提示词不得包含具体记忆");
+        assert!(!system.contains("【相关长期记忆"));
     }
 
     #[test]
@@ -260,7 +311,7 @@ mod tests {
             node("u1", ChatRole::User, "问"),
             node("a1", ChatRole::Assistant, "答"),
         ];
-        let messages = build_request_messages(&nodes);
+        let messages = build_request_messages(&nodes, true);
         assert_eq!(messages.len(), 3);
         assert!(messages[2].tool_calls.is_none());
         assert!(messages[2].tool_call_id.is_none());

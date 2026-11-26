@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { AlertCircle, Menu } from "lucide-react";
-import type { ConversationAttachment, ModelConfigView } from "@/types/domain";
+import type {
+  ConversationAttachment,
+  MemoryEmbeddingStatus,
+  ModelConfigView,
+} from "@/types/domain";
+import { getMemoryEmbeddingStatus } from "@/api/memory_api";
+import {
+  describeEmbeddingProgress,
+  progressPercent,
+} from "@/shared/lib/embedding_progress";
+import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
 import { EmptyState } from "@/shared/ui/empty_state";
@@ -73,6 +83,8 @@ export function ChatPage() {
   /** 当前选择归属的会话键；用户改动时按它写回内存表。 */
   const selection_key_ref = useRef(NEW_CONVERSATION_KEY);
   const [is_branch_tree_open, setBranchTreeOpen] = useState(false);
+  const [embedding_status, setEmbeddingStatus] =
+    useState<MemoryEmbeddingStatus | null>(null);
 
   /** 选择变更的唯一出口：同时写入当前会话的内存记录。 */
   function commitSelection(next: ChatModelSelection): void {
@@ -220,6 +232,31 @@ export function ChatPage() {
     return () => window.clearInterval(timer);
   }, [is_stream_connected, is_generating, has_streaming_node, refreshSnapshot]);
 
+  // 仅在生成期间关心本地记忆模型：它可能阻塞首轮记忆检索，需要给用户进度反馈。
+  useEffect(() => {
+    if (!is_generating) {
+      setEmbeddingStatus(null);
+      return;
+    }
+    let is_cancelled = false;
+    async function refreshEmbeddingStatus(): Promise<void> {
+      try {
+        const status = await getMemoryEmbeddingStatus();
+        if (!is_cancelled) {
+          setEmbeddingStatus(status);
+        }
+      } catch {
+        // 查询失败不打扰聊天，静默保留上一次结果。
+      }
+    }
+    void refreshEmbeddingStatus();
+    const timer = window.setInterval(() => void refreshEmbeddingStatus(), 1000);
+    return () => {
+      is_cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [is_generating]);
+
   const composer_binding: ComposerBindingProps = {
     is_generating,
     on_stop: () => void stopGeneration(),
@@ -340,6 +377,16 @@ export function ChatPage() {
             style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
           >
             <div className="mx-auto w-full max-w-[780px] px-3 pb-3 pt-1 md:px-6 md:pb-5">
+              {embedding_status?.state === "loading" ? (
+                <EmbeddingProgressBanner status={embedding_status} />
+              ) : embedding_status?.state === "failed" && is_generating ? (
+                <p className="mb-2 flex items-start gap-1.5 rounded-card border border-line bg-canvas px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+                  <AlertCircle size={13} className="mt-0.5 shrink-0" />
+                  <span className="min-w-0 break-words">
+                    本地记忆模型不可用，可在记忆页重试加载
+                  </span>
+                </p>
+              ) : null}
               <ChatComposer {...composer_binding} on_send={handleSend} />
             </div>
           </div>
@@ -405,6 +452,40 @@ function ChatHero({
           on_draft_change={on_draft_change}
         />
       </div>
+    </div>
+  );
+}
+
+/** 聊天生成期间展示本地记忆模型的下载进度，不打断对话流。 */
+function EmbeddingProgressBanner({ status }: { status: MemoryEmbeddingStatus }) {
+  const percent = progressPercent(status);
+  const description = describeEmbeddingProgress(status);
+
+  return (
+    <div className="mb-2 min-w-0 rounded-card border border-line bg-canvas px-3 py-2">
+      <p className="min-w-0 break-words text-[11.5px] text-fg">
+        {status.phase === "loading"
+          ? "正在加载本地记忆模型…"
+          : `正在准备本地记忆模型 · ${percent}%`}
+      </p>
+      {status.phase === "loading" ? null : (
+        <>
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-line">
+            <div
+              // 当前文件名变化时重新挂载，避免跨文件重置产生过渡滞后。
+              key={status.currentFile ?? "idle"}
+              className={cn(
+                "h-full rounded-full bg-accent",
+                percent > 0 ? "transition-[width] duration-200" : "transition-none",
+              )}
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <p className="mt-1 min-w-0 truncate text-[10.5px] text-muted">
+            {description ?? "正在准备模型文件"}
+          </p>
+        </>
+      )}
     </div>
   );
 }

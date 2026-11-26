@@ -53,7 +53,7 @@ async function read_browser_file(file: File): Promise<UploadedDocument> {
     throw new Error("浏览器预览仅支持文本文件，桌面端可解析 Office/PDF");
   }
   const text = await file.text();
-  return { name: file.name, text, warnings: [] };
+  return { name: file.name, text, warnings: [], sourcePath: null };
 }
 
 export async function read_browser_files(files: File[]): Promise<DocumentPickResult> {

@@ -169,6 +169,7 @@ mod tests {
             server_id: "builtin-echo".to_string(),
             tool_name: "echo".to_string(),
             arguments_json: "{\"text\":\"hi\"}".to_string(),
+            summary: None,
         }
     }
 

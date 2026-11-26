@@ -1,0 +1,179 @@
+import { invokeCommand } from "@/api/transport";
+import type {
+  EvidenceCleanupItem,
+  MemoryCategory,
+  MemoryDetail,
+  MemoryEmbeddingStatus,
+  MemoryEvidencePolicy,
+  MemoryEvidenceUsage,
+  MemoryListResult,
+  MemoryRecord,
+  MemorySearchResult,
+  MemorySettings,
+  MemorySource,
+  MemoryStats,
+  MemoryStatus,
+} from "@/types/domain";
+
+/** 手动新建的结果：`created=false` 表示命中同哈希既有记忆，未新增行。 */
+export interface CreateMemoryResult {
+  memory: MemoryRecord;
+  created: boolean;
+  restored: boolean;
+  existingCategory: MemoryCategory | null;
+  categoryApplied: boolean;
+}
+
+/** 删除记忆的结果：`evidenceCleanupPending` 为本次产生的待清理证据 id。 */
+export interface DeleteMemoryResult {
+  deleted: boolean;
+  contentSummary: string;
+  evidenceCleanupPending: string[];
+}
+
+export type MemoryTimeRange = "all" | "last7" | "last30" | "older";
+
+export interface ListMemoriesParams {
+  query?: string | null;
+  category?: MemoryCategory | null;
+  source?: MemorySource | null;
+  status?: MemoryStatus | null;
+  timeRange?: MemoryTimeRange | null;
+  limit?: number | null;
+  offset?: number | null;
+}
+
+export interface SearchMemoriesParams {
+  query: string;
+  category?: MemoryCategory | null;
+  source?: MemorySource | null;
+  status?: MemoryStatus | null;
+  limit?: number | null;
+}
+
+export interface UpdateMemoryParams {
+  memoryId: string;
+  content?: string | null;
+  category?: MemoryCategory | null;
+}
+
+export interface SaveMemorySettingsParams {
+  autoRecallEnabled?: boolean | null;
+  evidencePolicy?: MemoryEvidencePolicy | null;
+}
+
+export type EvidenceCleanupAction = "delete" | "archive";
+
+/** 空串与纯空白按未传处理，与后端 `Option<String>` 归一化保持一致。 */
+function normalizeOptionalText(value: string | null | undefined): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+export function listMemories(params: ListMemoriesParams = {}): Promise<MemoryListResult> {
+  return invokeCommand<MemoryListResult>("list_memories", {
+    query: normalizeOptionalText(params.query),
+    category: normalizeOptionalText(params.category),
+    source: normalizeOptionalText(params.source),
+    status: normalizeOptionalText(params.status),
+    timeRange: normalizeOptionalText(params.timeRange),
+    limit: params.limit ?? null,
+    offset: params.offset ?? null,
+  });
+}
+
+export function searchMemories(params: SearchMemoriesParams): Promise<MemorySearchResult> {
+  return invokeCommand<MemorySearchResult>("search_memories", {
+    query: params.query,
+    category: normalizeOptionalText(params.category),
+    source: normalizeOptionalText(params.source),
+    status: normalizeOptionalText(params.status),
+    limit: params.limit ?? null,
+  });
+}
+
+export function getMemory(memory_id: string): Promise<MemoryDetail> {
+  return invokeCommand<MemoryDetail>("get_memory", { memoryId: memory_id });
+}
+
+export function createMemory(
+  content: string,
+  category?: MemoryCategory | null,
+): Promise<CreateMemoryResult> {
+  return invokeCommand<CreateMemoryResult>("create_memory", {
+    content,
+    category: normalizeOptionalText(category),
+  });
+}
+
+export function updateMemory(params: UpdateMemoryParams): Promise<MemoryRecord> {
+  return invokeCommand<MemoryRecord>("update_memory", {
+    memoryId: params.memoryId,
+    content: normalizeOptionalText(params.content),
+    category: normalizeOptionalText(params.category),
+  });
+}
+
+export function setMemoryStatus(
+  memory_id: string,
+  status: MemoryStatus,
+): Promise<MemoryRecord> {
+  return invokeCommand<MemoryRecord>("set_memory_status", {
+    memoryId: memory_id,
+    status,
+  });
+}
+
+export function deleteMemory(memory_id: string): Promise<DeleteMemoryResult> {
+  return invokeCommand<DeleteMemoryResult>("delete_memory", { memoryId: memory_id });
+}
+
+export function getMemoryStats(): Promise<MemoryStats> {
+  return invokeCommand<MemoryStats>("get_memory_stats");
+}
+
+export function getMemoryEvidenceUsage(): Promise<MemoryEvidenceUsage> {
+  return invokeCommand<MemoryEvidenceUsage>("get_memory_evidence_usage");
+}
+
+export function getMemorySettings(): Promise<MemorySettings> {
+  return invokeCommand<MemorySettings>("get_memory_settings");
+}
+
+export function saveMemorySettings(
+  params: SaveMemorySettingsParams = {},
+): Promise<MemorySettings> {
+  return invokeCommand<MemorySettings>("save_memory_settings", {
+    autoRecallEnabled: params.autoRecallEnabled ?? null,
+    evidencePolicy: params.evidencePolicy ?? null,
+  });
+}
+
+export function getMemoryEmbeddingStatus(): Promise<MemoryEmbeddingStatus> {
+  return invokeCommand<MemoryEmbeddingStatus>("get_memory_embedding_status");
+}
+
+export function loadMemoryEmbedding(): Promise<MemoryEmbeddingStatus> {
+  return invokeCommand<MemoryEmbeddingStatus>("load_memory_embedding");
+}
+
+export function openEvidenceFolder(evidence_id: string): Promise<void> {
+  return invokeCommand<void>("open_evidence_folder", { evidenceId: evidence_id });
+}
+
+export function listPendingEvidenceCleanups(): Promise<EvidenceCleanupItem[]> {
+  return invokeCommand<EvidenceCleanupItem[]>("list_pending_evidence_cleanups");
+}
+
+export function resolveEvidenceCleanup(
+  cleanup_id: string,
+  action: EvidenceCleanupAction,
+): Promise<void> {
+  return invokeCommand<void>("resolve_evidence_cleanup", {
+    cleanupId: cleanup_id,
+    action,
+  });
+}

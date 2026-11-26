@@ -188,6 +188,18 @@ function describeTransport(transport: McpTransport): string {
   return "进程内执行，不建立外部连接";
 }
 
+/** 内置服务器的能力说明；按 id / provider 区分，便于后续扩展。 */
+function describeBuiltinServer(server: McpServerView): string {
+  const provider = server.transport.kind === "builtin" ? server.transport.provider : null;
+  if (server.id === "builtin-memory" || provider === "memory") {
+    return "本地长期记忆：AI 可检索、新增、更新和删除记忆；默认启用，删除需逐次确认。";
+  }
+  if (server.id === "builtin-echo" || provider === "echo") {
+    return "联调用：原样返回文本，默认停用。";
+  }
+  return "内置工具服务器。";
+}
+
 function sortServers(servers: McpServerView[]): McpServerView[] {
   return [...servers].sort((left, right) => {
     if (left.isBuiltin !== right.isBuiltin) {
@@ -401,7 +413,7 @@ export function McpPage() {
                   {server.isBuiltin ? (
                     <p className="mt-1.5 flex items-start gap-1.5 text-[12px] text-muted">
                       <Info size={13} className="mt-0.5 shrink-0" />
-                      联调用：原样返回文本，默认停用
+                      {describeBuiltinServer(server)}
                     </p>
                   ) : null}
                 </div>

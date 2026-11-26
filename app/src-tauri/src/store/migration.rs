@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 8;
+pub const LATEST_SCHEMA_VERSION: i32 = 10;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -32,6 +32,11 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (
         8,
         include_str!("../../migrations/0008_model_settings.sql"),
+    ),
+    (9, include_str!("../../migrations/0009_memory.sql")),
+    (
+        10,
+        include_str!("../../migrations/0010_memory_history_events.sql"),
     ),
 ];
 
@@ -114,6 +119,64 @@ mod tests {
                 assert_eq!(enabled, 0, "内置 Echo 默认应停用");
                 assert_eq!(is_builtin, 1);
 
+                // 0009：记忆库表与索引。
+                for table in [
+                    "memory_evidence",
+                    "memories",
+                    "memory_evidence_link",
+                    "memory_history",
+                    "memory_evidence_cleanup",
+                ] {
+                    assert!(table_exists(conn, table), "表 {table} 不存在");
+                }
+                for index in [
+                    "idx_memory_evidence_prompt",
+                    "idx_memories_hash",
+                    "idx_memories_status_updated",
+                    "idx_memories_category",
+                    "idx_memories_source",
+                    "idx_memory_evidence_link_evidence",
+                    "idx_memory_history_memory",
+                    "idx_memory_evidence_cleanup_status",
+                ] {
+                    assert!(index_exists(conn, index), "索引 {index} 不存在");
+                }
+
+                // 内置记忆库随迁移预置且默认启用。
+                let (name, transport_json, enabled, is_builtin): (String, String, i64, i64) = conn
+                    .query_row(
+                        "SELECT name, transport_json, enabled, is_builtin \
+                         FROM mcp_servers WHERE id = 'builtin-memory'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )?;
+                assert_eq!(name, "内置记忆库");
+                assert_eq!(
+                    transport_json,
+                    "{\"kind\":\"builtin\",\"provider\":\"memory\"}"
+                );
+                assert_eq!(enabled, 1, "内置记忆库默认应启用");
+                assert_eq!(is_builtin, 1);
+
+                // 除 delete_memory 外的五个工具预置 allow，delete_memory 不预置。
+                let allowed: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM tool_approval_rules \
+                     WHERE policy = 'allow' AND model_name IN ( \
+                         'builtin-memory__search_memory', 'builtin-memory__list_memories', \
+                         'builtin-memory__search_evidence', 'builtin-memory__add_memory', \
+                         'builtin-memory__update_memory')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(allowed, 5, "应有 5 条记忆工具审批规则");
+                let delete_rule: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM tool_approval_rules \
+                     WHERE model_name = 'builtin-memory__delete_memory'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(delete_rule, 0, "delete_memory 不应预置审批规则");
+
                 // 旧配置行拿到新列的默认上下文窗口。
                 conn.execute(
                     "INSERT INTO model_configs (id, name, base_url, model, created_at, updated_at) \
@@ -191,6 +254,66 @@ mod tests {
                 Ok(())
             })
             .expect("v7 库升级失败");
+    }
+
+    #[test]
+    fn migration_0010_allows_archive_restore_events_and_keeps_rows() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                // 模拟 v9 库：只执行到 0009，并预置一条旧事件历史。
+                for (version, sql) in MIGRATIONS.iter().take(9) {
+                    conn.execute_batch(sql)?;
+                    conn.pragma_update(None, "user_version", *version)?;
+                }
+                conn.execute(
+                    "INSERT INTO memory_history \
+                     (id, memory_id, event, old_content, new_content, source, created_at) \
+                     VALUES ('h1', 'm1', 'ADD', NULL, '用户对花生过敏', 'manual', 1)",
+                    [],
+                )?;
+
+                run_migrations(conn)?;
+
+                // 旧数据原样保留。
+                let (event, new_content): (String, String) = conn.query_row(
+                    "SELECT event, new_content FROM memory_history WHERE id = 'h1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(event, "ADD");
+                assert_eq!(new_content, "用户对花生过敏");
+
+                // 新事件值被接受。
+                for event in ["ARCHIVE", "RESTORE"] {
+                    conn.execute(
+                        "INSERT INTO memory_history \
+                         (id, memory_id, event, old_content, new_content, source, created_at) \
+                         VALUES (?1, 'm1', ?2, '用户对花生过敏', '用户对花生过敏', 'manual', 2)",
+                        rusqlite::params![format!("h-{event}"), event],
+                    )?;
+                }
+
+                // 未知事件仍被 CHECK 拒绝。
+                let rejected = conn.execute(
+                    "INSERT INTO memory_history \
+                     (id, memory_id, event, old_content, new_content, source, created_at) \
+                     VALUES ('h-bad', 'm1', 'UNKNOWN', NULL, NULL, NULL, 3)",
+                    [],
+                );
+                assert!(rejected.is_err(), "未知事件应被 CHECK 拒绝");
+
+                // 重建后索引仍在。
+                let index_exists: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' \
+                     AND name='idx_memory_history_memory'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(index_exists, 1);
+                Ok(())
+            })
+            .expect("v9 库升级失败");
     }
 
     #[test]

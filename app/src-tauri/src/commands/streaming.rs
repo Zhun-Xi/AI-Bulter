@@ -408,10 +408,13 @@ pub fn resolve_tool_approval(
             .ok_or_else(|| {
                 AppError::NotFound(format!("审批请求 {request_id}/{tool_call_id} 不存在"))
             })?;
-        // 写库失败直接返回错误、不唤醒：用户可重试，规则与决策不会不一致。
-        state.db.with_conn(|conn| {
-            tool_approval_store::upsert_tool_approval_policy(conn, &model_name, "allow")
-        })?;
+        // 删除记忆强制逐次审批：不写长期规则，Agent 内部按本次允许执行。
+        if !crate::memory::is_delete_memory_model_name(&model_name) {
+            // 写库失败直接返回错误、不唤醒：用户可重试，规则与决策不会不一致。
+            state.db.with_conn(|conn| {
+                tool_approval_store::upsert_tool_approval_policy(conn, &model_name, "allow")
+            })?;
+        }
     }
     state
         .approvals
@@ -443,6 +446,7 @@ mod tests {
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
+            memory: crate::memory::MemoryService::new(std::env::temp_dir()),
             data_dir: std::path::PathBuf::from("."),
         }
     }

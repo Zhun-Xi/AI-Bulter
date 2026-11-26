@@ -16,6 +16,8 @@ pub struct UploadedDocument {
     pub name: String,
     pub text: String,
     pub warnings: Vec<String>,
+    /// 上传时的本地绝对路径，仅用于后续复制原始依据，不进入请求正文。
+    pub source_path: Option<String>,
 }
 
 #[tauri::command]
@@ -40,10 +42,14 @@ pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocu
             "文本过长，已截断到 {MAX_ATTACHMENT_CHARS} 字"
         ));
     }
+    let source_path = std::path::absolute(Path::new(&path))
+        .ok()
+        .map(|value| value.to_string_lossy().into_owned());
     Ok(UploadedDocument {
         name,
         text,
         warnings,
+        source_path,
     })
 }
 

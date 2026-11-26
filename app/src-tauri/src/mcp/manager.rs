@@ -212,15 +212,23 @@ impl McpManager {
 }
 
 fn builtin_tools(provider: &str) -> AppResult<Vec<McpToolInfo>> {
-    if provider != builtin_echo::PROVIDER {
-        return Err(AppError::InvalidInput(format!(
-            "不支持的内置 MCP 提供者: {provider}"
-        )));
+    if provider == crate::memory::builtin_mcp::PROVIDER {
+        return Ok(crate::memory::builtin_mcp::tool_infos());
     }
-    Ok(vec![builtin_echo::tool_info()])
+    if provider == builtin_echo::PROVIDER {
+        return Ok(vec![builtin_echo::tool_info()]);
+    }
+    Err(AppError::InvalidInput(format!(
+        "不支持的内置 MCP 提供者: {provider}"
+    )))
 }
 
 fn call_builtin(provider: &str, tool_name: &str, arguments: &Value) -> AppResult<String> {
+    if provider == crate::memory::builtin_mcp::PROVIDER {
+        return Err(AppError::Mcp(
+            "内置记忆工具需通过 Agent 工具执行器调用".into(),
+        ));
+    }
     if provider != builtin_echo::PROVIDER {
         return Err(AppError::InvalidInput(format!(
             "不支持的内置 MCP 提供者: {provider}"
@@ -479,6 +487,49 @@ mod tests {
         assert!(result.ok);
         assert_eq!(result.tools.len(), 1);
         assert_eq!(result.tools[0].name, "echo");
+    }
+
+    #[tokio::test]
+    async fn builtin_memory_lists_six_tools_without_connection() {
+        let manager = McpManager::new();
+        let memory_row = row(
+            "builtin-memory",
+            "{\"kind\":\"builtin\",\"provider\":\"memory\"}",
+        );
+
+        let tools = manager.list_tools(&memory_row).await.expect("内置工具应可用");
+        assert_eq!(tools.len(), 6);
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "search_memory",
+                "list_memories",
+                "search_evidence",
+                "add_memory",
+                "update_memory",
+                "delete_memory",
+            ]
+        );
+
+        let result = manager.test_server(&memory_row).await;
+        assert!(result.ok);
+        assert_eq!(result.tools.len(), 6);
+
+        let err = manager
+            .call_tool(&memory_row, "search_memory", serde_json::json!({ "query": "x" }))
+            .await
+            .expect_err("内置记忆工具不由 MCP 管理器执行");
+        assert!(matches!(err, AppError::Mcp(_)));
+        assert!(err.to_string().contains("Agent 工具执行器"));
+    }
+
+    #[tokio::test]
+    async fn unknown_builtin_provider_is_rejected() {
+        let manager = McpManager::new();
+        let unknown = row("builtin-unknown", "{\"kind\":\"builtin\",\"provider\":\"nope\"}");
+        let err = manager.list_tools(&unknown).await.expect_err("未知提供者应报错");
+        assert!(matches!(err, AppError::InvalidInput(_)));
     }
 
     #[tokio::test]

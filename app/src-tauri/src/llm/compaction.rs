@@ -137,8 +137,12 @@ pub async fn assemble_context(
     active_node_id: &str,
     path: &[ConversationNode],
     force_summary: bool,
+    recall_block: Option<&str>,
+    memory_enabled: bool,
 ) -> AppResult<ContextAssembly> {
-    let mut messages = prompt_builder::build_request_messages(path);
+    let mut messages = prompt_builder::build_request_messages(path, memory_enabled);
+    // 召回块只进入本次请求的最新用户消息，节点与系统提示词保持不变。
+    append_recall_to_latest_user(&mut messages, recall_block);
     let mut events = Vec::new();
     let thresholds = BudgetThresholds::from_model(model.context_window, model.max_tokens);
     let mut tokens = estimate_messages_tokens(&messages);
@@ -198,6 +202,30 @@ pub async fn assemble_context(
     }
 
     Ok(ContextAssembly { messages, events })
+}
+
+/// 把召回块追加到最后一条 `user` 消息末尾；返回是否实际注入。
+///
+/// 只操作传入的消息副本，不写回节点；空块或无用户消息时不做改动。
+pub fn append_recall_to_latest_user(messages: &mut [ChatMessage], block: Option<&str>) -> bool {
+    let Some(block) = block.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let Some(message) = messages
+        .iter_mut()
+        .rev()
+        .find(|message| message.role == ChatRole::User)
+    else {
+        return false;
+    };
+    match message.content.as_mut() {
+        Some(content) => {
+            content.push_str("\n\n");
+            content.push_str(block);
+        }
+        None => message.content = Some(block.to_string()),
+    }
+    true
 }
 
 /// 只保留最近 [`KEEP_RECENT_TOOL_RESULTS`] 条工具结果，其余替换为占位符；返回节省的 token。
@@ -636,6 +664,8 @@ mod tests {
             "a1",
             &path,
             false,
+            None,
+            true,
         )
         .await
         .expect("装配应成功");
@@ -666,14 +696,20 @@ mod tests {
         let provider = CountingProvider::returning("早前讨论过旧问题。");
         let cache = CompactionCache::new();
         let path = rounds_path(600, 200);
+        // 系统提示词包含固定的记忆规则，按实际装配结果推算窗口，
+        // 保证「触发摘要、但摘要后不再硬裁剪」的预算关系稳定。
+        let path_tokens = estimate_messages_tokens(&prompt_builder::build_request_messages(&path, true));
+        let window = 4096 + path_tokens as i64;
         let assembly = assemble_context(
             &provider,
-            &model(2000, None),
+            &model(window, None),
             &cache,
             "c1",
             "a3",
             &path,
             false,
+            None,
+            true,
         )
         .await
         .expect("装配应成功");
@@ -723,6 +759,8 @@ mod tests {
             "a3",
             &path,
             false,
+            None,
+            true,
         )
         .await
         .expect("摘要失败不应让装配报错");
@@ -755,10 +793,10 @@ mod tests {
         let path = rounds_path(600, 200);
         let model = model(2000, None);
 
-        let first = assemble_context(&provider, &model, &cache, "c1", "a3", &path, false)
+        let first = assemble_context(&provider, &model, &cache, "c1", "a3", &path, false, None, true)
             .await
             .expect("首次装配应成功");
-        let second = assemble_context(&provider, &model, &cache, "c1", "a3", &path, false)
+        let second = assemble_context(&provider, &model, &cache, "c1", "a3", &path, false, None, true)
             .await
             .expect("二次装配应成功");
 
@@ -782,6 +820,8 @@ mod tests {
             "c1",
             "a3",
             &path,
+            true,
+            None,
             true,
         )
         .await
@@ -816,15 +856,137 @@ mod tests {
             .map(|node| (node.id.clone(), node.content.clone()))
             .collect::<Vec<_>>();
 
-        let _ = assemble_context(&provider, &model(2000, None), &cache, "c1", "a3", &path, false)
-            .await
-            .expect("装配应成功");
+        let _ = assemble_context(
+            &provider,
+            &model(2000, None),
+            &cache,
+            "c1",
+            "a3",
+            &path,
+            false,
+            None,
+            true,
+        )
+        .await
+        .expect("装配应成功");
 
         let after = path
             .iter()
             .map(|node| (node.id.clone(), node.content.clone()))
             .collect::<Vec<_>>();
         assert_eq!(snapshot, after);
+    }
+
+    #[test]
+    fn recall_block_is_appended_only_to_latest_user_message() {
+        let mut messages = vec![
+            system_message("系统提示词".to_string()),
+            ChatMessage {
+                role: ChatRole::User,
+                content: Some("第一条".to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: Some("回答".to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: Some("第二条".to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+        ];
+
+        assert!(append_recall_to_latest_user(
+            &mut messages,
+            Some("【相关长期记忆】")
+        ));
+        assert_eq!(messages[0].content.as_deref(), Some("系统提示词"));
+        assert_eq!(messages[1].content.as_deref(), Some("第一条"));
+        assert_eq!(
+            messages[3].content.as_deref(),
+            Some("第二条\n\n【相关长期记忆】")
+        );
+    }
+
+    #[test]
+    fn recall_injection_ignores_empty_block_and_missing_user() {
+        let mut messages = vec![system_message("系统提示词".to_string())];
+        assert!(!append_recall_to_latest_user(&mut messages, None));
+        assert!(!append_recall_to_latest_user(&mut messages, Some("   ")));
+        assert_eq!(messages[0].content.as_deref(), Some("系统提示词"));
+
+        let mut user_message = vec![ChatMessage {
+            role: ChatRole::User,
+            content: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }];
+        assert!(append_recall_to_latest_user(
+            &mut user_message,
+            Some("召回块")
+        ));
+        assert_eq!(user_message[0].content.as_deref(), Some("召回块"));
+    }
+
+    #[tokio::test]
+    async fn assemble_context_injects_recall_block_without_touching_nodes() {
+        let provider = CountingProvider::returning("摘要");
+        let cache = CompactionCache::new();
+        let path = vec![
+            node("u1", ChatRole::User, "旧问题"),
+            node("a1", ChatRole::Assistant, "旧回答"),
+            node("u2", ChatRole::User, "最新问题"),
+        ];
+        let snapshot = path
+            .iter()
+            .map(|node| (node.id.clone(), node.content.clone()))
+            .collect::<Vec<_>>();
+
+        let assembly = assemble_context(
+            &provider,
+            &model(65536, None),
+            &cache,
+            "c1",
+            "u2",
+            &path,
+            false,
+            Some("【相关长期记忆】\n- 用户对花生过敏"),
+            true,
+        )
+        .await
+        .expect("装配应成功");
+
+        assert_eq!(
+            assembly.messages[0].role,
+            ChatRole::System,
+            "系统提示词位置不变"
+        );
+        assert!(!assembly.messages[0]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("用户对花生过敏"));
+        let last_user = assembly
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ChatRole::User)
+            .expect("应有用户消息");
+        assert_eq!(
+            last_user.content.as_deref(),
+            Some("最新问题\n\n【相关长期记忆】\n- 用户对花生过敏")
+        );
+        assert_eq!(
+            snapshot,
+            path.iter()
+                .map(|node| (node.id.clone(), node.content.clone()))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

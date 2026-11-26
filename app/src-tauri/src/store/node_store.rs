@@ -263,6 +263,7 @@ mod tests {
             attachments: vec![ConversationAttachment {
                 name: "a.txt".into(),
                 text: "hello".into(),
+                source_path: None,
             }],
             error_message: None,
             generation_meta: serde_json::json!({ "error": "网络中断" }),

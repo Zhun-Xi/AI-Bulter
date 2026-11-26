@@ -28,6 +28,8 @@ use crate::llm::provider::{
 };
 use crate::llm::reasoning::ReasoningParams;
 use crate::llm::stream_event::ChatStreamEvent;
+use crate::memory::models::MemoryTurnContext;
+use crate::memory::{self, recall};
 use crate::session::{conversation_tree, now_millis};
 use crate::store::models::{
     ChatRole, ConversationNode, NodeStatus, ToolApprovalRequest, ToolCallStatus, ToolCallView,
@@ -344,6 +346,12 @@ async fn drive_agent(
         .last()
         .map(|node| node.id.clone())
         .unwrap_or_default();
+    let memory_context = build_memory_turn_context(conversation_id, &context);
+    let memory_enabled = registry
+        .all_definitions()
+        .iter()
+        .any(|definition| definition.server_id == crate::memory::BUILTIN_MEMORY_SERVER_ID);
+    let recall_block = load_recall_block(state, &memory_context).await;
     let mut assembled = match compaction::assemble_context(
         provider,
         model,
@@ -352,6 +360,8 @@ async fn drive_agent(
         &active_node_id,
         &context,
         false,
+        recall_block.as_deref(),
+        memory_enabled,
     )
     .await
     {
@@ -420,6 +430,8 @@ async fn drive_agent(
                         &active_node_id,
                         &context,
                         true,
+                        recall_block.as_deref(),
+                        memory_enabled,
                     )
                     .await
                     {
@@ -448,7 +460,24 @@ async fn drive_agent(
                 reasoning,
                 tool_calls,
             } => {
-                outcome.content = content.clone();
+                // 旁路记忆工具：正文非空时执行完直接结束本轮，不再请求模型；
+                // 正文为空时执行后继续生成正式回答，且不覆盖已有正文。
+                let bypass_only = !tool_calls.is_empty()
+                    && tool_calls.iter().all(|call| {
+                        registry
+                            .find_by_model_name(&call.name)
+                            .map(|definition| {
+                                memory::is_side_effect_tool(
+                                    &definition.server_id,
+                                    &definition.tool_name,
+                                )
+                            })
+                            .unwrap_or(false)
+                    });
+                let content_is_empty = content.trim().is_empty();
+                if !bypass_only || !content_is_empty {
+                    outcome.content = content.clone();
+                }
                 outcome.reasoning.push_str(&reasoning);
                 if tool_calls.is_empty() {
                     break;
@@ -471,6 +500,7 @@ async fn drive_agent(
                     registry,
                     request_id,
                     conversation_id,
+                    &memory_context,
                     cancel,
                     sink,
                     &tool_calls,
@@ -481,6 +511,10 @@ async fn drive_agent(
                 .await;
                 if stage == ToolStageEnd::Stopped {
                     outcome.status = NodeStatus::Interrupted;
+                    break;
+                }
+                if bypass_only && !content_is_empty {
+                    outcome.status = NodeStatus::Complete;
                     break;
                 }
 
@@ -494,6 +528,54 @@ async fn drive_agent(
         }
     }
     outcome
+}
+
+fn build_memory_turn_context(conversation_id: &str, path: &[ConversationNode]) -> MemoryTurnContext {
+    let last_user = path
+        .iter()
+        .rev()
+        .find(|node| node.role == ChatRole::User);
+    MemoryTurnContext {
+        conversation_id: conversation_id.to_string(),
+        user_node_id: last_user.map(|node| node.id.clone()),
+        user_content: last_user
+            .map(|node| node.content.clone())
+            .unwrap_or_default(),
+        attachments: last_user
+            .map(|node| node.attachments.clone())
+            .unwrap_or_default(),
+    }
+}
+
+/// 读取自动召回开关并生成召回块。
+///
+/// **自动召回与内置记忆库停用解耦**：停用只移除 AI 的记忆工具与记忆规则，
+/// 不影响「按开关注入只读参考」的能力。用户想只读注入、不让 AI 写入时正好用这个组合。
+/// 任何失败都只降级为不注入，不阻塞生成。
+async fn load_recall_block(state: &AppState, context: &MemoryTurnContext) -> Option<String> {
+    match state.memory.get_settings(&state.db) {
+        Ok(settings) if settings.auto_recall_enabled => {}
+        Ok(_) => return None,
+        Err(err) => {
+            tracing::warn!(
+                conversation_id = %context.conversation_id,
+                error = %err,
+                "读取记忆设置失败，本轮跳过自动召回"
+            );
+            return None;
+        }
+    }
+    match recall::build_recall_block(&state.memory, &state.db, &context.user_content).await {
+        Ok(block) => block,
+        Err(err) => {
+            tracing::warn!(
+                conversation_id = %context.conversation_id,
+                error = %err,
+                "自动召回失败，本轮不注入记忆"
+            );
+            None
+        }
+    }
 }
 
 fn emit_compaction_events(sink: &dyn AgentEventSink, events: &[CompactionEvent]) {
@@ -811,6 +893,7 @@ async fn run_tool_stage(
     registry: &ToolRegistry,
     request_id: &str,
     conversation_id: &str,
+    memory_context: &MemoryTurnContext,
     cancel: &CancellationToken,
     sink: &dyn AgentEventSink,
     calls: &[ProviderToolCall],
@@ -824,6 +907,7 @@ async fn run_tool_stage(
         }
 
         let (server_id, tool_name) = resolve_names(registry, &call.name);
+        let started_at = now_millis();
         let mut view = ToolCallView {
             id: call.id.clone(),
             server_id: server_id.clone(),
@@ -833,22 +917,40 @@ async fn run_tool_stage(
             status: ToolCallStatus::Running,
             result_preview: None,
             error_message: None,
-            started_at: now_millis(),
+            approval_summary: None,
+            approval_requested_at: None,
+            approval_resolved_at: None,
+            started_at,
             finished_at: None,
         };
 
-        let decision = match read_approval_policy(state, &call.name).as_deref() {
+        // delete_memory 忽略长期 allow 规则，强制逐次审批；始终允许在内部按本次允许处理。
+        let force_approval = memory::is_force_approval_tool(&server_id, &tool_name);
+        let policy = if force_approval {
+            None
+        } else {
+            read_approval_policy(state, &call.name)
+        };
+        let decision = match policy.as_deref() {
             Some("allow") => ToolApprovalDecision::AllowOnce,
             Some("deny") => ToolApprovalDecision::Deny,
             _ => {
                 view.status = ToolCallStatus::AwaitingApproval;
+                let summary =
+                    state
+                        .memory
+                        .approval_summary(&state.db, &tool_name, &call.arguments);
+                // 摘要写进工具轨迹并随节点持久化：历史回放时仍能显示删了什么。
+                view.approval_summary = summary.clone();
+                view.approval_requested_at = Some(now_millis());
                 sink.emit(ChatStreamEvent::ToolApprovalRequired {
                     tool_call_id: call.id.clone(),
                     server_id: server_id.clone(),
                     tool_name: tool_name.clone(),
                     arguments_json: call.arguments.clone(),
+                    summary: summary.clone(),
                 });
-                state
+                let decision = state
                     .approvals
                     .wait_for_decision(
                         ToolApprovalRequest {
@@ -858,14 +960,18 @@ async fn run_tool_stage(
                             server_id: server_id.clone(),
                             tool_name: tool_name.clone(),
                             arguments_json: call.arguments.clone(),
+                            summary,
                         },
                         call.name.clone(),
                         APPROVAL_TIMEOUT,
                         cancel.clone(),
                     )
-                    .await
+                    .await;
+                view.approval_resolved_at = Some(now_millis());
+                decision
             }
         };
+        let decision = coerce_approval_decision(force_approval, decision);
 
         if cancel.is_cancelled() {
             return stop_with_cancelled_tool(
@@ -881,6 +987,8 @@ async fn run_tool_stage(
         let result = match decision {
             ToolApprovalDecision::Deny => {
                 view.status = ToolCallStatus::Denied;
+                // 拒绝原因写进 error_message，卡片不必再靠状态推断。
+                view.error_message = Some("用户拒绝执行该工具".to_string());
                 ToolCallResult::failure(format!("用户拒绝执行该工具（{}）", call.id))
             }
             ToolApprovalDecision::AllowOnce | ToolApprovalDecision::AlwaysAllow => {
@@ -892,7 +1000,7 @@ async fn run_tool_stage(
                     arguments_json: call.arguments.clone(),
                 };
                 let executed = tokio::select! {
-                    result = execute_tool(state, registry, &request) => Some(result),
+                    result = execute_tool(state, memory_context, registry, &request) => Some(result),
                     _ = cancel.cancelled() => None,
                 };
                 match executed {
@@ -931,6 +1039,18 @@ async fn run_tool_stage(
         tool_views.push(view);
     }
     ToolStageEnd::Continue
+}
+
+/// 强制逐次审批的工具不支持长期「始终允许」，内部按本次允许执行。
+fn coerce_approval_decision(
+    force_approval: bool,
+    decision: ToolApprovalDecision,
+) -> ToolApprovalDecision {
+    if force_approval && decision == ToolApprovalDecision::AlwaysAllow {
+        ToolApprovalDecision::AllowOnce
+    } else {
+        decision
+    }
 }
 
 fn read_approval_policy(state: &AppState, model_name: &str) -> Option<String> {
@@ -1065,21 +1185,26 @@ mod tests {
     use std::collections::VecDeque;
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use futures_util::stream;
 
     use super::*;
     use crate::llm::secret_store::SecretStore;
+    use crate::memory::embedder::FakeEmbedder;
+    use crate::memory::models::MemorySource;
+    use crate::memory::service::CreateMemoryInput;
     use crate::session::generation_registry::GenerationRegistry;
     use crate::session::temp_session_store::TempSessionStore;
     use crate::store::db::Database;
     use crate::store::migration;
     use crate::store::models::NodeOrigin;
     use crate::store::{conversation_store, mcp_store, node_store};
+    use crate::tools::definitions::{build_builtin_echo_definition, ToolDefinition, ToolSource};
 
     const ECHO_MODEL_NAME: &str = "builtin-echo__echo";
+    const FAKE_MEMORY_DIM: usize = 8;
 
     fn test_state() -> AppState {
         let database = Database::open_in_memory().expect("内存库打开失败");
@@ -1097,7 +1222,105 @@ mod tests {
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
+            memory: crate::memory::MemoryService::new(std::env::temp_dir()),
             data_dir: std::path::PathBuf::from("."),
+        }
+    }
+
+    fn test_state_with_fake_memory() -> (AppState, tempfile::TempDir) {
+        let temp = tempfile::tempdir().expect("临时目录创建失败");
+        let data_dir = temp.path().join("data");
+        std::fs::create_dir_all(&data_dir).expect("数据目录创建失败");
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| -> AppResult<()> {
+                migration::run_migrations(conn)?;
+                Ok(())
+            })
+            .expect("迁移失败");
+        let memory = crate::memory::MemoryService::with_embedder(
+            data_dir.clone(),
+            Arc::new(FakeEmbedder::new(FAKE_MEMORY_DIM)),
+        );
+        (
+            AppState {
+                db: database,
+                temp_sessions: TempSessionStore::new(),
+                generation: GenerationRegistry::new(),
+                secrets: SecretStore::new(),
+                approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
+                mcp: crate::mcp::McpManager::new(),
+                compaction_cache: crate::llm::compaction::CompactionCache::new(),
+                memory,
+                data_dir,
+            },
+            temp,
+        )
+    }
+
+    async fn create_test_memory(state: &AppState, content: &str) -> String {
+        state
+            .memory
+            .create(
+                &state.db,
+                CreateMemoryInput {
+                    content: content.to_string(),
+                    category: None,
+                    source: MemorySource::Manual,
+                    source_conversation_id: None,
+                    source_node_id: None,
+                    source_excerpt: None,
+                    evidence: None,
+                },
+            )
+            .await
+            .expect("创建记忆应成功")
+            .id
+    }
+
+    fn memory_tool_definition(tool_name: &str) -> ToolDefinition {
+        ToolDefinition {
+            server_id: crate::memory::BUILTIN_MEMORY_SERVER_ID.to_string(),
+            tool_name: tool_name.to_string(),
+            model_name: format!("builtin-memory__{tool_name}"),
+            description: String::new(),
+            parameters: json!({ "type": "object" }),
+            source: ToolSource::Builtin,
+        }
+    }
+
+    fn memory_tool_round(
+        id: &str,
+        index: usize,
+        text: Option<&str>,
+        tool_name: &str,
+        arguments_json: &str,
+    ) -> ScriptStep {
+        let mut events: Vec<AppResult<ProviderEvent>> = Vec::new();
+        if let Some(text) = text {
+            events.push(Ok(ProviderEvent::TextDelta(text.to_string())));
+        }
+        events.push(Ok(ProviderEvent::ToolCallDelta {
+            index,
+            id: Some(id.to_string()),
+            name: Some(format!("builtin-memory__{tool_name}")),
+            arguments_fragment: Some(arguments_json.to_string()),
+        }));
+        events.push(Ok(ProviderEvent::Completed {
+            finish_reason: Some("tool_calls".to_string()),
+        }));
+        ScriptStep::Events(events)
+    }
+
+    fn test_agent_model() -> AgentModel {
+        AgentModel {
+            model: "fake-model".to_string(),
+            temperature: 0.0,
+            max_tokens: None,
+            context_window: 65536,
+            model_config_id: "cfg-test".to_string(),
+            reasoning: None,
+            extra_params: Default::default(),
         }
     }
 
@@ -1157,13 +1380,20 @@ mod tests {
 
     /// 建一个「用户消息 + 流式助手节点」的会话，返回助手节点。
     fn conversation_with_streaming_node(state: &AppState) -> (String, ConversationNode) {
+        conversation_with_streaming_node_text(state, "")
+    }
+
+    fn conversation_with_streaming_node_text(
+        state: &AppState,
+        user_content: &str,
+    ) -> (String, ConversationNode) {
         let conversation_id = state
             .db
             .with_conn(|conn| {
                 Ok(conversation_store::create_conversation_in_db(conn, "测试会话")?.id)
             })
             .expect("创建会话失败");
-        let user = sample_node(
+        let mut user = sample_node(
             &conversation_id,
             "user",
             None,
@@ -1171,6 +1401,7 @@ mod tests {
             NodeStatus::Complete,
             1,
         );
+        user.content = user_content.to_string();
         let assistant = sample_node(
             &conversation_id,
             "assistant",
@@ -2160,5 +2391,363 @@ mod tests {
         assert_eq!(stored.status, NodeStatus::Interrupted);
         assert_eq!(stored.content, "前半段", "中断后必须保留已生成的增量");
         assert_eq!(provider.remaining_steps(), 1, "取消后不应再发起下一轮");
+    }
+
+    #[tokio::test]
+    async fn bypass_memory_tool_with_content_ends_without_second_request() {
+        let state = test_state();
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            memory_tool_round(
+                "call_add",
+                0,
+                Some("好的，已记住。"),
+                "add_memory",
+                r#"{"content":"用户每周三晚上打羽毛球"}"#,
+            ),
+            text_round("不该被使用"),
+        ]);
+        let registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &registry,
+        )
+        .await;
+
+        assert_eq!(outcome.status, NodeStatus::Complete);
+        assert_eq!(outcome.content, "好的，已记住。");
+        assert_eq!(outcome.tool_calls.len(), 1, "旁路工具应执行一次");
+        assert_eq!(provider.remaining_steps(), 1, "正文非空时不应发起第二轮");
+    }
+
+    #[tokio::test]
+    async fn bypass_memory_tool_without_content_continues_to_second_round() {
+        let state = test_state();
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            memory_tool_round(
+                "call_add",
+                0,
+                None,
+                "add_memory",
+                r#"{"content":"用户每周三晚上打羽毛球"}"#,
+            ),
+            text_round("已经记住了"),
+        ]);
+        let registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &registry,
+        )
+        .await;
+
+        assert_eq!(outcome.status, NodeStatus::Complete);
+        assert_eq!(outcome.content, "已经记住了");
+        assert_eq!(outcome.tool_calls.len(), 1);
+        assert_eq!(provider.remaining_steps(), 0, "正文为空时应收敛到第二轮");
+    }
+
+    #[tokio::test]
+    async fn ordinary_tool_with_content_keeps_multi_round_loop() {
+        let state = test_state();
+        enable_echo(&state);
+        allow_echo(&state);
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            tool_round("call_1", 0, Some("中间说明")),
+            text_round("最终答复"),
+        ]);
+        let registry = ToolRegistry::new(vec![build_builtin_echo_definition()]);
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &registry,
+        )
+        .await;
+
+        assert_eq!(outcome.status, NodeStatus::Complete);
+        assert_eq!(outcome.content, "最终答复");
+        assert_eq!(provider.remaining_steps(), 0, "普通工具应继续请求模型");
+    }
+
+    #[tokio::test]
+    async fn delete_memory_ignores_allow_rule_and_requires_approval() {
+        let (state, _temp) = test_state_with_fake_memory();
+        let memory_id = create_test_memory(&state, "用户不吃香菜").await;
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+        state
+            .db
+            .with_conn(|conn| {
+                tool_approval_store::upsert_tool_approval_policy(
+                    conn,
+                    "builtin-memory__delete_memory",
+                    "allow",
+                )
+            })
+            .expect("写入审批规则失败");
+        let arguments = format!("{{\"id\":\"{memory_id}\"}}");
+        let provider = FakeProvider::new(vec![
+            memory_tool_round("call_del", 0, None, "delete_memory", &arguments),
+            text_round("已取消删除"),
+        ]);
+        let registry = ToolRegistry::new(vec![memory_tool_definition("delete_memory")]);
+        let sink = RecordingSink::default();
+        let model = test_agent_model();
+        let cancel = CancellationToken::new();
+
+        let (outcome, _) = tokio::join!(
+            drive_agent(
+                &state,
+                &provider,
+                &conversation_id,
+                "req-1",
+                &model,
+                &cancel,
+                &sink,
+                &registry,
+            ),
+            resolve_pending(
+                &state,
+                &conversation_id,
+                ToolApprovalDecision::Deny,
+                1,
+                false,
+            ),
+        );
+
+        assert_eq!(sink.count("toolApprovalRequired"), 1, "即使有 allow 规则也必须审批");
+        let approval = sink
+            .json_events()
+            .into_iter()
+            .find(|event| event["type"] == "toolApprovalRequired")
+            .expect("应有审批事件");
+        assert_eq!(approval["summary"], "删除记忆：用户不吃香菜");
+        assert_eq!(outcome.status, NodeStatus::Complete);
+        assert_eq!(outcome.content, "已取消删除");
+        assert_eq!(outcome.tool_calls.len(), 1);
+        assert_eq!(outcome.tool_calls[0].status, ToolCallStatus::Denied);
+        assert_eq!(provider.remaining_steps(), 0);
+        assert!(
+            state.memory.get(&state.db, &memory_id).is_ok(),
+            "拒绝后记忆必须保留"
+        );
+    }
+
+    #[test]
+    fn always_allow_is_downgraded_for_force_approval_tools() {
+        assert_eq!(
+            coerce_approval_decision(true, ToolApprovalDecision::AlwaysAllow),
+            ToolApprovalDecision::AllowOnce
+        );
+        assert_eq!(
+            coerce_approval_decision(false, ToolApprovalDecision::AlwaysAllow),
+            ToolApprovalDecision::AlwaysAllow
+        );
+        assert_eq!(
+            coerce_approval_decision(true, ToolApprovalDecision::Deny),
+            ToolApprovalDecision::Deny
+        );
+        assert_eq!(
+            coerce_approval_decision(true, ToolApprovalDecision::AllowOnce),
+            ToolApprovalDecision::AllowOnce
+        );
+    }
+
+    struct RecordingProvider {
+        requests: Mutex<Vec<ChatRequest>>,
+    }
+
+    impl ChatProvider for RecordingProvider {
+        fn provider_id(&self) -> &'static str {
+            "recording"
+        }
+
+        fn send_stream(
+            &self,
+            request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<ChatEventStream>> + Send + '_>> {
+            self.requests
+                .lock()
+                .expect("请求锁中毒")
+                .push(request);
+            Box::pin(async move {
+                Ok(Box::pin(stream::iter(vec![
+                    Ok(ProviderEvent::TextDelta("收到".to_string())),
+                    Ok(ProviderEvent::Completed {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ])) as ChatEventStream)
+            })
+        }
+
+        fn send_once(
+            &self,
+            _request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<String>> + Send + '_>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_recall_is_injected_into_latest_user_message_only() {
+        let (state, _temp) = test_state_with_fake_memory();
+        create_test_memory(&state, "用户对花生过敏").await;
+        let (conversation_id, _node) =
+            conversation_with_streaming_node_text(&state, "用户对花生过敏");
+        let provider = RecordingProvider {
+            requests: Mutex::new(Vec::new()),
+        };
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &ToolRegistry::new(vec![memory_tool_definition("search_memory")]),
+        )
+        .await;
+        assert_eq!(outcome.status, NodeStatus::Complete);
+
+        let requests = provider.requests.lock().expect("请求锁中毒");
+        let messages = &requests[0].messages;
+        let system = messages[0].content.as_deref().expect("应有系统提示词");
+        assert!(!system.contains("用户对花生过敏"), "系统提示词不得包含具体记忆");
+        assert!(!system.contains("【相关长期记忆"));
+        let last_user = messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ChatRole::User)
+            .expect("应有用户消息")
+            .content
+            .as_deref()
+            .expect("应有用户内容");
+        assert!(last_user.starts_with("用户对花生过敏"));
+        assert!(last_user.contains("【相关长期记忆（自动召回，可能过时）】"));
+        assert!(last_user.contains("- 用户对花生过敏"));
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert!(!stored.content.contains("【相关长期记忆"), "节点不得残留召回块");
+    }
+
+    #[tokio::test]
+    async fn disabled_memory_uses_disabled_prompt_but_keeps_auto_recall() {
+        let (state, _temp) = test_state_with_fake_memory();
+        create_test_memory(&state, "用户对花生过敏").await;
+        let (conversation_id, _node) =
+            conversation_with_streaming_node_text(&state, "用户对花生过敏");
+        let provider = RecordingProvider {
+            requests: Mutex::new(Vec::new()),
+        };
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-2",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &ToolRegistry::default(),
+        )
+        .await;
+        assert_eq!(outcome.status, NodeStatus::Complete);
+
+        let requests = provider.requests.lock().expect("请求锁中毒");
+        let messages = &requests[0].messages;
+        let system = messages[0].content.as_deref().expect("应有系统提示词");
+        assert!(system.contains("内置记忆库已停用"));
+        assert!(system.contains("设置 → MCP"));
+        assert!(!system.contains("长期记忆使用规则"));
+
+        // 停用只移除写入/检索工具与记忆规则；自动召回按开关独立运行。
+        let last_user = messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ChatRole::User)
+            .expect("应有用户消息")
+            .content
+            .as_deref()
+            .expect("应有用户内容");
+        assert!(
+            last_user.contains("【相关长期记忆"),
+            "自动召回应与工具停用解耦：{last_user}"
+        );
+        assert!(last_user.starts_with("用户对花生过敏"));
+    }
+
+    #[tokio::test]
+    async fn auto_recall_off_skips_recall_block_even_with_memory_enabled() {
+        let (state, _temp) = test_state_with_fake_memory();
+        create_test_memory(&state, "用户对花生过敏").await;
+        state
+            .memory
+            .save_settings(
+                &state.db,
+                crate::memory::models::MemorySettings {
+                    auto_recall_enabled: false,
+                    evidence_policy: crate::memory::models::MemoryEvidencePolicy::All,
+                },
+            )
+            .expect("保存设置应成功");
+        let (conversation_id, _node) =
+            conversation_with_streaming_node_text(&state, "用户对花生过敏");
+        let provider = RecordingProvider {
+            requests: Mutex::new(Vec::new()),
+        };
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-3",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &ToolRegistry::default(),
+        )
+        .await;
+        assert_eq!(outcome.status, NodeStatus::Complete);
+
+        let requests = provider.requests.lock().expect("请求锁中毒");
+        let messages = &requests[0].messages;
+        let last_user = messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ChatRole::User)
+            .expect("应有用户消息")
+            .content
+            .as_deref()
+            .expect("应有用户内容");
+        assert_eq!(last_user, "用户对花生过敏");
+        assert!(!last_user.contains("【相关长期记忆"));
     }
 }

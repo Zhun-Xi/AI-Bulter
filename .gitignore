@@ -31,3 +31,14 @@ Thumbs.db
 
 # 第三方参考仓库（各自带独立 .git，不纳入本仓库）
 references/
+
+# 本地密钥与验收/复测产物（不含任何产品源码）
+api-key.txt
+.disktest.tmp
+*.tmp
+_acceptance_env/
+_acceptance_evidence/
+_qa_evidence_*/
+
+# Agent 本地计划缓存
+.zcode/

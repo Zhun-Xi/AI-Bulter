@@ -19,6 +19,7 @@ export function MessageList({ model_selection }: MessageListProps) {
   const is_generating = useChatStore((state) => state.is_generating);
   const pending_approval = useChatStore((state) => state.pending_approval);
   const resolveToolApproval = useChatStore((state) => state.resolveToolApproval);
+  const regenerateMessage = useChatStore((state) => state.regenerateMessage);
 
   const active_path = useMemo(
     () => selectActivePath({ nodes, active_node_id }),
@@ -29,6 +30,7 @@ export function MessageList({ model_selection }: MessageListProps) {
   const container_ref = useRef<HTMLDivElement | null>(null);
   const is_near_bottom_ref = useRef(true);
   const previous_active_id_ref = useRef<string | null>(null);
+  const previous_pending_approval_id_ref = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     const container = container_ref.current;
@@ -42,6 +44,60 @@ export function MessageList({ model_selection }: MessageListProps) {
       is_near_bottom_ref.current = true;
     }
   }, [active_node_id, active_path.length, last_content_length]);
+
+  const pending_approval_id = pending_approval?.toolCallId ?? null;
+
+  // 新审批出现时把「整张审批卡」滚进视野。
+  //
+  // 只把 scrollTop 拉到底在窄屏不够：输入框会占据底部高度，卡片底部按钮
+  // 可能被压在输入区后面（实测 390×844 时「允许本次」点不到）。
+  // 这里直接定位卡片元素，并在下一帧与容器尺寸变化时各校正一次。
+  useLayoutEffect(() => {
+    const container = container_ref.current;
+    if (!container) {
+      return;
+    }
+    const is_new_approval =
+      pending_approval_id !== null &&
+      previous_pending_approval_id_ref.current !== pending_approval_id;
+    previous_pending_approval_id_ref.current = pending_approval_id;
+    if (!is_new_approval) {
+      return;
+    }
+
+    const scroll_to_card = (): void => {
+      const card = container.querySelector<HTMLElement>(
+        `[data-tool-call-id="${pending_approval_id}"]`,
+      );
+      if (!card) {
+        // 卡片尚未挂载时退回原始行为，至少把最新内容带到视口内。
+        container.scrollTop = container.scrollHeight;
+        return;
+      }
+      card.scrollIntoView({ block: "nearest" });
+      // block:"nearest" 不保证整张卡可见；卡片高于可视区时对齐顶部更实用。
+      const card_rect = card.getBoundingClientRect();
+      const container_rect = container.getBoundingClientRect();
+      if (card_rect.bottom > container_rect.bottom) {
+        card.scrollIntoView({ block: "end" });
+      }
+    };
+
+    scroll_to_card();
+    const frame = window.requestAnimationFrame(scroll_to_card);
+    is_near_bottom_ref.current = true;
+
+    // 多行输入会让输入区变高、消息区变矮，此时需要重新校正一次。
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => scroll_to_card());
+    observer?.observe(container);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [pending_approval_id]);
 
   function handleScroll(): void {
     const container = container_ref.current;
@@ -61,7 +117,7 @@ export function MessageList({ model_selection }: MessageListProps) {
       onScroll={handleScroll}
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
-      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-3 py-6 md:px-6 md:py-8">
+      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-3 pt-6 pb-10 md:px-6 md:pt-8 md:pb-12">
         {is_initial_loading ? (
           <MessageSkeleton />
         ) : active_path.length === 0 ? (
@@ -80,6 +136,16 @@ export function MessageList({ model_selection }: MessageListProps) {
               model_selection={model_selection}
               pending_approval={pending_approval}
               on_resolve_approval={resolveToolApproval}
+              on_retry={
+                node.role === "assistant" && node.status === "error"
+                  ? () =>
+                      void regenerateMessage(node.id, {
+                        modelConfigId: model_selection.config_id,
+                        model: model_selection.model,
+                        reasoningEffort: model_selection.reasoning_effort,
+                      })
+                  : undefined
+              }
             />
           ))
         )}
