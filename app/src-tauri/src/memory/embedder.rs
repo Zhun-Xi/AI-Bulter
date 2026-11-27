@@ -61,6 +61,14 @@ pub trait Embedder: Send + Sync {
     ) -> Pin<Box<dyn std::future::Future<Output = AppResult<Vec<Vec<f32>>>> + Send + '_>>;
 
     fn status(&self) -> MemoryEmbeddingStatus;
+
+    /// 显式下载（或确认已缓存）并加载模型。
+    ///
+    /// 只有用户主动点击「下载」时才应该走到这里；对话路径绝不能调用它，
+    /// 否则又变成静默下载 465MB。
+    fn ensure_downloaded(
+        &self,
+    ) -> Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>>;
 }
 
 /// 模型状态：`Ready` 里的实例用 `StdMutex` 包裹，因为 fastembed 的 `embed` 需要 `&mut self`。
@@ -210,13 +218,56 @@ impl LocalEmbedder {
         *self.lock_model() = LoadedModel::Failed(message);
     }
 
-    async fn get_or_load_model(&self) -> AppResult<Arc<StdMutex<TextEmbedding>>> {
+    /// 只加载**已缓存**的模型；缺文件直接报错，绝不触发下载。
+    ///
+    /// 对话路径走这里：用户没同意下载时，一次 embedding 请求不应该悄悄拉 465MB。
+    /// 下载只能由 `load_memory_embedding` 命令显式发起。
+    async fn load_cached_model(&self) -> AppResult<Arc<StdMutex<TextEmbedding>>> {
         if let Some(model) = self.find_ready_model() {
             return Ok(model);
         }
 
         let _init_guard = self.init_lock.lock().await;
         // 等锁期间可能已被其他调用加载完成。
+        if let Some(model) = self.find_ready_model() {
+            return Ok(model);
+        }
+
+        // 先确认文件齐备；这里不下载，缺什么就报什么。
+        if let Some(detail) = self.missing_model_detail() {
+            self.set_failed(detail.clone());
+            return Err(model_unavailable_error(&detail));
+        }
+
+        self.set_loading();
+        let cache_dir = self.cache_dir.clone();
+        let loaded = tokio::task::spawn_blocking(move || load_local_model(&cache_dir)).await;
+
+        match loaded {
+            Ok(Ok(model)) => {
+                let model = Arc::new(StdMutex::new(model));
+                self.set_ready(Arc::clone(&model));
+                Ok(model)
+            }
+            Ok(Err(detail)) => {
+                self.set_failed(detail.clone());
+                Err(model_unavailable_error(&detail))
+            }
+            Err(error) => {
+                let detail = format!("模型加载任务失败: {error}");
+                self.set_failed(detail.clone());
+                Err(model_unavailable_error(&detail))
+            }
+        }
+    }
+
+    /// 显式下载并加载模型；仅供 `load_memory_embedding` 命令调用。
+    async fn download_and_load_model(&self) -> AppResult<Arc<StdMutex<TextEmbedding>>> {
+        if let Some(model) = self.find_ready_model() {
+            return Ok(model);
+        }
+
+        let _init_guard = self.init_lock.lock().await;
         if let Some(model) = self.find_ready_model() {
             return Ok(model);
         }
@@ -249,6 +300,23 @@ impl LocalEmbedder {
             }
         }
     }
+
+    /// 返回缺失文件的说明；文件齐备时返回 `None`。只读检查，不下载。
+    fn missing_model_detail(&self) -> Option<String> {
+        let dir = model_dir(&self.cache_dir);
+        let missing: Vec<&'static str> = model_file_specs()
+            .into_iter()
+            .filter(|(_, local)| !file_ready(&dir.join(local)))
+            .map(|(_, local)| local)
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "向量模型尚未下载（缺少 {}），请在「设置 → 记忆」中下载后再启用记忆检索",
+            missing.join("、")
+        ))
+    }
 }
 
 impl Embedder for LocalEmbedder {
@@ -262,7 +330,8 @@ impl Embedder for LocalEmbedder {
                 return Ok(Vec::new());
             }
 
-            let model = self.get_or_load_model().await?;
+            // 只用已缓存的模型：下载必须由用户显式发起。
+            let model = self.load_cached_model().await?;
             let prefixed: Vec<String> = texts
                 .iter()
                 .map(|text| format!("{}{}", kind.prefix(), text))
@@ -296,6 +365,15 @@ impl Embedder for LocalEmbedder {
 
     fn status(&self) -> MemoryEmbeddingStatus {
         self.status_snapshot()
+    }
+
+    fn ensure_downloaded(
+        &self,
+    ) -> Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>> {
+        Box::pin(async move {
+            // 统一返回 ()：状态与进度都从 `status()` 读，调用方不关心实例。
+            self.download_and_load_model().await.map(|_| ())
+        })
     }
 }
 
@@ -642,6 +720,13 @@ impl Embedder for FakeEmbedder {
             percent: 0.0,
         }
     }
+
+    fn ensure_downloaded(
+        &self,
+    ) -> Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>> {
+        // 假模型始终「已就绪」，下载是空操作。
+        Box::pin(async move { Ok(()) })
+    }
 }
 
 /// 确定性假向量：字符码对维度累加后归一化，同文本必然得到同向量。
@@ -830,5 +915,48 @@ mod tests {
         assert_eq!(status.total_bytes, 0);
         assert!(status.current_file.is_none());
         assert_eq!(status.percent, 0.0);
+    }
+
+    #[test]
+    fn missing_model_detail_lists_files_without_downloading() {
+        let data_dir = tempfile::tempdir().expect("临时目录创建失败");
+        let embedder = LocalEmbedder::new(data_dir.path());
+
+        // 缓存目录刚建好、一个模型文件都没有：应报「尚未下载」并列缺失文件。
+        let detail = embedder
+            .missing_model_detail()
+            .expect("空缓存目录应报告缺失文件");
+        assert!(detail.contains("尚未下载"), "实际文案：{detail}");
+        assert!(detail.contains("model.onnx"), "应列出缺失的模型文件：{detail}");
+
+        // 关键：只做检查，不产生任何下载副作用——缓存目录仍为空。
+        let dir = model_dir(&embedder.cache_dir());
+        let produced = std::fs::read_dir(&dir)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(produced, 0, "检查缺失文件不应写入或下载任何内容");
+    }
+
+    #[tokio::test]
+    async fn embed_without_cached_model_fails_without_downloading() {
+        let data_dir = tempfile::tempdir().expect("临时目录创建失败");
+        let embedder = LocalEmbedder::new(data_dir.path());
+
+        let error = embedder
+            .embed(vec!["hello".to_string()], EmbedKind::Query)
+            .await
+            .expect_err("模型未缓存时 embed 必须失败");
+        let message = error.to_string();
+        assert!(
+            message.contains("尚未下载"),
+            "错误文案应提示尚未下载，实际：{message}"
+        );
+
+        // 缓存目录保持为空：对话路径不再触发下载。
+        let dir = model_dir(&embedder.cache_dir());
+        let produced = std::fs::read_dir(&dir)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(produced, 0, "对话路径不应触发任何模型文件下载");
     }
 }

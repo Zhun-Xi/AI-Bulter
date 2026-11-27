@@ -70,6 +70,75 @@ const PREVIEW_EMBEDDING_STATUS: MemoryEmbeddingStatus = {
   overallPercent: 100,
 };
 
+/**
+ * 预览用的下载状态机。
+ *
+ * 浏览器里没有真实模型文件，但询问流程需要「未下载 → 下载中 → 就绪」三种态。
+ * 默认从未下载开始，点「下载」后按固定步长推进，便于验证角落标识。
+ */
+type PreviewEmbeddingState = "notLoaded" | "downloading" | "ready";
+
+const PREVIEW_DOWNLOAD_STEPS = 12;
+let preview_embedding_state: PreviewEmbeddingState = "notLoaded";
+let preview_download_step = 0;
+
+/** 当前预览状态对应的 DTO。 */
+function buildPreviewEmbeddingStatus(): MemoryEmbeddingStatus {
+  if (preview_embedding_state === "ready") {
+    return { ...PREVIEW_EMBEDDING_STATUS };
+  }
+  if (preview_embedding_state === "downloading") {
+    const percent = Math.min(
+      99,
+      Math.round((preview_download_step / PREVIEW_DOWNLOAD_STEPS) * 100),
+    );
+    const total_bytes = 465 * 1024 * 1024;
+    const done_bytes = Math.round((total_bytes * percent) / 100);
+    return {
+      ...PREVIEW_EMBEDDING_STATUS,
+      state: "loading",
+      cacheReady: false,
+      phase: "downloading",
+      filesDone: Math.min(4, Math.floor((percent / 100) * 5)),
+      filesTotal: 5,
+      downloadedBytes: done_bytes,
+      totalBytes: total_bytes,
+      currentFile: "model.onnx",
+      percent,
+      overallDownloadedBytes: done_bytes,
+      overallTotalBytes: total_bytes,
+      overallPercent: percent,
+    };
+  }
+  return {
+    ...PREVIEW_EMBEDDING_STATUS,
+    state: "notLoaded",
+    cacheReady: false,
+    phase: "idle",
+    filesDone: 0,
+    filesTotal: 5,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    currentFile: null,
+    percent: 0,
+    overallDownloadedBytes: 0,
+    overallTotalBytes: 0,
+    overallPercent: 0,
+  };
+}
+
+/** 推进下载：每次被轮询时进一步，走到末尾即就绪。 */
+function advancePreviewDownload(): void {
+  if (preview_embedding_state !== "downloading") {
+    return;
+  }
+  preview_download_step += 1;
+  if (preview_download_step >= PREVIEW_DOWNLOAD_STEPS) {
+    preview_embedding_state = "ready";
+    preview_download_step = 0;
+  }
+}
+
 /** 缺少参数报 invalidInput；空串交给各命令按后端语义校验。 */
 function readRequiredText(args: MockArgs, key: string): string {
   const value = args[key];
@@ -643,7 +712,18 @@ function saveMemorySettings(args: MockArgs): MemorySettings {
 }
 
 function getMemoryEmbeddingStatus(): MemoryEmbeddingStatus {
-  return { ...PREVIEW_EMBEDDING_STATUS };
+  // 轮询即推进，模拟真实下载的时间流逝。
+  advancePreviewDownload();
+  return buildPreviewEmbeddingStatus();
+}
+
+/** 预览里的「下载」：启动状态机并立即返回下载中。 */
+function startPreviewEmbeddingDownload(): MemoryEmbeddingStatus {
+  if (preview_embedding_state === "notLoaded") {
+    preview_embedding_state = "downloading";
+    preview_download_step = 1;
+  }
+  return buildPreviewEmbeddingStatus();
 }
 
 function listPendingEvidenceCleanups(): EvidenceCleanupItem[] {
@@ -738,7 +818,7 @@ export const memory_command_handlers: Record<string, MockHandler> = {
   get_memory_settings: () => getMemorySettings(),
   save_memory_settings: (args) => saveMemorySettings(args),
   get_memory_embedding_status: () => getMemoryEmbeddingStatus(),
-  load_memory_embedding: () => getMemoryEmbeddingStatus(),
+  load_memory_embedding: () => startPreviewEmbeddingDownload(),
   open_evidence_folder: () => openEvidenceFolder(),
   list_pending_evidence_cleanups: () => listPendingEvidenceCleanups(),
   resolve_evidence_cleanup: (args) => {

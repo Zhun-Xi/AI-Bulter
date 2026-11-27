@@ -754,11 +754,11 @@ impl MemoryService {
     }
 
     /// 触发一次向量推理以完成首次加载；无论成功失败都返回当前状态。
+    /// 显式下载并加载向量模型；由「下载」按钮或记忆设置触发。
+    ///
+    /// 与对话路径的 `embed()` 区别就在这里：只有本方法会真的去下载模型文件。
     pub async fn load_embedding(&self) -> MemoryEmbeddingStatus {
-        let _ = self
-            .embedder
-            .embed(vec!["warmup".to_string()], EmbedKind::Query)
-            .await;
+        let _ = self.embedder.ensure_downloaded().await;
         self.embedder.status()
     }
 

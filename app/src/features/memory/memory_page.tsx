@@ -1053,8 +1053,8 @@ export function MemoryPage() {
                     ) : (
                       <>
                         首次使用记忆需要下载约 465MB 的本地向量模型{" "}
-                        {embedding.model || "multilingual-e5-small"}，下载完成后可离线使用。也可以先在对话中继续，AI
-                        首次写入记忆时会自动下载。
+                        {embedding.model || "multilingual-e5-small"}，下载完成后可离线使用。
+                        下载不会自动触发：对话首次遇到记忆能力未就绪时，会先询问你是否下载。
                       </>
                     )}
                   </p>

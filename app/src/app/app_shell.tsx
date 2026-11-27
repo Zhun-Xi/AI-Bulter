@@ -6,6 +6,12 @@ import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
 import { EvidenceCleanupDialog } from "@/features/memory/evidence_cleanup_dialog";
+import {
+  EmbeddingDownloadPrompt,
+  EmbeddingEnablePrompt,
+} from "@/features/memory/embedding_download_prompt";
+import { EmbeddingStatusBadge } from "@/features/memory/embedding_status_badge";
+import { useEmbeddingDownloadPrompt } from "@/features/memory/use_embedding_download_prompt";
 import { Sidebar } from "./sidebar";
 
 /**
@@ -21,6 +27,8 @@ export function AppShell() {
   const sidebar_variant = location.pathname.startsWith("/settings")
     ? "settings"
     : "chat";
+  // 向量模型的询问式下载：对话路径不再静默下载，改由这里统一询问与跟踪。
+  const embedding_prompt = useEmbeddingDownloadPrompt();
   const is_sidebar_collapsed = useAppStore((state) => state.is_sidebar_collapsed);
   const toggleSidebarCollapsed = useAppStore((state) => state.toggleSidebarCollapsed);
   const is_medium_overlay_open = useAppStore((state) => state.is_medium_overlay_open);
@@ -105,6 +113,36 @@ export function AppShell() {
       </div>
 
       <EvidenceCleanupDialog />
+
+      <EmbeddingDownloadPrompt
+        open={embedding_prompt.is_prompt_open}
+        on_download={embedding_prompt.handleDownload}
+        on_skip={embedding_prompt.handleSkip}
+      />
+
+      <EmbeddingEnablePrompt
+        open={embedding_prompt.is_enable_prompt_open}
+        is_already_enabled={embedding_prompt.is_memory_enabled}
+        is_enabling={embedding_prompt.is_enabling}
+        on_enable={() => {
+          void embedding_prompt.enableMemoryServer().then(() => {
+            embedding_prompt.closeEnablePrompt();
+          });
+        }}
+        on_later={embedding_prompt.closeEnablePrompt}
+      />
+
+      {embedding_prompt.is_badge_dismissed ? null : (
+        <EmbeddingStatusBadge
+          embedding={embedding_prompt.embedding}
+          is_state_loaded={embedding_prompt.embedding !== null}
+          is_memory_enabled={embedding_prompt.is_memory_enabled}
+          is_enabling={embedding_prompt.is_enabling}
+          on_enable={() => void embedding_prompt.enableMemoryServer()}
+          on_retry={embedding_prompt.startDownload}
+          on_dismiss={embedding_prompt.dismissBadge}
+        />
+      )}
 
       {is_overlay_open ? (
         <div className="fixed inset-0 z-40">
