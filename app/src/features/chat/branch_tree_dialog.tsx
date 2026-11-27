@@ -54,7 +54,7 @@ export function BranchTreeDialog({ on_close }: BranchTreeDialogProps) {
         }
       }}
     >
-      <DialogContent className="max-w-lg">
+      <DialogContent size="lg">
         <DialogHeader
           title="分支结构"
           description="点击任意消息可切换到该支线的最新位置；当前活跃路径以强调色标出。编辑后的复制子树也在这里，可回看旧支线。"
@@ -94,7 +94,7 @@ export function BranchTreeDialog({ on_close }: BranchTreeDialogProps) {
                   <span
                     className={cn(
                       "mt-1.5 size-1.5 shrink-0 rounded-full",
-                      is_in_active_path ? "bg-accent" : "bg-line-strong",
+                      is_in_active_path ? "bg-fg" : "bg-line-strong",
                     )}
                   />
                   <span className="mt-px shrink-0 text-[11px] text-muted">
@@ -109,7 +109,7 @@ export function BranchTreeDialog({ on_close }: BranchTreeDialogProps) {
                     {preview || "（空消息）"}
                   </span>
                   {is_current ? (
-                    <span className="shrink-0 text-[10.5px] text-accent">当前</span>
+                    <span className="shrink-0 text-[10.5px] text-fg">当前</span>
                   ) : null}
                 </button>
               );

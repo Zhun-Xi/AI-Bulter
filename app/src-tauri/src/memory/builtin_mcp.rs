@@ -854,6 +854,8 @@ mod tests {
             name: "需求.docx".to_string(),
             text: "合同正文".to_string(),
             source_path: Some(source_path.to_string_lossy().into_owned()),
+            kind: "text".into(),
+            mime_type: None,
         }];
 
         let added = execute(
@@ -899,6 +901,8 @@ mod tests {
             name: "实际.docx".to_string(),
             text: "实际正文".to_string(),
             source_path: None,
+            kind: "text".into(),
+            mime_type: None,
         }];
 
         let added = execute(

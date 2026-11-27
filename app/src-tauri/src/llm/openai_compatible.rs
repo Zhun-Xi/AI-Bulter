@@ -100,15 +100,35 @@ fn build_wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
 fn build_wire_message(message: &ChatMessage) -> serde_json::Value {
     let mut wire = serde_json::Map::new();
     wire.insert("role".into(), json!(message.role.as_str()));
-    match &message.content {
-        Some(content) => {
-            wire.insert("content".into(), json!(content));
+    // 有媒体时 content 升级为多模态数组：文本在前，图片/视频依次跟在后面。
+    if !message.media.is_empty() {
+        let mut parts: Vec<serde_json::Value> = Vec::new();
+        if let Some(content) = &message.content
+            && !content.is_empty()
+        {
+            parts.push(json!({ "type": "text", "text": content }));
         }
-        None if message.role == ChatRole::Assistant => {
-            // 部分服务端要求 assistant 消息必须有 content 字段，仅调工具时显式 null。
-            wire.insert("content".into(), serde_json::Value::Null);
+        for media in &message.media {
+            let data_url = format!("data:{};base64,{}", media.mime_type, media.data_base64);
+            if media.kind == "image" {
+                parts.push(json!({ "type": "image_url", "image_url": { "url": data_url } }));
+            } else {
+                // 视频沿用同一形态；网关不支持时由发送前的能力校验拦住。
+                parts.push(json!({ "type": "video_url", "video_url": { "url": data_url } }));
+            }
         }
-        None => {}
+        wire.insert("content".into(), serde_json::Value::Array(parts));
+    } else {
+        match &message.content {
+            Some(content) => {
+                wire.insert("content".into(), json!(content));
+            }
+            None if message.role == ChatRole::Assistant => {
+                // 部分服务端要求 assistant 消息必须有 content 字段，仅调工具时显式 null。
+                wire.insert("content".into(), serde_json::Value::Null);
+            }
+            None => {}
+        }
     }
     if let Some(tool_calls) = &message.tool_calls
         && !tool_calls.is_empty()
@@ -491,7 +511,7 @@ impl ChatProvider for OpenAiCompatibleProvider {
 }
 
 /// 把底层连接/HTTP 错误映射成用户可读的中文提示；原始细节由调用方写入日志。
-fn friendly_model_error(url: &str, detail: &str) -> String {
+pub(crate) fn friendly_model_error(url: &str, detail: &str) -> String {
     let host = host_from_url(url);
     let lower = detail.to_lowercase();
     if [
@@ -544,6 +564,11 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
     trimmed.chars().take(max_chars).collect::<String>() + "…"
 }
 
+/// 供其他 provider 复用的响应体截断预览。
+pub(crate) fn truncate_body_preview(text: &str) -> String {
+    truncate_text(text, RESPONSE_BODY_PREVIEW_CHARS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,6 +578,7 @@ mod tests {
         ChatMessage {
             role: ChatRole::User,
             content: Some(content.to_string()),
+            media: Vec::new(),
             tool_calls: None,
             tool_call_id: None,
         }
@@ -718,6 +744,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::System,
                     content: Some("系统提示".to_string()),
+                    media: Vec::new(),
                     tool_calls: None,
                     tool_call_id: None,
                 },
@@ -767,6 +794,7 @@ mod tests {
                 dialect: ReasoningDialect::Openai,
                 effort: ReasoningEffort::Medium,
                 budget_tokens: None,
+                custom_param_name: None,
             }),
             extra_params,
         };
@@ -790,6 +818,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::System,
                     content: Some("系统提示".to_string()),
+                    media: Vec::new(),
                     tool_calls: None,
                     tool_call_id: None,
                 },
@@ -797,6 +826,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::Assistant,
                     content: None,
+                    media: Vec::new(),
                     tool_calls: Some(vec![ProviderToolCall {
                         id: "call_a".to_string(),
                         name: "echo".to_string(),
@@ -807,6 +837,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::Tool,
                     content: Some("hi".to_string()),
+                    media: Vec::new(),
                     tool_calls: None,
                     tool_call_id: Some("call_a".to_string()),
                 },
@@ -898,5 +929,63 @@ mod tests {
         assert_eq!(truncated.chars().count(), 201);
         assert!(truncated.ends_with('…'));
         assert_eq!(truncate_text(" 短 ", 200), "短");
+    }
+
+    #[test]
+    fn image_media_turns_content_into_multimodal_parts() {
+        let message = ChatMessage {
+            role: ChatRole::User,
+            content: Some("看图".into()),
+            media: vec![super::super::provider::ChatMessageMedia {
+                kind: "image".into(),
+                mime_type: "image/png".into(),
+                data_base64: "AAAA".into(),
+            }],
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let wire = build_wire_message(&message);
+        let parts = wire["content"].as_array().expect("content 应为数组");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "看图");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/png;base64,AAAA"
+        );
+    }
+
+    #[test]
+    fn video_media_uses_video_url_part() {
+        let message = ChatMessage {
+            role: ChatRole::User,
+            content: None,
+            media: vec![super::super::provider::ChatMessageMedia {
+                kind: "video".into(),
+                mime_type: "video/mp4".into(),
+                data_base64: "BBBB".into(),
+            }],
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let wire = build_wire_message(&message);
+        let parts = wire["content"].as_array().expect("content 应为数组");
+        // 没有文本时不产生空 text part。
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["type"], "video_url");
+    }
+
+    #[test]
+    fn plain_message_keeps_string_content() {
+        let message = ChatMessage {
+            role: ChatRole::User,
+            content: Some("纯文本".into()),
+            media: Vec::new(),
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let wire = build_wire_message(&message);
+        assert_eq!(wire["content"], "纯文本", "无媒体时保持字符串，兼容旧网关");
     }
 }

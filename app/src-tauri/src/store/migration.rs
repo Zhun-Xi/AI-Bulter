@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 10;
+pub const LATEST_SCHEMA_VERSION: i32 = 11;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -38,6 +38,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
         10,
         include_str!("../../migrations/0010_memory_history_events.sql"),
     ),
+    (11, include_str!("../../migrations/0011_api_format.sql")),
 ];
 
 /// 幂等迁移：已执行过的版本会跳过。

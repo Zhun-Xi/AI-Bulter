@@ -264,6 +264,8 @@ mod tests {
                 name: "a.txt".into(),
                 text: "hello".into(),
                 source_path: None,
+                kind: "text".into(),
+                mime_type: None,
             }],
             error_message: None,
             generation_meta: serde_json::json!({ "error": "网络中断" }),

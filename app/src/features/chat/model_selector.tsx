@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowLeft, Check, ChevronDown, Cpu, Settings } from "lucide-react";
 import type { ModelConfigView, ModelReasoningEffort, ModelSetting } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { createDefaultModelSetting } from "@/shared/lib/model_setting";
 import {
   EFFORT_SHORT_LABELS,
   REASONING_EFFORT_OPTIONS,
@@ -15,10 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown_menu";
 
-const DEFAULT_MODEL_SETTING: ModelSetting = {
-  supportsReasoning: true,
-  reasoningEffort: null,
-};
+const DEFAULT_MODEL_SETTING: ModelSetting = createDefaultModelSetting();
 
 /** 对话页当前的模型选择；按会话记在内存里，不写回配置。 */
 export interface ChatModelSelection {
@@ -46,15 +44,16 @@ function findEffectiveEffort(
   model: string | null,
   override_effort: ModelReasoningEffort | null,
 ): ModelReasoningEffort | null {
-  if (!config || !model || config.reasoningDialect === "none") {
+  if (!config || !model) {
     return null;
   }
   const setting = findModelSetting(config, model);
-  if (!setting.supportsReasoning) {
+  // 方言已下放到模型层：模型自己声明不发送时不产生任何思考字段。
+  if (!setting.supportsReasoning || setting.reasoningDialect === "none") {
     return null;
   }
-  const effort = override_effort ?? setting.reasoningEffort ?? config.reasoningEffort;
-  return effort === "off" ? null : effort;
+  const effort = override_effort ?? setting.reasoningEffort;
+  return effort === null || effort === "off" ? null : effort;
 }
 
 /** 输入卡片内的模型选择器：厂商 → 模型两级，并可快捷调整当前模型强度。 */
@@ -89,8 +88,8 @@ export function ModelSelector({
       : null;
   const is_effort_supported =
     Boolean(selected_config) &&
-    selected_config?.reasoningDialect !== "none" &&
-    selected_setting?.supportsReasoning !== false;
+    selected_setting?.supportsReasoning !== false &&
+    selected_setting?.reasoningDialect !== "none";
   // 正在浏览其他厂商的模型列表时，强度胶囊仍指向已提交的旧模型，容易误操作。
   const is_browsing_other_provider =
     stage === "model" &&
@@ -125,7 +124,7 @@ export function ModelSelector({
     const keep_override =
       config.id === selected_config?.id &&
       setting.supportsReasoning &&
-      config.reasoningDialect !== "none";
+      setting.reasoningDialect !== "none";
     on_selection_change({
       config_id: config.id,
       model,
@@ -232,8 +231,8 @@ export function ModelSelector({
               </div>
             ) : selected_config && selected_model ? (
               <p className="px-2 pb-1.5 text-[11.5px] text-muted">
-                {selected_config.reasoningDialect === "none"
-                  ? "该厂商未启用推理参数格式，不会发送思考字段"
+                {selected_setting?.reasoningDialect === "none"
+                  ? "该模型未启用推理参数格式，不会发送思考字段"
                   : "该模型不支持思考强度"}
               </p>
             ) : null}
@@ -253,7 +252,7 @@ export function ModelSelector({
                   >
                     <span className="min-w-0 flex-1 truncate">{config.name}</span>
                     {config.id === selected_config?.id ? (
-                      <Check size={14} className="shrink-0 text-accent" />
+                      <Check size={14} className="shrink-0 text-fg" />
                     ) : null}
                     {config.isDefault ? (
                       <span className="shrink-0 text-[11px] text-muted">默认</span>
@@ -292,7 +291,7 @@ export function ModelSelector({
                     <span className="min-w-0 flex-1 truncate">{model}</span>
                     {draft_config?.id === selected_config?.id &&
                     model === selected_model ? (
-                      <Check size={14} className="shrink-0 text-accent" />
+                      <Check size={14} className="shrink-0 text-fg" />
                     ) : null}
                   </DropdownMenuItem>
                 ))}
@@ -329,7 +328,7 @@ function EffortPill({
       className={cn(
         "min-w-0 justify-center rounded-full border px-2 py-0.5 text-[11px]",
         is_selected
-          ? "border-accent bg-accent/10 text-accent"
+          ? "border-fg/30 bg-canvas text-fg"
           : "border-line text-muted",
       )}
     >

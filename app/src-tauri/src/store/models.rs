@@ -170,11 +170,22 @@ pub struct ToolApprovalRequest {
 pub struct ConversationAttachment {
     /// 原始文件名，仅用于展示与提示词标题。
     pub name: String,
-    /// 提取后的纯文本；权威副本随用户节点持久化。
+    /// 提取后的纯文本；权威副本随用户节点持久化。图片/视频为空串。
     pub text: String,
     /// 上传时的本地绝对路径；仅用于复制原始依据，不进入请求正文。
     #[serde(default)]
     pub source_path: Option<String>,
+    /// 附件类别：`text`（文档/纯文本）/ `image` / `video`；旧数据缺省为 `text`。
+    #[serde(default = "default_attachment_kind")]
+    pub kind: String,
+    /// 图片/视频的 MIME；文档为 `None`。
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+/// 旧数据没有 `kind` 字段，一律按文本附件处理。
+fn default_attachment_kind() -> String {
+    "text".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,27 +276,85 @@ pub struct ModelConfigExtraParam {
     pub value: String,
 }
 
-/// 单个模型的差异化设置；厂商层继续持有 API Key、Base URL、方言与默认强度。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 单个模型的差异化设置；厂商层继续持有 API Key、Base URL 与协议格式。
+///
+/// 上下文窗口与输出上限从厂商层下放到模型层：`None` 表示沿用厂商层默认值，
+/// 这样旧数据零迁移即可继续工作。含 `f64`（temperature），故只实现 `PartialEq`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSetting {
     /// 缺省为 `true`；为 `false` 时不发送思考参数，对话页快捷强度也会隐藏。
-    #[serde(default = "default_supports_reasoning")]
+    #[serde(default = "default_true")]
     pub supports_reasoning: bool,
+    /// 该模型推理参数的方言：`none` / `openai` / `deepseek` / `anthropic` / `gemini`。
+    #[serde(default = "default_reasoning_dialect")]
+    pub reasoning_dialect: String,
     /// 该模型的默认强度；`None` 表示继承厂商层 `reasoning_effort`。
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// 缺省为 `true`；为 `false` 时对话页模型选择器不再列出该模型。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 该模型的上下文窗口；`None` 表示沿用厂商层 `context_window`。
+    #[serde(default)]
+    pub context_window: Option<i64>,
+    /// 该模型的最大输出 token；`None` 表示沿用厂商层 `max_tokens`。
+    #[serde(default)]
+    pub max_output_tokens: Option<i64>,
+    /// 输入类型：`text` / `image` / `video` / `pdf`。空列表表示只支持文本。
+    #[serde(default)]
+    pub input_types: Vec<String>,
+    /// 模型能力：`structuredOutput` / `nativeSearch` / `systemMessage`。
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// 该模型可选的推理档位；空列表表示使用全局档位表。
+    #[serde(default)]
+    pub reasoning_levels: Vec<String>,
+    /// 推理参数的厂商专属映射；`None` 表示使用内置方言映射。
+    #[serde(default)]
+    pub reasoning_mapping: Option<serde_json::Value>,
+    /// 该模型的采样温度；`None` 表示沿用厂商层 `temperature`。
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    /// 该模型的最大输出 token（与 `max_output_tokens` 同义，按模型层口径取用）。
+    #[serde(default)]
+    pub max_tokens: Option<i64>,
+    /// 思考强度的请求体字段名（如 `reasoning_effort` / `reasoning`）；
+    /// `None` 表示走内置方言映射。值仍取选中的推理等级。
+    #[serde(default)]
+    pub reasoning_param_name: Option<String>,
 }
 
-fn default_supports_reasoning() -> bool {
+fn default_true() -> bool {
     true
+}
+
+/// 旧数据没有模型级方言，一律按不发送推理参数处理。
+fn default_reasoning_dialect() -> String {
+    "none".to_string()
+}
+
+/// 缺省协议格式：`chat/completions`，与迁移 0011 的列默认值一致。
+pub fn default_api_format() -> String {
+    "chat".to_string()
 }
 
 impl Default for ModelSetting {
     fn default() -> Self {
         Self {
             supports_reasoning: true,
+            reasoning_dialect: default_reasoning_dialect(),
             reasoning_effort: None,
+            enabled: true,
+            context_window: None,
+            max_output_tokens: None,
+            input_types: Vec::new(),
+            capabilities: Vec::new(),
+            reasoning_levels: Vec::new(),
+            reasoning_mapping: None,
+            temperature: None,
+            max_tokens: None,
+            reasoning_param_name: None,
         }
     }
 }
@@ -304,10 +373,9 @@ pub struct ModelConfigView {
     pub max_tokens: Option<i64>,
     /// 模型上下文窗口，供请求前预算与压缩使用。
     pub context_window: i64,
-    /// 推理参数方言：`none` / `openai` / `deepseek` / `anthropic` / `gemini`。
-    pub reasoning_dialect: String,
-    /// 厂商默认思考强度：`off` / `minimal` / `low` / `medium` / `high` / `max`。
-    pub reasoning_effort: String,
+    /// HTTP 协议格式：`chat`（chat/completions）或 `responses`（/responses）。
+    #[serde(default = "default_api_format")]
+    pub api_format: String,
     /// 模型级覆盖：key 为模型名；缺省条目表示继承厂商设置并支持思考。
     #[serde(default)]
     pub model_settings: BTreeMap<String, ModelSetting>,
@@ -338,12 +406,9 @@ pub struct ModelConfigInput {
     /// 未传时保留已有值，新建配置使用默认 65536。
     #[serde(default)]
     pub context_window: Option<i64>,
-    /// 未传时保留已有值，新建配置默认 `none`。
+    /// 未传时保留已有值，新建配置默认 `chat`。
     #[serde(default)]
-    pub reasoning_dialect: Option<String>,
-    /// 未传时保留已有值，新建配置默认 `off`。
-    #[serde(default)]
-    pub reasoning_effort: Option<String>,
+    pub api_format: Option<String>,
     /// 未传时保留已有值；只会保存当前 `models` 内的条目。
     #[serde(default)]
     pub model_settings: Option<BTreeMap<String, ModelSetting>>,

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Outlet } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
 import { useBreakpoint } from "@/shared/lib/use_breakpoint";
 import { useAppStore } from "@/stores/app_store";
@@ -16,6 +16,11 @@ import { Sidebar } from "./sidebar";
  */
 export function AppShell() {
   const breakpoint = useBreakpoint();
+  const location = useLocation();
+  // 设置路由下侧栏只显示设置导航，不再露出会话列表。
+  const sidebar_variant = location.pathname.startsWith("/settings")
+    ? "settings"
+    : "chat";
   const is_sidebar_collapsed = useAppStore((state) => state.is_sidebar_collapsed);
   const toggleSidebarCollapsed = useAppStore((state) => state.toggleSidebarCollapsed);
   const is_medium_overlay_open = useAppStore((state) => state.is_medium_overlay_open);
@@ -54,9 +59,11 @@ export function AppShell() {
     closeMobileDrawer();
   }, [breakpoint, closeMediumOverlay, closeMobileDrawer]);
 
+  // 设置页在小屏已有顶部横向导航，不再叠抽屉：同一组导航出现两遍只会让人迷糊。
+  const is_settings_route = sidebar_variant === "settings";
   const is_overlay_open =
     (breakpoint === "medium" && is_medium_overlay_open) ||
-    (breakpoint === "narrow" && is_mobile_drawer_open);
+    (breakpoint === "narrow" && is_mobile_drawer_open && !is_settings_route);
   const closeOverlay =
     breakpoint === "medium" ? closeMediumOverlay : closeMobileDrawer;
 
@@ -85,6 +92,7 @@ export function AppShell() {
         >
           <Sidebar
             collapsed={breakpoint === "medium" ? true : is_sidebar_collapsed}
+            variant={sidebar_variant}
             onToggleCollapse={breakpoint === "wide" ? toggleSidebarCollapsed : undefined}
             onExpand={breakpoint === "medium" ? openMediumOverlay : undefined}
             onNavigate={breakpoint === "medium" ? closeMediumOverlay : undefined}
@@ -113,6 +121,7 @@ export function AppShell() {
           >
             <Sidebar
               collapsed={false}
+              variant={sidebar_variant}
               onToggleCollapse={closeOverlay}
               onNavigate={closeOverlay}
             />

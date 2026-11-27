@@ -11,6 +11,7 @@ import type {
   MemorySettings,
   MemoryStatus,
   ModelConfigView,
+  ModelReasoningDialect,
   ModelReasoningEffort,
   ModelSetting,
   ToolApprovalDecision,
@@ -295,6 +296,15 @@ const MOCK_REASONING_EFFORTS: ModelReasoningEffort[] = [
   "max",
 ];
 
+/** 模型级推理方言白名单；与 Rust `ALL_DIALECT_IDS` 保持一致。 */
+const MOCK_REASONING_DIALECTS: ModelReasoningDialect[] = [
+  "none",
+  "openai",
+  "deepseek",
+  "anthropic",
+  "gemini",
+];
+
 /** 旧数据没有模型级设置时补空对象；只保留当前模型列表内的合法条目。 */
 function sanitizeModelSettings(
   value: unknown,
@@ -308,16 +318,66 @@ function sanitizeModelSettings(
     if (!models.includes(model) || !raw || typeof raw !== "object") {
       continue;
     }
-    const entry = raw as { supportsReasoning?: unknown; reasoningEffort?: unknown };
+    const entry = raw as {
+      supportsReasoning?: unknown;
+      reasoningDialect?: unknown;
+      reasoningEffort?: unknown;
+      enabled?: unknown;
+      contextWindow?: unknown;
+      maxOutputTokens?: unknown;
+      inputTypes?: unknown;
+      capabilities?: unknown;
+      reasoningLevels?: unknown;
+      reasoningMapping?: unknown;
+      temperature?: unknown;
+      maxTokens?: unknown;
+      reasoningParamName?: unknown;
+    };
     const supports_reasoning = entry.supportsReasoning !== false;
     const effort =
       typeof entry.reasoningEffort === "string" &&
       MOCK_REASONING_EFFORTS.includes(entry.reasoningEffort as ModelReasoningEffort)
         ? (entry.reasoningEffort as ModelReasoningEffort)
         : null;
+    // 推理方言随模型走；旧数据缺省 none（不发任何思考字段）。
+    const dialect =
+      typeof entry.reasoningDialect === "string" &&
+      MOCK_REASONING_DIALECTS.includes(entry.reasoningDialect as never)
+        ? (entry.reasoningDialect as ModelReasoningDialect)
+        : "none";
     settings[model] = {
       supportsReasoning: supports_reasoning,
+      reasoningDialect: dialect,
       reasoningEffort: supports_reasoning ? effort : null,
+      enabled: entry.enabled !== false,
+      contextWindow: typeof entry.contextWindow === "number" ? entry.contextWindow : null,
+      maxOutputTokens:
+        typeof entry.maxOutputTokens === "number" ? entry.maxOutputTokens : null,
+      inputTypes: Array.isArray(entry.inputTypes)
+        ? (entry.inputTypes.filter((item): item is string => typeof item === "string") as never)
+        : ["text"],
+      capabilities: Array.isArray(entry.capabilities)
+        ? (entry.capabilities.filter((item): item is string => typeof item === "string") as never)
+        : [],
+      reasoningLevels: Array.isArray(entry.reasoningLevels)
+        ? (entry.reasoningLevels.filter((item): item is string => typeof item === "string") as never)
+        : [],
+      reasoningMapping:
+        entry.reasoningMapping && typeof entry.reasoningMapping === "object"
+          ? (entry.reasoningMapping as Record<string, unknown>)
+          : null,
+      temperature:
+        typeof entry.temperature === "number" && Number.isFinite(entry.temperature)
+          ? entry.temperature
+          : null,
+      maxTokens:
+        typeof entry.maxTokens === "number" && entry.maxTokens > 0
+          ? entry.maxTokens
+          : null,
+      reasoningParamName:
+        typeof entry.reasoningParamName === "string" && entry.reasoningParamName.trim()
+          ? entry.reasoningParamName.trim()
+          : null,
     };
   }
   return settings;
@@ -358,8 +418,6 @@ function readStoredDatabase(): MockDatabase | null {
       return {
         ...config,
         models,
-        reasoningDialect: config.reasoningDialect ?? "none",
-        reasoningEffort: config.reasoningEffort ?? "off",
         modelSettings: sanitizeModelSettings(config.modelSettings, models),
         extraParams: Array.isArray(config.extraParams) ? config.extraParams : [],
       };
@@ -368,8 +426,6 @@ function readStoredDatabase(): MockDatabase | null {
       (config) =>
         !Array.isArray(config.models) ||
         config.models.length === 0 ||
-        !config.reasoningDialect ||
-        !config.reasoningEffort ||
         !config.modelSettings ||
         typeof config.modelSettings !== "object" ||
         !Array.isArray(config.extraParams),

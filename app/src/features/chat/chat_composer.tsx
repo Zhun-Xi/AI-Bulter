@@ -113,13 +113,59 @@ export function ChatComposer({
     if (result.documents.length === 0) {
       return;
     }
+    const accepted = filter_by_model_capability(result.documents);
+    if (accepted.length === 0) {
+      return;
+    }
     setAttachments((previous) => {
-      const next = [...previous, ...result.documents];
+      const next = [...previous, ...accepted];
       if (next.length > MAX_ATTACHMENT_COUNT) {
         pushToast(`单条消息最多携带 ${MAX_ATTACHMENT_COUNT} 个附件`, "error");
         return next.slice(0, MAX_ATTACHMENT_COUNT);
       }
       return next;
+    });
+  }
+
+  /**
+   * 按当前选中模型声明的输入类型过滤附件。
+   *
+   * 模型未声明任何输入类型时按「只支持文本」处理（与后端一致）；
+   * 被拦下的附件逐个提示，返回可以加入列表的部分。
+   */
+  function filter_by_model_capability(documents: UploadedDocument[]): UploadedDocument[] {
+    const config = configs.find((item) => item.id === selection.config_id) ?? configs[0];
+    const model = selection.model ?? config?.models?.[0] ?? config?.model ?? null;
+    if (!config || !model) {
+      return documents;
+    }
+    const input_types = config.modelSettings?.[model]?.inputTypes ?? (["text"] as const);
+    const can = (value: string): boolean => input_types.includes(value as never);
+    return documents.filter((document) => {
+      const kind = document.kind ?? "text";
+      if (kind === "image") {
+        if (can("image")) {
+          return true;
+        }
+        pushToast(`${document.name}：模型 ${model} 未声明支持图片输入`, "error");
+        return false;
+      }
+      if (kind === "video") {
+        if (can("video")) {
+          return true;
+        }
+        pushToast(`${document.name}：模型 ${model} 未声明支持视频输入`, "error");
+        return false;
+      }
+      const is_pdf = document.name.toLowerCase().endsWith(".pdf");
+      if (is_pdf ? can("pdf") || can("text") : can("text")) {
+        return true;
+      }
+      pushToast(
+        `${document.name}：模型 ${model} 未声明支持${is_pdf ? " PDF" : "文档"}输入`,
+        "error",
+      );
+      return false;
     });
   }
 
@@ -291,7 +337,7 @@ export function ChatComposer({
         <div
           className={cn(
             "pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-panel border-2 border-dashed",
-            "border-accent bg-bg/90 text-fg",
+            "border-line-strong bg-bg/90 text-fg",
           )}
         >
           <span className="text-[13px] font-medium">松开以添加文件</span>
@@ -427,7 +473,7 @@ export function ChatComposer({
                 "relative inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
                 "after:absolute after:-inset-1.5 after:content-['']",
                 can_send
-                  ? "bg-accent-soft text-accent-fg hover:bg-[#b6efd0] active:bg-[#a9ebc8]"
+                  ? "bg-fg text-bg hover:bg-fg/90 active:bg-fg/80"
                   : "cursor-not-allowed bg-canvas text-muted/70",
               )}
             >

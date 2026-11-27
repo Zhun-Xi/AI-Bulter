@@ -63,7 +63,8 @@ pub struct ContextAssembly {
     pub events: Vec<CompactionEvent>,
 }
 
-type CacheKey = (String, String, String);
+/// 缓存键四元组：模型名也参与，避免同一配置下切换模型复用旧摘要。
+type CacheKey = (String, String, String, String);
 
 /// 摘要缓存。活跃节点变化即自然失效；进程重启后丢失，最多多花一次摘要调用。
 #[derive(Debug, Default)]
@@ -81,8 +82,9 @@ impl CompactionCache {
         conversation_id: &str,
         active_node_id: &str,
         model_config_id: &str,
+        model: &str,
     ) -> Option<String> {
-        let key = cache_key(conversation_id, active_node_id, model_config_id);
+        let key = cache_key(conversation_id, active_node_id, model_config_id, model);
         self.entries
             .lock()
             .expect("压缩缓存锁中毒")
@@ -95,9 +97,10 @@ impl CompactionCache {
         conversation_id: &str,
         active_node_id: &str,
         model_config_id: &str,
+        model: &str,
         summary: String,
     ) {
-        let key = cache_key(conversation_id, active_node_id, model_config_id);
+        let key = cache_key(conversation_id, active_node_id, model_config_id, model);
         self.entries
             .lock()
             .expect("压缩缓存锁中毒")
@@ -109,7 +112,7 @@ impl CompactionCache {
         self.entries
             .lock()
             .expect("压缩缓存锁中毒")
-            .retain(|(stored_conversation, _, _), _| stored_conversation != conversation_id);
+            .retain(|(stored_conversation, _, _, _), _| stored_conversation != conversation_id);
     }
 
     pub fn clear(&self) {
@@ -117,11 +120,17 @@ impl CompactionCache {
     }
 }
 
-fn cache_key(conversation_id: &str, active_node_id: &str, model_config_id: &str) -> CacheKey {
+fn cache_key(
+    conversation_id: &str,
+    active_node_id: &str,
+    model_config_id: &str,
+    model: &str,
+) -> CacheKey {
     (
         conversation_id.to_string(),
         active_node_id.to_string(),
         model_config_id.to_string(),
+        model.to_string(),
     )
 }
 
@@ -275,7 +284,12 @@ async fn apply_summary(
     let summarize_count = groups.len() - keep_rounds;
     let (old_groups, keep_groups) = groups.split_at(summarize_count);
 
-    let summary = match cache.get(conversation_id, active_node_id, &model.model_config_id) {
+    let summary = match cache.get(
+        conversation_id,
+        active_node_id,
+        &model.model_config_id,
+        &model.model,
+    ) {
         Some(cached) => Some(cached),
         None => match request_summary(provider, model, old_groups).await {
             Ok(summary) => {
@@ -287,6 +301,7 @@ async fn apply_summary(
                         conversation_id,
                         active_node_id,
                         &model.model_config_id,
+                        &model.model,
                         summary.clone(),
                     );
                     Some(summary)
@@ -328,6 +343,7 @@ async fn request_summary(
             ChatMessage {
                 role: ChatRole::User,
                 content: Some(build_summary_input(old_groups)),
+                media: Vec::new(),
                 tool_calls: None,
                 tool_call_id: None,
             },
@@ -489,6 +505,7 @@ fn system_message(content: String) -> ChatMessage {
     ChatMessage {
         role: ChatRole::System,
         content: Some(content),
+        media: Vec::new(),
         tool_calls: None,
         tool_call_id: None,
     }
@@ -884,18 +901,21 @@ mod tests {
             ChatMessage {
                 role: ChatRole::User,
                 content: Some("第一条".to_string()),
+                media: Vec::new(),
                 tool_calls: None,
                 tool_call_id: None,
             },
             ChatMessage {
                 role: ChatRole::Assistant,
                 content: Some("回答".to_string()),
+                media: Vec::new(),
                 tool_calls: None,
                 tool_call_id: None,
             },
             ChatMessage {
                 role: ChatRole::User,
                 content: Some("第二条".to_string()),
+                media: Vec::new(),
                 tool_calls: None,
                 tool_call_id: None,
             },
@@ -923,6 +943,7 @@ mod tests {
         let mut user_message = vec![ChatMessage {
             role: ChatRole::User,
             content: None,
+            media: Vec::new(),
             tool_calls: None,
             tool_call_id: None,
         }];
@@ -1014,6 +1035,7 @@ mod tests {
         let mut message = ChatMessage {
             role: ChatRole::User,
             content: Some("头".to_string() + &"中".repeat(4000) + "尾"),
+            media: Vec::new(),
             tool_calls: None,
             tool_call_id: None,
         };
@@ -1028,12 +1050,12 @@ mod tests {
     #[test]
     fn cache_invalidate_only_drops_target_conversation() {
         let cache = CompactionCache::new();
-        cache.put("c1", "a1", "m1", "摘要一".into());
-        cache.put("c2", "a1", "m1", "摘要二".into());
+        cache.put("c1", "a1", "m1", "gpt-a", "摘要一".into());
+        cache.put("c2", "a1", "m1", "gpt-a", "摘要二".into());
         cache.invalidate_conversation("c1");
-        assert!(cache.get("c1", "a1", "m1").is_none());
-        assert_eq!(cache.get("c2", "a1", "m1").as_deref(), Some("摘要二"));
+        assert!(cache.get("c1", "a1", "m1", "gpt-a").is_none());
+        assert_eq!(cache.get("c2", "a1", "m1", "gpt-a").as_deref(), Some("摘要二"));
         cache.clear();
-        assert!(cache.get("c2", "a1", "m1").is_none());
+        assert!(cache.get("c2", "a1", "m1", "gpt-a").is_none());
     }
 }

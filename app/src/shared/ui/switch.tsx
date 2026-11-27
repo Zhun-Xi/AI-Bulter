@@ -7,7 +7,8 @@ export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrim
     <SwitchPrimitive.Root
       className={cn(
         "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-line-strong bg-hover transition-colors duration-150",
-        "data-[state=checked]:border-accent data-[state=checked]:bg-accent",
+        // 打开态用深色而非品牌色：全站强调色收敛为中性。
+        "data-[state=checked]:border-fg data-[state=checked]:bg-fg",
         "disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}

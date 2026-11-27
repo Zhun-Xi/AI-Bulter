@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tauri::State;
 
 use crate::AppState;
 use crate::error::{AppError, AppResult};
-use crate::llm::openai_compatible::OpenAiCompatibleProvider;
-use crate::llm::provider::{ChatMessage, ChatProvider, ChatRequest};
+use crate::llm::provider::{ChatMessage, ChatRequest};
 use crate::llm::reasoning::{ALL_DIALECT_IDS, ALL_EFFORT_IDS};
 use crate::llm::secret_store::secret_ref_for_config;
 use crate::session::now_millis;
@@ -16,6 +16,17 @@ use crate::store::model_config_store::{self, ModelConfigRow};
 use crate::store::models::{
     ChatRole, ModelConfigInput, ModelConfigView, ModelSetting, TestModelResult,
 };
+
+/// 模型输入类型白名单，顺序即展示顺序。
+pub const ALL_INPUT_TYPES: [&str; 4] = ["text", "image", "video", "pdf"];
+
+/// 模型能力白名单。
+pub const ALL_MODEL_CAPABILITIES: [&str; 3] =
+    ["structuredOutput", "nativeSearch", "systemMessage"];
+
+/// 常用推理档位参考值（含 `xhigh`）。保存时不再按此白名单校验，
+/// 模型可以声明任意档位；保留常量供后续展示与默认选项使用。
+pub const ALL_REASONING_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "none"];
 
 #[tauri::command]
 pub fn list_model_configs(state: State<'_, AppState>) -> AppResult<Vec<ModelConfigView>> {
@@ -116,7 +127,63 @@ fn resolve_models(models: Option<&[String]>, fallback_model: &str) -> AppResult<
     }
 }
 
-/// 归一化模型级设置：剪掉已不在 `models` 中的条目，校验强度，不支持思考的模型清空强度。
+/// 归一化白名单列表：保序、去重、丢弃非白名单项。
+fn normalize_string_list(values: &[String], allowed: &[&str]) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || !allowed.contains(&trimmed) {
+            continue;
+        }
+        if !result.iter().any(|existing| existing == trimmed) {
+            result.push(trimmed.to_string());
+        }
+    }
+    result
+}
+
+/// 归一化自由取值列表：保序、去重、去空，不限制取值。
+fn normalize_free_string_list(values: &[String]) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !result.iter().any(|existing| existing == trimmed) {
+            result.push(trimmed.to_string());
+        }
+    }
+    result
+}
+
+/// 校验可选的采样温度：必须是 0–2 之间的有限数，否则报错。
+fn normalize_optional_temperature(value: Option<f64>) -> AppResult<Option<f64>> {
+    match value {
+        Some(temperature) if !temperature.is_finite() || !(0.0..=2.0).contains(&temperature) => {
+            Err(AppError::InvalidInput(
+                "模型的 temperature 需在 0 到 2 之间".into(),
+            ))
+        }
+        other => Ok(other),
+    }
+}
+
+/// 校验可选的窗口/上限类数值：必须是正整数，否则报错。
+fn normalize_optional_positive(
+    value: Option<i64>,
+    label: &str,
+) -> AppResult<Option<i64>> {
+    match value {
+        Some(number) if number <= 0 => Err(AppError::InvalidInput(format!(
+            "{label} 必须为正整数"
+        ))),
+        other => Ok(other),
+    }
+}
+
+/// 归一化模型级设置：剪掉已不在 `models` 中的条目，校验方言与强度，
+/// 不支持思考的模型清空强度；档位列表只做去空去重，不限制取值。
 fn normalize_model_settings(
     input: Option<BTreeMap<String, ModelSetting>>,
     existing: Option<&BTreeMap<String, ModelSetting>>,
@@ -128,6 +195,12 @@ fn normalize_model_settings(
         if !models.iter().any(|candidate| candidate == &model) {
             continue;
         }
+        let reasoning_dialect = normalize_choice(
+            Some(setting.reasoning_dialect.as_str()),
+            "none",
+            ALL_DIALECT_IDS,
+            &format!("模型 {model} 的推理参数格式"),
+        )?;
         let reasoning_effort = setting
             .reasoning_effort
             .as_deref()
@@ -135,15 +208,44 @@ fn normalize_model_settings(
             .filter(|value| !value.is_empty())
             .map(|value| normalize_choice(Some(value), "off", ALL_EFFORT_IDS, "思考强度"))
             .transpose()?;
+        let supports_reasoning = setting.supports_reasoning;
         normalized.insert(
             model,
             ModelSetting {
-                supports_reasoning: setting.supports_reasoning,
-                reasoning_effort: if setting.supports_reasoning {
+                supports_reasoning,
+                reasoning_dialect,
+                reasoning_effort: if supports_reasoning {
                     reasoning_effort
                 } else {
                     None
                 },
+                enabled: setting.enabled,
+                context_window: normalize_optional_positive(
+                    setting.context_window,
+                    "模型的上下文窗口",
+                )?,
+                max_output_tokens: normalize_optional_positive(
+                    setting.max_output_tokens,
+                    "模型的最大输出 token",
+                )?,
+                input_types: normalize_string_list(&setting.input_types, &ALL_INPUT_TYPES),
+                capabilities: normalize_string_list(
+                    &setting.capabilities,
+                    &ALL_MODEL_CAPABILITIES,
+                ),
+                reasoning_levels: normalize_free_string_list(&setting.reasoning_levels),
+                reasoning_mapping: setting.reasoning_mapping,
+                temperature: normalize_optional_temperature(setting.temperature)?,
+                max_tokens: normalize_optional_positive(
+                    setting.max_tokens,
+                    "模型的最大输出 token",
+                )?,
+                reasoning_param_name: setting
+                    .reasoning_param_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
             },
         );
     }
@@ -208,23 +310,14 @@ pub fn save_model_config(
         &models,
     )?;
 
-    let reasoning_dialect = normalize_choice(
-        input.reasoning_dialect.as_deref(),
+    let api_format = normalize_choice(
+        input.api_format.as_deref(),
         existing
             .as_ref()
-            .map(|row| row.reasoning_dialect.as_str())
-            .unwrap_or("none"),
-        ALL_DIALECT_IDS,
-        "推理参数格式",
-    )?;
-    let reasoning_effort = normalize_choice(
-        input.reasoning_effort.as_deref(),
-        existing
-            .as_ref()
-            .map(|row| row.reasoning_effort.as_str())
-            .unwrap_or("off"),
-        ALL_EFFORT_IDS,
-        "思考强度",
+            .map(|row| row.api_format.as_str())
+            .unwrap_or("chat"),
+        &crate::llm::ALL_API_FORMATS,
+        "API 格式",
     )?;
     let extra_params = match &input.extra_params {
         Some(entries) => crate::llm::extra_params::validate_extra_params(entries)?,
@@ -277,8 +370,7 @@ pub fn save_model_config(
                     .map(|row| row.context_window)
                     .unwrap_or(model_config_store::DEFAULT_CONTEXT_WINDOW)
             }),
-        reasoning_dialect,
-        reasoning_effort,
+        api_format,
         model_settings,
         extra_params,
         created_at: existing.as_ref().map(|row| row.created_at).unwrap_or(now),
@@ -393,16 +485,51 @@ pub fn set_default_model_config(
     list_model_configs(state)
 }
 
-/// 发一次非流式 `chat/completions`（`max_tokens = 1`）验证连通性，不修改任何状态。
+/// 读取某个配置的明文 API Key，供用户在设置页点击「显示」时使用。
+///
+/// **这是 `secret_store` 中「命令返回值不得包含明文 Key」的唯一例外**：
+/// 只在用户显式点击眼睛按钮时调用，返回值直接进输入框，不写日志、不进 toast、
+/// 也不随 `list_model_configs` 批量返回。新增调用点前请确认符合这条约束。
+#[tauri::command]
+pub fn reveal_model_api_key(
+    state: State<'_, AppState>,
+    config_id: String,
+) -> AppResult<Option<String>> {
+    // 先确认配置存在，避免用任意字符串探测钥匙串。
+    state
+        .db
+        .with_conn(|conn| model_config_store::find_model_config_row(conn, &config_id))?
+        .ok_or_else(|| AppError::NotFound(format!("模型配置 {config_id} 不存在")))?;
+    state.secrets.get_api_key(&config_id)
+}
+
+/// 发一次非流式最小请求验证连通性，不修改任何状态。
+///
+/// 传了 `model_id` 时用该模型和它的 `model_settings` 组装请求（`temperature` 用
+/// `config.temperature`，`max_tokens` 取模型覆盖值）；不传则沿用主模型的最小请求
+/// （`temperature = 0`、`max_tokens = 1`）。
 #[tauri::command]
 pub async fn test_model_config(
     state: State<'_, AppState>,
     config_id: String,
+    model_id: Option<String>,
 ) -> AppResult<TestModelResult> {
     let config = state
         .db
         .with_conn(|conn| model_config_store::find_model_config_row(conn, &config_id))?
         .ok_or_else(|| AppError::NotFound(format!("模型配置 {config_id} 不存在")))?;
+    let selected_model = model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(model) = selected_model
+        && !config.models.iter().any(|candidate| candidate == model)
+    {
+        return Err(AppError::InvalidInput(format!(
+            "模型 {model} 不在配置「{}」的模型列表中",
+            config.name
+        )));
+    }
     let api_key = match state.secrets.get_api_key(&config_id)? {
         Some(api_key) => api_key,
         None => {
@@ -414,21 +541,40 @@ pub async fn test_model_config(
         }
     };
 
-    let provider = OpenAiCompatibleProvider::new(config.base_url.clone(), api_key)?;
+    let provider = crate::llm::create_provider(
+        &config.api_format,
+        config.base_url.clone(),
+        api_key,
+    )?;
+    // 指定模型时按该模型自己的设置组装请求：温度取厂商层值，
+    // 输出上限只取该模型的覆盖值，未覆盖时交给服务端默认。
+    let (model, temperature, max_tokens) = match selected_model {
+        Some(model) => (
+            model.to_string(),
+            config.temperature,
+            config
+                .model_settings
+                .get(model)
+                .and_then(|setting| setting.max_output_tokens),
+        ),
+        // 主模型走最小请求：max_tokens=1 才能快速判定连通性。
+        None => (config.model.clone(), 0.0, Some(1)),
+    };
     let request = ChatRequest {
-        model: config.model.clone(),
+        model,
         messages: vec![ChatMessage {
             role: ChatRole::User,
             content: Some("ping".into()),
+            media: Vec::new(),
             tool_calls: None,
             tool_call_id: None,
         }],
-        temperature: 0.0,
-        max_tokens: Some(1),
+        temperature,
+        max_tokens,
         stream: false,
         tools: None,
         tool_choice: None,
-        // 连通性测试只发最小请求：思考预算与 max_tokens=1 互斥，带上反而会假失败。
+        // 连通性测试只发最小请求：思考预算与 max_tokens 过小互斥，带上反而会假失败。
         reasoning: None,
         extra_params: Default::default(),
     };
@@ -501,6 +647,122 @@ pub async fn list_available_models(
     parse_model_ids(&body)
 }
 
+/// 单个模型的元信息；字段缺省表示该服务端没有提供。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    pub id: String,
+    /// 服务端声明的上下文窗口；常见于 OpenRouter / vLLM / LM Studio。
+    pub context_window: Option<i64>,
+    /// 服务端声明的最大输出 token。
+    pub max_output_tokens: Option<i64>,
+    /// 服务端声明的输入模态（如 `["text","image"]`）。
+    pub input_modalities: Vec<String>,
+}
+
+/// 从 `{ data: [{ id, context_length, max_completion_tokens, architecture }] }` 里
+/// 抽出模型元信息。不同网关字段各不相同，认不出就是 `None`，不猜。
+fn parse_model_infos(body: &str) -> AppResult<Vec<ModelInfo>> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| AppError::Llm("模型列表返回格式不合法".into()))?;
+    let data = value
+        .get("data")
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| AppError::Llm("模型列表返回格式不合法".into()))?;
+    let mut infos: Vec<ModelInfo> = data
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(|value| value.as_str())?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            // 各家字段名不一致，按常见别名依次尝试。
+            let context_window = ["context_length", "context_window", "max_context_length"]
+                .iter()
+                .find_map(|key| item.get(*key).and_then(|value| value.as_i64()))
+                .filter(|value| *value > 0);
+            let max_output_tokens = ["max_completion_tokens", "max_output_tokens"]
+                .iter()
+                .find_map(|key| item.get(*key).and_then(|value| value.as_i64()))
+                .filter(|value| *value > 0);
+            let input_modalities = item
+                .pointer("/architecture/input_modalities")
+                .and_then(|value| value.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Some(ModelInfo {
+                id: id.to_string(),
+                context_window,
+                max_output_tokens,
+                input_modalities,
+            })
+        })
+        .collect();
+    infos.sort_by(|left, right| left.id.cmp(&right.id));
+    infos.dedup_by(|left, right| left.id == right.id);
+    Ok(infos)
+}
+
+/// 拉取模型列表并带上服务端声明的元信息，供模型设置表单自动带出上下文窗口等字段。
+///
+/// 与 `list_available_models` 共用鉴权与错误口径；元信息缺失时前端自行降级。
+#[tauri::command]
+pub async fn list_model_infos(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key: Option<String>,
+    config_id: Option<String>,
+) -> AppResult<Vec<ModelInfo>> {
+    let base_url = base_url.trim().to_string();
+    validate_base_url(&base_url)?;
+    let provided_key = api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let api_key = match provided_key {
+        Some(key) => Some(key),
+        None => match config_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(config_id) => state.secrets.get_api_key(config_id)?,
+            None => None,
+        },
+    };
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|err| AppError::Llm(format!("初始化 HTTP 客户端失败: {err}")))?;
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let mut request = client.get(url);
+    if let Some(api_key) = api_key {
+        request = request.bearer_auth(api_key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| AppError::Llm(format!("获取模型列表失败: {err}")))?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let preview: String = body.chars().take(200).collect();
+        return Err(AppError::Llm(format!(
+            "获取模型列表失败（HTTP {status}）：{preview}"
+        )));
+    }
+    parse_model_infos(&body)
+}
+
 /// 解析 OpenAI 兼容的 `{ "data": [{ "id": "..." }] }`，去重排序。
 fn parse_model_ids(body: &str) -> AppResult<Vec<String>> {
     let value: serde_json::Value = serde_json::from_str(body)
@@ -524,8 +786,8 @@ fn parse_model_ids(body: &str) -> AppResult<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_model_settings, normalize_models, parse_model_ids, resolve_models,
-        validate_base_url,
+        normalize_model_settings, normalize_models, parse_model_ids, parse_model_infos,
+        resolve_models, validate_base_url,
     };
     use crate::error::AppError;
     use crate::store::models::ModelSetting;
@@ -535,6 +797,7 @@ mod tests {
         ModelSetting {
             supports_reasoning,
             reasoning_effort: effort.map(str::to_string),
+            ..ModelSetting::default()
         }
     }
 
@@ -697,6 +960,142 @@ mod tests {
         assert_eq!(
             kept.get("model-a").and_then(|item| item.reasoning_effort.as_deref()),
             Some("low")
+        );
+    }
+
+    #[test]
+    fn normalize_model_settings_validates_dialect_against_allow_list() {
+        let mut input = BTreeMap::new();
+        input.insert(
+            "model-a".to_string(),
+            ModelSetting {
+                reasoning_dialect: "openai".into(),
+                ..ModelSetting::default()
+            },
+        );
+        let normalized =
+            normalize_model_settings(Some(input), None, &["model-a".to_string()]).expect("应通过");
+        assert_eq!(normalized["model-a"].reasoning_dialect, "openai");
+
+        let mut invalid = BTreeMap::new();
+        invalid.insert(
+            "model-a".to_string(),
+            ModelSetting {
+                reasoning_dialect: "bogus".into(),
+                ..ModelSetting::default()
+            },
+        );
+        assert!(matches!(
+            normalize_model_settings(Some(invalid), None, &["model-a".to_string()]),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn normalize_model_settings_trims_and_dedupes_reasoning_levels_without_whitelist() {
+        let mut input = BTreeMap::new();
+        input.insert(
+            "model-a".to_string(),
+            ModelSetting {
+                reasoning_levels: vec![
+                    " off ".into(),
+                    "custom-level".into(),
+                    "custom-level".into(),
+                    "".into(),
+                ],
+                ..ModelSetting::default()
+            },
+        );
+        let normalized =
+            normalize_model_settings(Some(input), None, &["model-a".to_string()]).expect("应通过");
+        assert_eq!(
+            normalized["model-a"].reasoning_levels,
+            vec!["off".to_string(), "custom-level".to_string()]
+        );
+    }
+
+    #[test]
+    fn parse_model_infos_reads_known_metadata_aliases() {
+        // OpenRouter 风格：context_length + architecture.input_modalities。
+        let body = r#"{"data":[
+            {"id":"z-model","context_length":200000,"architecture":{"input_modalities":["text","image"]}},
+            {"id":"a-model","context_window":128000,"max_completion_tokens":8192},
+            {"id":"bare-model"}
+        ]}"#;
+        let infos = parse_model_infos(body).expect("应解析成功");
+        assert_eq!(infos.len(), 3);
+        // 按 id 排序：a-model 在前。
+        assert_eq!(infos[0].id, "a-model");
+        assert_eq!(infos[0].context_window, Some(128_000));
+        assert_eq!(infos[0].max_output_tokens, Some(8192));
+        assert_eq!(infos[1].id, "bare-model");
+        assert_eq!(infos[1].context_window, None, "没有元信息时保持 None，不猜");
+        assert!(infos[1].input_modalities.is_empty());
+        assert_eq!(infos[2].id, "z-model");
+        assert_eq!(infos[2].context_window, Some(200_000));
+        assert_eq!(infos[2].input_modalities, vec!["text", "image"]);
+    }
+
+    #[test]
+    fn parse_model_infos_rejects_malformed_and_skips_blank_ids() {
+        assert!(parse_model_infos(r#"{"nope":1}"#).is_err());
+        let blank = r#"{"data":[{"id":"  "},{"id":"ok"}]}"#;
+        let infos = parse_model_infos(blank).expect("应解析成功");
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].id, "ok");
+    }
+
+    #[test]
+    fn normalize_model_settings_accepts_model_level_temperature_and_param_name() {
+        let mut input = BTreeMap::new();
+        let mut entry = setting(true, Some("high"));
+        entry.temperature = Some(1.2);
+        entry.max_tokens = Some(4096);
+        entry.reasoning_param_name = Some("  reasoning_effort  ".to_string());
+        input.insert("model-a".to_string(), entry);
+
+        let normalized =
+            normalize_model_settings(Some(input), None, &["model-a".to_string()])
+                .expect("应归一化成功");
+        let kept = &normalized["model-a"];
+        assert_eq!(kept.temperature, Some(1.2));
+        assert_eq!(kept.max_tokens, Some(4096));
+        // 自定义字段名要去掉首尾空白。
+        assert_eq!(kept.reasoning_param_name.as_deref(), Some("reasoning_effort"));
+    }
+
+    #[test]
+    fn normalize_model_settings_rejects_out_of_range_temperature() {
+        let mut input = BTreeMap::new();
+        let mut entry = setting(true, None);
+        entry.temperature = Some(3.0);
+        input.insert("model-a".to_string(), entry);
+        assert!(matches!(
+            normalize_model_settings(Some(input), None, &["model-a".to_string()]),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        // 负数与 NaN 也要拒绝。
+        for bad in [-0.1_f64, f64::NAN] {
+            let mut input = BTreeMap::new();
+            let mut entry = setting(true, None);
+            entry.temperature = Some(bad);
+            input.insert("model-a".to_string(), entry);
+            assert!(normalize_model_settings(Some(input), None, &["model-a".to_string()]).is_err());
+        }
+    }
+
+    #[test]
+    fn normalize_model_settings_drops_blank_param_name() {
+        let mut input = BTreeMap::new();
+        let mut entry = setting(true, None);
+        entry.reasoning_param_name = Some("   ".to_string());
+        input.insert("model-a".to_string(), entry);
+        let normalized =
+            normalize_model_settings(Some(input), None, &["model-a".to_string()]).expect("应成功");
+        assert_eq!(
+            normalized["model-a"].reasoning_param_name, None,
+            "空白字段名应视为未填写"
         );
     }
 }

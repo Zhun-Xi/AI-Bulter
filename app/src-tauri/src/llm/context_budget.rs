@@ -96,6 +96,7 @@ mod tests {
         ChatMessage {
             role,
             content: content.map(str::to_string),
+            media: Vec::new(),
             tool_calls: None,
             tool_call_id: None,
         }
@@ -122,6 +123,7 @@ mod tests {
         let with_tool = ChatMessage {
             role: ChatRole::Assistant,
             content: None,
+            media: Vec::new(),
             tool_calls: Some(vec![crate::llm::provider::ProviderToolCall {
                 id: "call_1".into(),
                 name: "echo".into(),

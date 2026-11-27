@@ -184,7 +184,7 @@ export function ConversationItem({
             role="status"
             aria-label="正在生成回复"
             title="正在生成回复"
-            className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent-fg"
+            className="size-1.5 shrink-0 animate-pulse rounded-full bg-muted"
           />
         ) : null}
         {conversation.isTemp ? (
@@ -310,7 +310,7 @@ export function ConversationItem({
               <Folder size={14} className="text-muted" />
               <span className="flex-1">不归类</span>
               {conversation.folderId === null ? (
-                <Check size={14} className="text-accent" />
+                <Check size={14} className="text-fg" />
               ) : null}
             </button>
             {folders.map((folder) => (
@@ -326,7 +326,7 @@ export function ConversationItem({
                 <Folder size={14} className="text-muted" />
                 <span className="min-w-0 flex-1 truncate">{folder.name}</span>
                 {conversation.folderId === folder.id ? (
-                  <Check size={14} className="text-accent" />
+                  <Check size={14} className="text-fg" />
                 ) : null}
               </button>
             ))}

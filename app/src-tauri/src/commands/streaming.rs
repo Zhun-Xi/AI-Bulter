@@ -10,7 +10,6 @@ use crate::AppState;
 use crate::agent::agent_loop::{AgentModel, AgentRun, run_agent};
 use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::error::{AppError, AppResult};
-use crate::llm::openai_compatible::OpenAiCompatibleProvider;
 use crate::llm::provider::ChatProvider;
 use crate::llm::reasoning::{ReasoningParams, resolve_reasoning_params};
 use crate::llm::stream_event::ChatStreamEvent;
@@ -26,6 +25,7 @@ use super::with_conversation_repo;
 struct ActiveModel {
     id: String,
     base_url: String,
+    api_format: String,
     model: String,
     api_key: String,
     temperature: f64,
@@ -64,13 +64,21 @@ fn resolve_active_model(
         }
         None => config.model.clone(),
     };
-    let reasoning = resolve_reasoning_params(
-        &config.reasoning_dialect,
-        &config.reasoning_effort,
-        config.model_settings.get(&model),
-        reasoning_effort,
-        &model,
-    )?;
+    let setting = config.model_settings.get(&model);
+    // 模型级窗口/输出上限优先，未设置时回落到厂商层默认值。
+    let context_window = setting
+        .and_then(|setting| setting.context_window)
+        .unwrap_or(config.context_window);
+    // 模型层两个输出上限字段同义，任一有值即覆盖厂商层。
+    let max_tokens = setting
+        .and_then(|setting| setting.max_output_tokens.or(setting.max_tokens))
+        .or(config.max_tokens);
+    // 采样温度同样支持模型级覆盖；未设置时沿用厂商层。
+    let temperature = setting
+        .and_then(|setting| setting.temperature)
+        .unwrap_or(config.temperature);
+    // 方言与默认强度只认模型级设置；模型未配置时按「不发送推理参数」处理。
+    let reasoning = resolve_reasoning_params(setting, reasoning_effort, &model)?;
     let api_key = state
         .secrets
         .get_api_key(&config.id)?
@@ -79,14 +87,66 @@ fn resolve_active_model(
     Ok(ActiveModel {
         id: config.id,
         base_url: config.base_url,
+        api_format: config.api_format,
         model,
         api_key,
-        temperature: config.temperature,
-        max_tokens: config.max_tokens,
-        context_window: config.context_window,
+        temperature,
+        max_tokens,
+        context_window,
         reasoning,
         extra_params,
     })
+}
+
+/// 按模型声明的输入类型校验本轮附件。
+///
+/// 规则：文档附件要求 `text` 或 `pdf`（`.pdf` 需要 `pdf`）；图片要求 `image`；
+/// 视频要求 `video`。模型没有声明任何输入类型时按「只支持文本」处理。
+fn validate_attachments_against_model(
+    state: &AppState,
+    model: &ActiveModel,
+    attachments: &[ConversationAttachment],
+) -> AppResult<()> {
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let input_types = state
+        .db
+        .with_conn(|conn| {
+            Ok(model_config_store::find_model_config_row(conn, &model.id)?
+                .and_then(|row| row.model_settings.get(&model.model).cloned()))
+        })?
+        .map(|setting| setting.input_types)
+        .unwrap_or_default();
+    let has = |value: &str| input_types.iter().any(|item| item == value);
+    for attachment in attachments {
+        let (required, label) = if attachment.kind == "image" {
+            ("image", "图片")
+        } else if attachment.kind == "video" {
+            ("video", "视频")
+        } else if attachment
+            .name
+            .to_ascii_lowercase()
+            .ends_with(".pdf")
+        {
+            ("pdf", "PDF")
+        } else {
+            ("text", "文档")
+        };
+        let allowed = if required == "text" {
+            // 文本能力：显式声明 text，或用 pdf 覆盖 PDF 文档。
+            has("text") || (label == "PDF" && has("pdf"))
+        } else {
+            has(required)
+        };
+        if !allowed {
+            return Err(AppError::InvalidInput(format!(
+                "模型 {} 未声明支持{label}输入，请在「设置 → 模型」中为该模型勾选输入类型",
+                model.model
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl ActiveModel {
@@ -150,7 +210,13 @@ pub async fn send_message(
         model.as_deref(),
         reasoning_effort.as_deref(),
     )?;
-    let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
+    // 附件能力校验：前端已按模型声明过滤，这里是防绕过的最终裁决。
+    validate_attachments_against_model(app_state, &model, &attachments)?;
+    let provider = crate::llm::create_provider(
+        &model.api_format,
+        model.base_url.clone(),
+        model.api_key.clone(),
+    )?;
 
     let target_id = conversation_id.clone().unwrap_or_else(|| {
         if is_temp {
@@ -196,7 +262,7 @@ pub async fn send_message(
 
     let result = run_agent_cli(
         app_state,
-        &provider,
+        provider.as_ref(),
         AgentRunParams {
             conversation_id,
             request_id: request_id.clone(),
@@ -315,7 +381,11 @@ pub async fn regenerate_message(
         model.as_deref(),
         reasoning_effort.as_deref(),
     )?;
-    let provider = OpenAiCompatibleProvider::new(model.base_url.clone(), model.api_key.clone())?;
+    let provider = crate::llm::create_provider(
+        &model.api_format,
+        model.base_url.clone(),
+        model.api_key.clone(),
+    )?;
 
     let cancel = app_state
         .generation
@@ -346,7 +416,7 @@ pub async fn regenerate_message(
 
     let result = run_agent_cli(
         app_state,
-        &provider,
+        provider.as_ref(),
         AgentRunParams {
             conversation_id: conversation_id.clone(),
             request_id: request_id.clone(),
@@ -468,8 +538,7 @@ mod tests {
             max_tokens: None,
             is_default: true,
             context_window: model_config_store::DEFAULT_CONTEXT_WINDOW,
-            reasoning_dialect: "openai".into(),
-            reasoning_effort: "medium".into(),
+            api_format: "chat".into(),
             model_settings,
             extra_params: vec![],
             created_at: 1,
@@ -516,7 +585,7 @@ mod tests {
             "model-b".to_string(),
             crate::store::models::ModelSetting {
                 supports_reasoning: false,
-                reasoning_effort: None,
+                ..Default::default()
             },
         );
         insert_config(&state, &["model-a", "model-b"], model_settings);

@@ -19,8 +19,8 @@ const STATUS_LABEL: Record<ToolCallStatus, string> = {
 
 const STATUS_TONE: Record<ToolCallStatus, string> = {
   running: "bg-bg text-muted",
-  awaiting_approval: "bg-accent-soft text-accent-fg",
-  success: "bg-accent-soft text-accent-fg",
+  awaiting_approval: "bg-canvas text-muted",
+  success: "bg-canvas text-muted",
   error: "bg-danger/10 text-danger",
   denied: "bg-bg text-muted",
   cancelled: "bg-bg text-muted",

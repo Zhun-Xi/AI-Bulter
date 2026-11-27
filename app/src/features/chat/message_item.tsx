@@ -53,7 +53,7 @@ export function MessageItem({
       )}
     >
       {is_assistant ? (
-        <span className="mt-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[10px] font-semibold tracking-tight text-accent-fg">
+        <span className="mt-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-canvas text-[10px] font-semibold tracking-tight text-fg">
           AI
         </span>
       ) : null}

@@ -107,9 +107,16 @@ pub struct ReasoningParams {
     pub effort: ReasoningEffort,
     /// 显式预算优先于按强度换算（当前界面不暴露，保留给后续精确控制）。
     pub budget_tokens: Option<i64>,
+    /// 用户自定义的请求体字段名；`Some` 时跳过内置方言映射，直接写该字段。
+    pub custom_param_name: Option<String>,
 }
 
 impl ReasoningParams {
+    /// 当前强度的 id（`off` / `minimal` / …）；供其他协议（如 Responses）自行映射。
+    pub fn effort_id(&self) -> &'static str {
+        self.effort.id()
+    }
+
     /// 由配置值构造；方言为 `none` 或强度为 `off` 时返回 `None`（不写任何字段）。
     pub fn from_config(dialect: &str, effort: &str) -> Option<Self> {
         let dialect = ReasoningDialect::from_id(dialect);
@@ -121,11 +128,27 @@ impl ReasoningParams {
             dialect,
             effort,
             budget_tokens: None,
+            custom_param_name: None,
         })
     }
 
     /// 把该方言对应的字段写入请求体。
+    ///
+    /// 若配置了 `custom_param_name`，跳过内置方言映射，直接把当前强度的 id
+    /// 写到该字段名下——用于不同厂商对同一语义使用不同字段名的情况。
     pub fn apply_to_body(&self, body: &mut Map<String, Value>) {
+        if let Some(name) = self
+            .custom_param_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            if self.effort == ReasoningEffort::Off {
+                return;
+            }
+            body.insert(name.to_string(), json!(self.effort.id()));
+            return;
+        }
         match self.dialect {
             ReasoningDialect::None => {}
             ReasoningDialect::Openai => {
@@ -177,14 +200,13 @@ impl ReasoningParams {
     }
 }
 
-/// 按「请求覆盖 > 模型默认 > 厂商默认」解析一次请求的思考参数。
+/// 按「请求覆盖 > 模型默认」解析一次请求的思考参数。
 ///
-/// `ModelSetting` 缺省（`None`）表示该模型支持思考并继承厂商默认；
+/// 方言与默认强度都取自模型级 `ModelSetting`，不读取厂商层设置：
+/// 模型没有设置条目时既没有方言也没有默认强度，视作「不发送推理参数」。
 /// `supports_reasoning = false` 的模型只接受显式 `off`，其它强度直接拒绝，
 /// 避免绕过前端隐藏逻辑硬塞思考参数。
 pub fn resolve_reasoning_params(
-    dialect: &str,
-    provider_effort: &str,
     setting: Option<&ModelSetting>,
     override_effort: Option<&str>,
     model_label: &str,
@@ -209,15 +231,24 @@ pub fn resolve_reasoning_params(
         }
         return Ok(None);
     }
+    let dialect = setting
+        .map(|setting| setting.reasoning_dialect.as_str())
+        .unwrap_or("none");
     let model_effort = setting
         .and_then(|setting| setting.reasoning_effort.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let effort = override_effort
-        .as_deref()
-        .or(model_effort)
-        .unwrap_or(provider_effort);
-    Ok(ReasoningParams::from_config(dialect, effort))
+    let effort = override_effort.as_deref().or(model_effort).unwrap_or("off");
+    let mut params = ReasoningParams::from_config(dialect, effort);
+    // 自定义字段名与内置方言互斥：填了就不再走 dialect 分支。
+    if let Some(params) = params.as_mut() {
+        params.custom_param_name = setting
+            .and_then(|setting| setting.reasoning_param_name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+    }
+    Ok(params)
 }
 
 #[cfg(test)]
@@ -229,6 +260,7 @@ mod tests {
             dialect,
             effort,
             budget_tokens: None,
+            custom_param_name: None,
         }
     }
 
@@ -300,15 +332,22 @@ mod tests {
             dialect: ReasoningDialect::Gemini,
             effort: ReasoningEffort::Low,
             budget_tokens: Some(6000),
+            custom_param_name: None,
         };
         params.apply_to_body(&mut body);
         assert_eq!(body["thinkingConfig"]["thinkingBudget"], 6000);
     }
 
-    fn model_setting(supports_reasoning: bool, effort: Option<&str>) -> ModelSetting {
+    fn model_setting(
+        supports_reasoning: bool,
+        dialect: &str,
+        effort: Option<&str>,
+    ) -> ModelSetting {
         ModelSetting {
             supports_reasoning,
+            reasoning_dialect: dialect.to_string(),
             reasoning_effort: effort.map(str::to_string),
+            ..ModelSetting::default()
         }
     }
 
@@ -317,58 +356,116 @@ mod tests {
     }
 
     #[test]
-    fn missing_model_setting_inherits_provider_effort() {
-        let params =
-            resolve_reasoning_params("openai", "medium", None, None, "m").expect("应解析成功");
-        assert_eq!(resolved_effort(params), Some("medium"));
+    fn missing_model_setting_sends_nothing() {
+        let params = resolve_reasoning_params(None, None, "m").expect("应解析成功");
+        assert!(params.is_none());
+
+        // 请求覆盖也不能让未配置的模型凭空产生方言。
+        let params = resolve_reasoning_params(None, Some("high"), "m").expect("应解析成功");
+        assert!(params.is_none());
     }
 
     #[test]
-    fn model_default_overrides_provider_and_request_override_wins() {
-        let setting = model_setting(true, Some("low"));
-        let params = resolve_reasoning_params("openai", "medium", Some(&setting), None, "m")
-            .expect("模型默认应生效");
+    fn model_default_is_used_and_request_override_wins() {
+        let setting = model_setting(true, "openai", Some("low"));
+        let params = resolve_reasoning_params(Some(&setting), None, "m").expect("模型默认应生效");
         assert_eq!(resolved_effort(params), Some("low"));
 
         let params =
-            resolve_reasoning_params("openai", "medium", Some(&setting), Some("max"), "m")
-                .expect("请求覆盖应生效");
+            resolve_reasoning_params(Some(&setting), Some("max"), "m").expect("请求覆盖应生效");
         assert_eq!(resolved_effort(params), Some("max"));
     }
 
     #[test]
-    fn unsupported_model_only_accepts_explicit_off() {
-        let setting = model_setting(false, Some("high"));
+    fn model_dialect_comes_from_model_setting() {
+        let setting = model_setting(true, "anthropic", Some("medium"));
+        let params = resolve_reasoning_params(Some(&setting), None, "m").expect("应解析成功");
+        let params = params.expect("应产生推理参数");
+        assert_eq!(params.dialect, ReasoningDialect::Anthropic);
+
+        // 方言为 none 的模型即便有默认强度也不产生参数。
+        let setting = model_setting(true, "none", Some("high"));
         assert!(
-            resolve_reasoning_params("openai", "medium", Some(&setting), None, "m")
+            resolve_reasoning_params(Some(&setting), None, "m")
+                .expect("应解析成功")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unsupported_model_only_accepts_explicit_off() {
+        let setting = model_setting(false, "openai", Some("high"));
+        assert!(
+            resolve_reasoning_params(Some(&setting), None, "m")
                 .expect("缺省应不发送")
                 .is_none()
         );
         assert!(
-            resolve_reasoning_params("openai", "medium", Some(&setting), Some("off"), "m")
+            resolve_reasoning_params(Some(&setting), Some("off"), "m")
                 .expect("显式关闭应允许")
                 .is_none()
         );
         assert!(matches!(
-            resolve_reasoning_params("openai", "medium", Some(&setting), Some("high"), "m"),
+            resolve_reasoning_params(Some(&setting), Some("high"), "m"),
             Err(AppError::InvalidInput(_))
         ));
     }
 
     #[test]
     fn invalid_override_effort_is_rejected() {
+        let setting = model_setting(true, "openai", Some("medium"));
         assert!(matches!(
-            resolve_reasoning_params("openai", "medium", None, Some("bogus"), "m"),
+            resolve_reasoning_params(Some(&setting), Some("bogus"), "m"),
             Err(AppError::InvalidInput(_))
         ));
     }
 
     #[test]
     fn none_dialect_never_sends_even_with_override() {
-        let setting = model_setting(true, Some("high"));
-        let params =
-            resolve_reasoning_params("none", "high", Some(&setting), Some("max"), "m")
-                .expect("方言为 none 时应静默跳过");
+        let setting = model_setting(true, "none", Some("high"));
+        let params = resolve_reasoning_params(Some(&setting), Some("max"), "m")
+            .expect("方言为 none 时应静默跳过");
         assert!(params.is_none());
+    }
+
+    #[test]
+    fn custom_param_name_overrides_builtin_dialect_mapping() {
+        let mut body = Map::new();
+        let params = ReasoningParams {
+            dialect: ReasoningDialect::Openai,
+            effort: ReasoningEffort::Medium,
+            budget_tokens: None,
+            custom_param_name: Some("thinking_level".into()),
+        };
+        params.apply_to_body(&mut body);
+        // 自定义字段名生效，内置的 reasoning_effort 不再写入。
+        assert_eq!(body["thinking_level"], "medium");
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn custom_param_name_skips_write_when_effort_is_off() {
+        let mut body = Map::new();
+        let params = ReasoningParams {
+            dialect: ReasoningDialect::Openai,
+            effort: ReasoningEffort::Off,
+            budget_tokens: None,
+            custom_param_name: Some("thinking_level".into()),
+        };
+        params.apply_to_body(&mut body);
+        assert!(body.is_empty(), "关闭思考时不应写任何字段");
+    }
+
+    #[test]
+    fn blank_custom_param_name_falls_back_to_dialect() {
+        let mut body = Map::new();
+        let params = ReasoningParams {
+            dialect: ReasoningDialect::Openai,
+            effort: ReasoningEffort::High,
+            budget_tokens: None,
+            custom_param_name: Some("   ".into()),
+        };
+        params.apply_to_body(&mut body);
+        assert_eq!(body["reasoning_effort"], "high", "空白自定义名应走内置映射");
     }
 }

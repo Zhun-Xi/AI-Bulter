@@ -475,7 +475,7 @@ function EmbeddingProgressBanner({ status }: { status: MemoryEmbeddingStatus }) 
               // 当前文件名变化时重新挂载，避免跨文件重置产生过渡滞后。
               key={status.currentFile ?? "idle"}
               className={cn(
-                "h-full rounded-full bg-accent",
+                "h-full rounded-full bg-fg",
                 percent > 0 ? "transition-[width] duration-200" : "transition-none",
               )}
               style={{ width: `${percent}%` }}

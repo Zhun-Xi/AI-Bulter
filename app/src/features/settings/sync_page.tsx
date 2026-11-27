@@ -18,7 +18,7 @@ export function SyncPage() {
         <ul className="mt-4 divide-y divide-line/70">
           {PLANNED_SYNC_METHODS.map((item) => (
             <li key={item} className="flex items-start gap-2.5 py-2.5 text-[13px] text-fg">
-              <span className="mt-[7px] size-1 shrink-0 rounded-full bg-accent" />
+              <span className="mt-[7px] size-1 shrink-0 rounded-full bg-line-strong" />
               <span className="min-w-0">{item}</span>
             </li>
           ))}

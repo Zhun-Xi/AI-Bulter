@@ -94,7 +94,8 @@ fn v9_database_upgrades_to_v10_without_losing_history() {
             assert_eq!(new_content, "用户对花生过敏");
 
             let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            assert_eq!(version, 10);
+            // 跟随常量，新增迁移时本测试不需要再改。
+            assert_eq!(version, app_lib::store::migration::LATEST_SCHEMA_VERSION);
             Ok(())
         })
         .expect("v9 库升级失败");
@@ -112,6 +113,8 @@ fn migration_sql(version: i32) -> &'static str {
         7 => include_str!("../migrations/0007_model_config_models.sql"),
         8 => include_str!("../migrations/0008_model_settings.sql"),
         9 => include_str!("../migrations/0009_memory.sql"),
+        10 => include_str!("../migrations/0010_memory_history_events.sql"),
+        11 => include_str!("../migrations/0011_api_format.sql"),
         other => panic!("未定义的迁移版本 {other}"),
     }
 }
@@ -276,6 +279,7 @@ fn message(role: &str, content: &str) -> ChatMessage {
     ChatMessage {
         role,
         content: Some(content.to_string()),
+        media: Vec::new(),
         tool_calls: None,
         tool_call_id: None,
     }

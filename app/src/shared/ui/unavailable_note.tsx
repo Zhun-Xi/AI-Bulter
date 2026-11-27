@@ -15,7 +15,7 @@ export function UnavailableNote({ description, className }: UnavailableNoteProps
         className,
       )}
     >
-      <Info size={16} className="mt-0.5 shrink-0 text-accent" />
+      <Info size={16} className="mt-0.5 shrink-0 text-muted" />
       <div className="min-w-0 text-[13px]">
         <p className="font-medium text-fg">即将上线，敬请期待</p>
         {description ? <p className="mt-1 text-muted">{description}</p> : null}

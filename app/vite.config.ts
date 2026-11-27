@@ -24,7 +24,8 @@ export default defineConfig(() => ({
   clearScreen: false,
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
-    port: 1420,
+    // 1420 落在 Windows 的保留端口段（1386–1485），bind 会报 EACCES。
+    port: 5180,
     strictPort: true,
     host: host || false,
     hmr: host

@@ -4,9 +4,14 @@ import { cn } from "@/shared/lib/cn";
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md";
 
+/**
+ * 按钮变体。`primary` 与 `secondary` 视觉一致（中性白底灰边），
+ * 保留为独立变体名是为了让调用点继续表达「这是主操作」的语义，
+ * 将来若要再加一级强调只需改这一处。
+ */
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
-    "border border-accent/25 bg-accent-soft text-accent-fg hover:bg-[#b9efd1] active:bg-[#aaebc7] disabled:border-line disabled:bg-canvas disabled:text-muted",
+    "border border-line bg-bg text-fg hover:border-line-strong hover:bg-canvas active:bg-hover disabled:border-line disabled:bg-canvas disabled:text-muted",
   secondary:
     "border border-line bg-bg text-fg hover:border-line-strong hover:bg-canvas disabled:text-muted",
   ghost: "text-fg hover:bg-hover disabled:text-muted",

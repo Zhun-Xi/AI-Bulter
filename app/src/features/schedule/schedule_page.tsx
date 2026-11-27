@@ -27,8 +27,8 @@ interface SourceStyle {
 const SOURCE_STYLES: Record<ScheduleSource, SourceStyle> = {
   local: {
     label: "本地日程",
-    tag_class: "border-accent/20 bg-accent-soft text-accent-fg",
-    bar_class: "bg-accent",
+    tag_class: "border-line bg-canvas text-muted",
+    bar_class: "bg-line-strong",
   },
   calendar: {
     label: "系统日历",
@@ -135,7 +135,7 @@ export function SchedulePage() {
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-8">
         <div className="flex w-full flex-col gap-4">
-          <div className="flex items-center gap-2.5 rounded-panel border border-accent/20 bg-accent-soft/50 p-4 text-[12.5px] text-accent-fg">
+          <div className="flex items-center gap-2.5 rounded-panel border border-line bg-canvas p-4 text-[12.5px] text-muted">
             <Info size={15} className="shrink-0" />
             <p className="min-w-0">
               日程功能正在准备中，当前展示为示例布局。
@@ -187,17 +187,17 @@ export function SchedulePage() {
                         className="flex min-h-8 gap-3 border-b border-line/60 py-1.5 last:border-b-0"
                       >
                         <span className="w-12 shrink-0 pt-0.5">
-                          <span className="inline-flex rounded-full bg-accent-soft/60 px-1.5 text-[10.5px] leading-5 text-accent-fg">
+                          <span className="inline-flex rounded-full bg-canvas px-1.5 text-[10.5px] leading-5 text-muted">
                             {padTwo(hour)}:00
                           </span>
                         </span>
                         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                           {is_now_row ? (
                             <div className="flex items-center gap-2">
-                              <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[10px] leading-4 text-accent-fg">
+                              <span className="shrink-0 rounded-full bg-canvas px-2 text-[10px] leading-4 text-muted">
                                 现在 {formatMinuteOfDay(now_minutes)}
                               </span>
-                              <span className="h-px flex-1 bg-accent" />
+                              <span className="h-px flex-1 bg-fg/40" />
                             </div>
                           ) : null}
                           {hour_items.map((item) => (
@@ -217,7 +217,7 @@ export function SchedulePage() {
                         className="absolute right-2 -translate-y-1/2"
                         style={{ top: (hour - START_HOUR) * HOUR_HEIGHT_PX }}
                       >
-                        <span className="inline-flex rounded-full bg-accent-soft/60 px-1.5 text-[10.5px] leading-5 text-accent-fg">
+                        <span className="inline-flex rounded-full bg-canvas px-1.5 text-[10.5px] leading-5 text-muted">
                           {padTwo(hour)}:00
                         </span>
                       </span>
@@ -257,8 +257,8 @@ export function SchedulePage() {
                       className="pointer-events-none absolute inset-x-0 z-10"
                       style={{ top: now_top }}
                     >
-                      <div className="relative h-px bg-accent">
-                        <span className="absolute -top-2 right-0 rounded-full bg-accent-soft px-2 text-[10px] leading-4 text-accent-fg">
+                      <div className="relative h-px bg-fg/40">
+                        <span className="absolute -top-2 right-0 rounded-full bg-canvas px-2 text-[10px] leading-4 text-muted">
                           现在 {formatMinuteOfDay(now_minutes)}
                         </span>
                       </div>

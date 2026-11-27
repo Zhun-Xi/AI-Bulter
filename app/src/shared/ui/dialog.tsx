@@ -7,18 +7,38 @@ export const Dialog = DialogPrimitive.Root;
 export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
 
+/** 弹窗宽度档位：小确认框到超长表单宽弹窗。 */
+export type DialogSize = "sm" | "md" | "lg" | "xl";
+
+const CONTENT_SIZE_CLASS: Record<DialogSize, string> = {
+  sm: "max-w-sm",
+  md: "max-w-md",
+  lg: "max-w-2xl",
+  xl: "w-[min(1024px,calc(100vw-48px))] max-w-none",
+};
+
+export interface DialogContentProps
+  extends ComponentProps<typeof DialogPrimitive.Content> {
+  /** 宽度档位，默认 `md`（448px）；`xl` 按视口比例放大并封顶 1024px。 */
+  size?: DialogSize;
+}
+
 export function DialogContent({
   className,
   children,
+  size = "md",
   ...props
-}: ComponentProps<typeof DialogPrimitive.Content>) {
+}: DialogContentProps) {
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[#101828]/25 backdrop-blur-[1px]" />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2",
+          // 宽度按视口留边、高度封顶 dvh：小窗口也不会顶出屏幕。
+          "fixed left-1/2 top-1/2 z-50 w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2",
+          "max-h-[calc(100dvh-32px)] overflow-y-auto",
           "rounded-panel border border-line bg-bg p-5 shadow-float",
+          CONTENT_SIZE_CLASS[size],
           className,
         )}
         {...props}
@@ -64,6 +84,15 @@ export function DialogBody({ children }: { children: ReactNode }) {
   return <div className="flex flex-col gap-3">{children}</div>;
 }
 
+/**
+ * 底部操作区。内容在 Content 里滚动时本区吸附在底边。
+ * 用 `shadow-[0_-8px_0_var(--color-bg)]` 在顶部铺一条与背景同色的“补丁”，
+ * 遮住滚动内容从缝隙透出的部分；不用负底部外边距，避免内容溢出边框。
+ */
 export function DialogFooter({ children }: { children: ReactNode }) {
-  return <div className="mt-5 flex items-center justify-end gap-2">{children}</div>;
+  return (
+    <div className="sticky bottom-0 z-10 mt-5 flex items-center justify-end gap-2 border-t border-line/70 bg-bg px-0 pb-1 pt-3">
+      {children}
+    </div>
+  );
 }

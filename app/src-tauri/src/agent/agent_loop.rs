@@ -489,6 +489,7 @@ async fn drive_agent(
                     } else {
                         Some(content)
                     },
+                    media: Vec::new(),
                     tool_calls: Some(tool_calls.clone()),
                     tool_call_id: None,
                 };
@@ -1102,6 +1103,7 @@ fn push_tool_message(
     let message = ChatMessage {
         role: ChatRole::Tool,
         content: Some(content),
+        media: Vec::new(),
         tool_calls: None,
         tool_call_id: Some(call.id.clone()),
     };

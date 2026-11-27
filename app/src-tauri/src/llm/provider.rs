@@ -23,9 +23,24 @@ pub struct ChatMessage {
     pub role: ChatRole,
     /// assistant 仅调用工具时为 `None`。
     pub content: Option<String>,
+    /// 随本条消息发送的图片/视频；为空时 `content` 走纯文本路径。
+    /// 只存在于单次请求中，不随节点落库。
+    #[serde(default)]
+    pub media: Vec<ChatMessageMedia>,
     pub tool_calls: Option<Vec<ProviderToolCall>>,
     /// `role = tool` 时指向对应的工具调用。
     pub tool_call_id: Option<String>,
+}
+
+/// 多模态消息里的一个媒体载荷。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageMedia {
+    /// `image` / `video`。
+    pub kind: String,
+    pub mime_type: String,
+    /// 原始字节的 base64 编码，不含 data URI 前缀。
+    pub data_base64: String,
 }
 
 /// 暴露给模型的工具定义。

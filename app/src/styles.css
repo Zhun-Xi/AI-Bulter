@@ -80,13 +80,14 @@
     margin: 0;
   }
 
+  /* 选区与焦点环跟随中性墨色：全站强调色已收敛为灰/黑。 */
   ::selection {
-    background-color: var(--color-accent-soft);
-    color: var(--color-accent-fg);
+    background-color: var(--color-hover);
+    color: var(--color-fg);
   }
 
   :focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+    outline: 2px solid color-mix(in srgb, var(--color-fg) 40%, transparent);
     outline-offset: 2px;
   }
 
@@ -195,7 +196,8 @@
 }
 
 .markdown-content a {
-  color: var(--color-accent-fg);
+  /* 链接靠下划线区分，不靠色相：与全站中性强调色一致。 */
+  color: var(--color-fg);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

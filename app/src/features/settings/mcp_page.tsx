@@ -352,7 +352,7 @@ export function McpPage() {
         description="接入外部工具与数据源；内置 Echo 用于联调工具调用与审批链路。"
         action={
           <Button
-            variant="primary"
+            variant="secondary"
             size="sm"
             className="min-h-11"
             onClick={openCreateForm}
@@ -395,14 +395,11 @@ export function McpPage() {
                     <h3 className="truncate text-[14px] font-medium text-fg">
                       {server.name}
                     </h3>
+                    {/* 传输类型徽标：内置服务器的 kind 本身就是「内置」，
+                        不再额外渲染一个同文案的徽标，避免出现两个「内置」。 */}
                     <span className="shrink-0 rounded-full bg-canvas px-2 text-[10.5px] leading-5 text-muted">
                       {TRANSPORT_LABEL[server.transport.kind]}
                     </span>
-                    {server.isBuiltin ? (
-                      <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[10.5px] leading-5 text-accent-fg">
-                        内置
-                      </span>
-                    ) : null}
                   </div>
                   <p
                     className="mt-0.5 truncate font-mono text-[12px] text-muted"
@@ -503,7 +500,7 @@ export function McpPage() {
             title="还没有自定义 MCP 服务器"
             description="添加 stdio 或 HTTP 服务器后，其工具会在下一次发送时提供给模型；内置 Echo 仅供联调。"
             action={
-              <Button variant="primary" className="min-h-11" onClick={openCreateForm}>
+              <Button variant="secondary" className="min-h-11" onClick={openCreateForm}>
                 <Plus size={15} />
                 新增服务器
               </Button>
@@ -621,7 +618,7 @@ function McpServerDialog({ open, server, onClose, onSubmit }: McpServerDialogPro
         }
       }}
     >
-      <DialogContent className="max-h-[calc(100vh-32px)] overflow-y-auto sm:max-w-lg">
+      <DialogContent size="lg">
         <DialogHeader
           title={server ? "编辑 MCP 服务器" : "新增 MCP 服务器"}
           description="保存前仅做格式校验，最终以服务端校验结果为准。"

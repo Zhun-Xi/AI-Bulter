@@ -23,8 +23,8 @@ pub struct ModelConfigRow {
     pub max_tokens: Option<i64>,
     pub is_default: bool,
     pub context_window: i64,
-    pub reasoning_dialect: String,
-    pub reasoning_effort: String,
+    /// 协议格式：`chat` / `responses`。
+    pub api_format: String,
     /// 模型级覆盖；序列化为 JSON 对象保存。
     pub model_settings: BTreeMap<String, ModelSetting>,
     pub extra_params: Vec<ModelConfigExtraParam>,
@@ -43,8 +43,7 @@ impl ModelConfigRow {
             temperature: self.temperature,
             max_tokens: self.max_tokens,
             context_window: self.context_window,
-            reasoning_dialect: self.reasoning_dialect.clone(),
-            reasoning_effort: self.reasoning_effort.clone(),
+            api_format: self.api_format.clone(),
             model_settings: self.model_settings.clone(),
             extra_params: self.extra_params.clone(),
             is_default: self.is_default,
@@ -55,14 +54,18 @@ impl ModelConfigRow {
     }
 }
 
+/// 读取列清单。`reasoning_dialect` / `reasoning_effort` 两列仍留在数据库里，
+/// 但代码不再读写——保留列是为了避免破坏性迁移与旧数据回滚，推理参数已下放到
+/// `model_settings`（键为模型名）里的模型级配置。
 const CONFIG_COLUMNS: &str = "id, name, base_url, model, secret_ref, temperature, max_tokens, \
-     is_default, created_at, updated_at, context_window, reasoning_dialect, reasoning_effort, \
-     extra_params, models, model_settings";
+     is_default, created_at, updated_at, context_window, extra_params, models, model_settings, \
+     api_format";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
-    let extra_params_text: String = row.get(13)?;
-    let models_text: String = row.get(14)?;
-    let model_settings_text: String = row.get(15)?;
+    let extra_params_text: String = row.get(11)?;
+    let models_text: String = row.get(12)?;
+    let model_settings_text: String = row.get(13)?;
+    let api_format: Option<String> = row.get(14)?;
     Ok(ModelConfigRow {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -75,11 +78,10 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         context_window: row.get(10)?,
-        reasoning_dialect: row.get(11)?,
-        reasoning_effort: row.get(12)?,
         extra_params: serde_json::from_str(&extra_params_text).unwrap_or_default(),
         models: serde_json::from_str(&models_text).unwrap_or_default(),
         model_settings: serde_json::from_str(&model_settings_text).unwrap_or_default(),
+        api_format: api_format.unwrap_or_else(crate::store::models::default_api_format),
     })
 }
 
@@ -141,10 +143,11 @@ pub fn insert_model_config(
     let models = serde_json::to_string(&row.models).unwrap_or_else(|_| "[]".to_string());
     let model_settings =
         serde_json::to_string(&row.model_settings).unwrap_or_else(|_| "{}".to_string());
+    // 推理两列已废弃但仍留在表里，插入时不写，交给列默认值，避免破坏性迁移。
     tx.execute(
         "INSERT INTO model_configs \
-         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, reasoning_dialect, reasoning_effort, extra_params, models, model_settings) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, extra_params, models, model_settings, api_format) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             row.id,
             row.name,
@@ -157,11 +160,10 @@ pub fn insert_model_config(
             row.created_at,
             row.updated_at,
             row.context_window,
-            row.reasoning_dialect,
-            row.reasoning_effort,
             extra_params,
             models,
-            model_settings
+            model_settings,
+            row.api_format
         ],
     )?;
     tx.commit()?;
@@ -190,12 +192,12 @@ pub fn update_model_config(
     let models = serde_json::to_string(&row.models).unwrap_or_else(|_| "[]".to_string());
     let model_settings =
         serde_json::to_string(&row.model_settings).unwrap_or_else(|_| "{}".to_string());
+    // 推理两列的 SET 已移除；列仍在表内，旧值原样保留，不再随保存刷新。
     tx.execute(
         "UPDATE model_configs \
          SET name = ?2, base_url = ?3, model = ?4, secret_ref = COALESCE(?5, secret_ref), \
              temperature = ?6, max_tokens = ?7, updated_at = ?8, context_window = ?9, \
-             reasoning_dialect = ?10, reasoning_effort = ?11, extra_params = ?12, models = ?13, \
-             model_settings = ?14 \
+             extra_params = ?10, models = ?11, model_settings = ?12, api_format = ?13 \
          WHERE id = ?1",
         params![
             row.id,
@@ -207,11 +209,10 @@ pub fn update_model_config(
             row.max_tokens,
             row.updated_at,
             row.context_window,
-            row.reasoning_dialect,
-            row.reasoning_effort,
             extra_params,
             models,
-            model_settings
+            model_settings,
+            row.api_format
         ],
     )?;
     if make_default {
@@ -321,8 +322,7 @@ mod tests {
             max_tokens: None,
             is_default: false,
             context_window: DEFAULT_CONTEXT_WINDOW,
-            reasoning_dialect: "none".into(),
-            reasoning_effort: "off".into(),
+            api_format: "chat".into(),
             model_settings: BTreeMap::new(),
             extra_params: vec![],
             created_at: updated_at,
@@ -360,13 +360,11 @@ mod tests {
     }
 
     #[test]
-    fn persists_reasoning_and_extra_params() {
+    fn persists_extra_params() {
         let database = setup();
         database
             .with_conn(|conn| {
                 let mut row = sample_row("a", 1);
-                row.reasoning_dialect = "openai".into();
-                row.reasoning_effort = "high".into();
                 row.extra_params = vec![ModelConfigExtraParam {
                     key: "custom_field".into(),
                     value_type: "json".into(),
@@ -375,13 +373,11 @@ mod tests {
                 insert_model_config(conn, &row, true)?;
 
                 let stored = find_model_config_row(conn, "a")?.expect("配置应存在");
-                assert_eq!(stored.reasoning_dialect, "openai");
-                assert_eq!(stored.reasoning_effort, "high");
                 assert_eq!(stored.extra_params[0].key, "custom_field");
                 assert_eq!(stored.extra_params[0].value, r#"{"nested":true}"#);
                 Ok(())
             })
-            .expect("保存推理参数失败");
+            .expect("保存附加参数失败");
     }
 
     #[test]

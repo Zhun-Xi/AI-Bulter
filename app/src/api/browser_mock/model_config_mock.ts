@@ -9,8 +9,13 @@ import type {
   TestModelResult,
 } from "@/types/domain";
 import {
+  MODEL_CAPABILITY_OPTIONS,
+  MODEL_INPUT_TYPE_OPTIONS,
+} from "@/shared/lib/model_setting";
+import {
   createMockError,
   loadMockDatabase,
+  readOptionalString,
   readString,
   saveMockDatabaseNow,
 } from "./mock_state";
@@ -18,6 +23,9 @@ import type { MockArgs, MockHandler } from "./mock_state";
 
 const DEFAULT_CONTEXT_WINDOW = 65536;
 const MIN_CONTEXT_WINDOW = 1024;
+const MODEL_INPUT_TYPES = MODEL_INPUT_TYPE_OPTIONS.map((option) => option.value);
+const MODEL_CAPABILITIES = MODEL_CAPABILITY_OPTIONS.map((option) => option.value);
+const API_FORMATS = ["chat", "responses"] as const;
 const REASONING_DIALECTS: ModelReasoningDialect[] = [
   "none",
   "openai",
@@ -34,26 +42,30 @@ const REASONING_EFFORTS: ModelReasoningEffort[] = [
   "max",
 ];
 
+/** 与后端 `normalize_choice` 一致：去空白、转小写，空值回落到 fallback。 */
 function normalizeReasoningDialect(
-  value: ModelReasoningDialect | null | undefined,
+  value: string | null | undefined,
   fallback: ModelReasoningDialect,
 ): ModelReasoningDialect {
-  const dialect = value ?? fallback;
-  if (!REASONING_DIALECTS.includes(dialect)) {
+  const dialect = (value ?? "").trim().toLowerCase() || fallback;
+  if (!REASONING_DIALECTS.includes(dialect as ModelReasoningDialect)) {
     throw createMockError("invalidInput", `推理参数格式 ${dialect} 不受支持`);
   }
-  return dialect;
+  return dialect as ModelReasoningDialect;
 }
 
-function normalizeReasoningEffort(
-  value: ModelReasoningEffort | null | undefined,
-  fallback: ModelReasoningEffort,
-): ModelReasoningEffort {
-  const effort = value ?? fallback;
-  if (!REASONING_EFFORTS.includes(effort)) {
+/** 与后端一致：空值返回 null（表示不覆盖）；非法值报错。 */
+function findNormalizedReasoningEffort(
+  value: string | null | undefined,
+): ModelReasoningEffort | null {
+  const effort = (value ?? "").trim().toLowerCase();
+  if (!effort) {
+    return null;
+  }
+  if (!REASONING_EFFORTS.includes(effort as ModelReasoningEffort)) {
     throw createMockError("invalidInput", `思考强度 ${effort} 不受支持`);
   }
-  return effort;
+  return effort as ModelReasoningEffort;
 }
 
 function normalizeModels(values: string[] | null | undefined, fallback: string): string[] {
@@ -70,7 +82,19 @@ function normalizeModels(values: string[] | null | undefined, fallback: string):
   return models;
 }
 
-/** 与后端一致：剪掉已移除模型，校验强度，不支持思考的模型清空强度。 */
+/** 与后端 `normalize_free_string_list` 一致：去空、去重，不限制取值。 */
+function normalizeFreeStringList(values: string[] | null | undefined): string[] {
+  const normalized: string[] = [];
+  for (const value of values ?? []) {
+    const trimmed = value.trim();
+    if (trimmed && !normalized.includes(trimmed)) {
+      normalized.push(trimmed);
+    }
+  }
+  return normalized;
+}
+
+/** 与后端一致：剪掉已移除模型，校验方言与强度，不支持思考的模型清空强度。 */
 function normalizeModelSettings(
   input: Record<string, ModelSetting> | null | undefined,
   existing: Record<string, ModelSetting> | undefined,
@@ -84,13 +108,50 @@ function normalizeModelSettings(
       continue;
     }
     const supports_reasoning = setting.supportsReasoning !== false;
-    let reasoning_effort: ModelReasoningEffort | null = null;
-    if (supports_reasoning && setting.reasoningEffort != null) {
-      reasoning_effort = normalizeReasoningEffort(setting.reasoningEffort, "off");
-    }
+    const reasoning_dialect = normalizeReasoningDialect(setting.reasoningDialect, "none");
+    const reasoning_effort: ModelReasoningEffort | null = supports_reasoning
+      ? findNormalizedReasoningEffort(setting.reasoningEffort)
+      : null;
     normalized[model] = {
       supportsReasoning: supports_reasoning,
+      reasoningDialect: reasoning_dialect,
       reasoningEffort: reasoning_effort,
+      enabled: setting.enabled !== false,
+      contextWindow:
+        typeof setting.contextWindow === "number" && setting.contextWindow > 0
+          ? setting.contextWindow
+          : null,
+      maxOutputTokens:
+        typeof setting.maxOutputTokens === "number" && setting.maxOutputTokens > 0
+          ? setting.maxOutputTokens
+          : null,
+      inputTypes: Array.isArray(setting.inputTypes)
+        ? (setting.inputTypes.filter((item) =>
+            MODEL_INPUT_TYPES.includes(item as never),
+          ) as never)
+        : ["text"],
+      capabilities: Array.isArray(setting.capabilities)
+        ? (setting.capabilities.filter((item) =>
+            MODEL_CAPABILITIES.includes(item as never),
+          ) as never)
+        : [],
+      reasoningLevels: normalizeFreeStringList(setting.reasoningLevels),
+      reasoningMapping:
+        setting.reasoningMapping && typeof setting.reasoningMapping === "object"
+          ? setting.reasoningMapping
+          : null,
+      temperature:
+        typeof setting.temperature === "number" && Number.isFinite(setting.temperature)
+          ? setting.temperature
+          : null,
+      maxTokens:
+        typeof setting.maxTokens === "number" && setting.maxTokens > 0
+          ? setting.maxTokens
+          : null,
+      reasoningParamName:
+        typeof setting.reasoningParamName === "string" && setting.reasoningParamName.trim()
+          ? setting.reasoningParamName.trim()
+          : null,
     };
   }
   return normalized;
@@ -188,6 +249,11 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
   const config_id = existing?.id ?? generateId();
   const api_key = (input.apiKey ?? "").trim();
   const has_api_key = api_key.length > 0 ? true : (existing?.hasApiKey ?? false);
+  // 浏览器预览没有系统钥匙串，明文存在单独的 localStorage 键里，
+  // 仅为让「显示 Key」在预览中可演示；桌面端走真实钥匙串。
+  if (api_key.length > 0) {
+    saveMockApiKey(config_id, api_key);
+  }
   const now = Date.now();
 
   let is_default = existing?.isDefault ?? false;
@@ -206,14 +272,10 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
     is_default = true;
   }
 
-  const reasoning_dialect = normalizeReasoningDialect(
-    input.reasoningDialect,
-    existing?.reasoningDialect ?? "none",
-  );
-  const reasoning_effort = normalizeReasoningEffort(
-    input.reasoningEffort,
-    existing?.reasoningEffort ?? "off",
-  );
+  const api_format =
+    input.apiFormat && API_FORMATS.includes(input.apiFormat)
+      ? input.apiFormat
+      : (existing?.apiFormat ?? "chat");
   const extra_param_validation = validateModelExtraParams(
     input.extraParams ?? existing?.extraParams ?? [],
   );
@@ -231,8 +293,7 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
     maxTokens: input.maxTokens ?? existing?.maxTokens ?? null,
     contextWindow:
       input.contextWindow ?? existing?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-    reasoningDialect: reasoning_dialect,
-    reasoningEffort: reasoning_effort,
+    apiFormat: api_format,
     modelSettings: normalizeModelSettings(
       input.modelSettings,
       existing?.modelSettings,
@@ -294,10 +355,22 @@ function setDefaultModelConfig(config_id: string): ModelConfigView[] {
   return listModelConfigs();
 }
 
-async function testModelConfig(config_id: string): Promise<TestModelResult> {
+/** 指定 `model_id` 时只测该模型；为空时回退到配置主模型（`models[0]`）。 */
+async function testModelConfig(
+  config_id: string,
+  model_id?: string | null,
+): Promise<TestModelResult> {
   const config = loadMockDatabase().model_configs.find((item) => item.id === config_id);
   if (!config) {
     throw createMockError("notFound", `模型配置 ${config_id} 不存在`);
+  }
+  const selected_model = model_id?.trim() || null;
+  // 与后端一致：先校验指定模型是否属于该配置，再去检查 API Key。
+  if (selected_model && !config.models.includes(selected_model)) {
+    throw createMockError(
+      "invalidInput",
+      `模型 ${selected_model} 不在配置「${config.name}」的模型列表中`,
+    );
   }
   if (!config.hasApiKey) {
     return { ok: false, message: "尚未保存 API Key", latencyMs: 0 };
@@ -374,9 +447,103 @@ async function listAvailableModels(args: MockArgs): Promise<string[]> {
   return Array.from(new Set([...demo, ...existing])).sort();
 }
 
+/**
+ * 预览版的 `/models` 元信息。
+ *
+ * 浏览器预览没有真实网关可问，这里按已知模型名给一份静态元信息；
+ * 未收录的模型只返回 id，`contextWindow` 为 null —— 与桌面端「拿不到就不猜」一致。
+ */
+/** 预览专用：明文 Key 的存储键；与配置 DTO 分离，避免进 model_configs。 */
+const MOCK_API_KEY_STORAGE = "ai-bulter:mock:api-keys";
+
+function readMockApiKeys(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(MOCK_API_KEY_STORAGE);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveMockApiKey(config_id: string, api_key: string): void {
+  try {
+    const keys = readMockApiKeys();
+    keys[config_id] = api_key;
+    window.localStorage.setItem(MOCK_API_KEY_STORAGE, JSON.stringify(keys));
+  } catch {
+    // 隐私模式下写入失败时忽略：预览里「显示 Key」会退化为空值。
+  }
+}
+
+const DEMO_MODEL_INFOS: Record<string, { contextWindow: number; maxOutputTokens: number | null }> = {
+  "gpt-6-luna": { contextWindow: 1_050_000, maxOutputTokens: 128_000 },
+  "gpt-5.6-luna": { contextWindow: 1_050_000, maxOutputTokens: 128_000 },
+  "gpt-4.1-mini": { contextWindow: 1_047_576, maxOutputTokens: 32_768 },
+  "gpt-4o": { contextWindow: 128_000, maxOutputTokens: 16_384 },
+  "gpt-4o-mini": { contextWindow: 128_000, maxOutputTokens: 16_384 },
+  "grok-4.7": { contextWindow: 500_000, maxOutputTokens: null },
+  "deepseek-v4.1-flash": { contextWindow: 1_000_000, maxOutputTokens: null },
+  "claude-haiku-5-5": { contextWindow: 200_000, maxOutputTokens: null },
+  "glm-5.3": { contextWindow: 200_000, maxOutputTokens: null },
+  "kimi-k3": { contextWindow: 256_000, maxOutputTokens: null },
+  "deepseek-chat": { contextWindow: 65_536, maxOutputTokens: 8_192 },
+  "deepseek-reasoner": { contextWindow: 65_536, maxOutputTokens: 8_192 },
+  "qwen-plus": { contextWindow: 131_072, maxOutputTokens: null },
+  "qwen-max": { contextWindow: 32_768, maxOutputTokens: null },
+  "qwen-turbo": { contextWindow: 1_000_000, maxOutputTokens: null },
+  "moonshot-v1-8k": { contextWindow: 8_192, maxOutputTokens: null },
+  "moonshot-v1-32k": { contextWindow: 32_768, maxOutputTokens: null },
+  "moonshot-v1-128k": { contextWindow: 131_072, maxOutputTokens: null },
+  "glm-4-plus": { contextWindow: 131_072, maxOutputTokens: null },
+  "glm-4-air": { contextWindow: 131_072, maxOutputTokens: null },
+  "glm-4-flash": { contextWindow: 131_072, maxOutputTokens: null },
+};
+
+/** 视觉能力按模型名判断，与 `inferModelDefaults` 的口径一致。 */
+const DEMO_VISION_MODELS = new Set([
+  "gpt-4o",
+  "gpt-4o-mini",
+  "gpt-4.1-mini",
+  "gpt-5.6-luna",
+  "gpt-6-luna",
+  "claude-haiku-5-5",
+  "gemini-4-argon",
+  "deepseek-v4.1-flash",
+]);
+
+async function listModelInfos(args: MockArgs): Promise<
+  { id: string; contextWindow: number | null; maxOutputTokens: number | null; inputModalities: string[] }[]
+> {
+  const models = await listAvailableModels(args);
+  return models.map((id) => {
+    const known = DEMO_MODEL_INFOS[id];
+    const supports_image = DEMO_VISION_MODELS.has(id);
+    return {
+      id,
+      contextWindow: known?.contextWindow ?? null,
+      maxOutputTokens: known?.maxOutputTokens ?? null,
+      inputModalities: supports_image ? ["text", "image"] : ["text"],
+    };
+  });
+}
+
+/** 与后端同名命令对齐：返回明文 Key 供「显示」按钮使用。 */
+function revealModelApiKey(args: MockArgs): string | null {
+  const config_id = readString(args, "configId");
+  const config = loadMockDatabase().model_configs.find((item) => item.id === config_id);
+  if (!config) {
+    throw createMockError("notFound", `模型配置 ${config_id} 不存在`);
+  }
+  // 只有通过本 mock 保存过 Key 的配置才有明文；手工注入的历史数据没有。
+  return readMockApiKeys()[config_id] ?? null;
+}
+
 export const model_config_command_handlers: Record<string, MockHandler> = {
   list_model_configs: () => listModelConfigs(),
   list_available_models: (args) => listAvailableModels(args),
+  list_model_infos: (args) => listModelInfos(args),
+  reveal_model_api_key: (args) => revealModelApiKey(args),
   save_model_config: (args) => saveModelConfig(parseInput(args)),
   delete_model_config: (args) => {
     deleteModelConfig(readString(args, "configId"));
@@ -386,5 +553,9 @@ export const model_config_command_handlers: Record<string, MockHandler> = {
   // 与桌面端一致：只有默认项生效，没有默认项即视为未配置。
   get_effective_model_config: () =>
     listModelConfigs().find((config) => config.isDefault) ?? null,
-  test_model_config: (args) => testModelConfig(readString(args, "configId")),
+  test_model_config: (args) =>
+    testModelConfig(
+      readString(args, "configId"),
+      readOptionalString(args, "modelId") ?? null,
+    ),
 };

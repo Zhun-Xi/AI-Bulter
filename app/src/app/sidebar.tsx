@@ -5,25 +5,22 @@ import {
   Brain,
   CalendarDays,
   ChevronRight,
-  Cpu,
   Ellipsis,
   Folder,
   FolderPlus,
-  Info,
+  MessageCircle,
   MessageCircleDashed,
   MessageCirclePlus,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
-  Plug,
-  RefreshCw,
   Search,
   Settings,
   Trash2,
-  UserRound,
 } from "lucide-react";
 import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { SETTINGS_NAV_ENTRIES } from "@/shared/lib/settings_entries";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
 import { ScrollArea } from "@/shared/ui/scroll_area";
@@ -46,22 +43,12 @@ import { ConversationItem } from "@/features/sessions/conversation_item";
 import { useComposeDraftStore } from "@/stores/compose_draft_store";
 import { useSessionStore } from "@/stores/session_store";
 
-interface SettingsEntry {
-  to: string;
-  label: string;
-  icon: LucideIcon;
-}
-
-const SETTINGS_ENTRIES: SettingsEntry[] = [
-  { to: "/settings/model", label: "模型", icon: Cpu },
-  { to: "/settings/persona", label: "人格", icon: UserRound },
-  { to: "/settings/mcp", label: "MCP", icon: Plug },
-  { to: "/settings/sync", label: "同步", icon: RefreshCw },
-  { to: "/settings/about", label: "关于", icon: Info },
-];
+/** 侧栏形态：对话页带会话列表，设置页只留设置导航。 */
+export type SidebarVariant = "chat" | "settings";
 
 export interface SidebarProps {
   collapsed: boolean;
+  variant?: SidebarVariant;
   /** 宽屏折叠/展开。 */
   onToggleCollapse?: () => void;
   /** 中等宽度下展开覆盖层。 */
@@ -71,7 +58,13 @@ export interface SidebarProps {
 }
 
 /** 侧边栏：品牌、新建、搜索、导航、会话分组与底部设置。 */
-export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: SidebarProps) {
+export function Sidebar({
+  collapsed,
+  variant = "chat",
+  onToggleCollapse,
+  onExpand,
+  onNavigate,
+}: SidebarProps) {
   const conversations = useSessionStore((state) => state.conversations);
   const folders = useSessionStore((state) => state.folders);
   const query = useSessionStore((state) => state.query);
@@ -177,41 +170,80 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
       <div
         className={cn(
           "flex items-center gap-2 pb-1 pt-2.5",
-          collapsed ? "flex-col px-2" : "px-4",
+          collapsed ? "justify-center px-2" : "px-4",
         )}
       >
-        <div className={cn("flex items-center gap-2", !collapsed && "min-w-0 flex-1")}>
-          <span
-            className={cn(
-              "flex shrink-0 items-center justify-center rounded-[8px] bg-accent font-semibold tracking-tight text-white",
-              collapsed ? "size-9 text-[11px]" : "size-7 text-[11px]",
-            )}
-          >
-            AI
-          </span>
-          {collapsed ? null : (
-            <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-fg">
-              AI-Bulter
-            </span>
-          )}
-        </div>
         {expand_toggle ? (
           <Tooltip
             content={collapsed ? "展开侧边栏" : "收起侧边栏"}
             side={collapsed ? "right" : "bottom"}
           >
-            <IconButton
-              label={collapsed ? "展开侧边栏" : "收起侧边栏"}
-              size={collapsed ? "md" : "sm"}
+            {/*
+             * 徽标与折叠按钮合并成一个控件：常态显示「AI」，
+             * 悬停或键盘聚焦时换成收放图标，省掉一行独立按钮。
+             */}
+            <button
+              type="button"
+              aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
               onClick={expand_toggle}
+              className={cn(
+                "group relative flex shrink-0 items-center justify-center rounded-[8px]",
+                "border border-line-strong bg-bg font-semibold tracking-tight text-fg",
+                "transition-colors hover:border-fg/25",
+                collapsed ? "size-9 text-[11px]" : "size-7 text-[11px]",
+              )}
             >
-              {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={15} />}
-            </IconButton>
+              <span className="transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0">
+                AI
+              </span>
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 flex items-center justify-center text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+              >
+                {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={13} />}
+              </span>
+            </button>
           </Tooltip>
-        ) : null}
+        ) : (
+          <span
+            className={cn(
+              "flex shrink-0 items-center justify-center rounded-[8px]",
+              "border border-line-strong bg-bg font-semibold tracking-tight text-fg",
+              collapsed ? "size-9 text-[11px]" : "size-7 text-[11px]",
+            )}
+          >
+            AI
+          </span>
+        )}
       </div>
 
-      {collapsed ? (
+      {variant === "settings" ? (
+        // 设置页只保留设置导航：不渲染新建会话、搜索、会话分组与记忆/日程入口。
+        <div className="mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2">
+          {SETTINGS_NAV_ENTRIES.map((entry) =>
+            collapsed ? (
+              <div key={entry.to} className="flex justify-center">
+                <RailEntry
+                  icon={entry.icon}
+                  label={entry.label}
+                  to={entry.to}
+                  onNavigate={onNavigate}
+                  variant="settings"
+                />
+              </div>
+            ) : (
+              <NavEntry
+                key={entry.to}
+                icon={entry.icon}
+                label={entry.label}
+                to={entry.to}
+                onNavigate={onNavigate}
+                variant="settings"
+              />
+            ),
+          )}
+        </div>
+      ) : collapsed ? (
         <div className="flex flex-col items-center gap-1 px-2 pt-1">
           <NewSessionButton collapsed onNavigate={onNavigate} />
           <div className="my-1 h-px w-6 bg-line" />
@@ -273,7 +305,7 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
         </div>
       )}
 
-      {collapsed ? (
+      {variant === "settings" ? null : collapsed ? (
         <div className="flex-1" />
       ) : (
         <>
@@ -342,7 +374,29 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
           collapsed ? "flex flex-col items-center gap-1 p-2" : "p-2",
         )}
       >
-        {collapsed ? (
+        {variant === "settings" ? (
+          collapsed ? (
+            <Tooltip content="返回对话" side="right">
+              <NavLink
+                to="/chat"
+                onClick={onNavigate}
+                aria-label="返回对话"
+                className="inline-flex size-11 items-center justify-center rounded-control text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
+              >
+                <MessageCircle size={16} />
+              </NavLink>
+            </Tooltip>
+          ) : (
+            <NavLink
+              to="/chat"
+              onClick={onNavigate}
+              className="flex min-h-8 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
+            >
+              <MessageCircle size={15} />
+              <span className="flex-1 text-left">返回对话</span>
+            </NavLink>
+          )
+        ) : collapsed ? (
           <RailEntry
             icon={Settings}
             label="设置"
@@ -367,7 +421,7 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
                   "flex min-h-8 flex-1 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] transition-colors",
                   is_settings_active
                     ? "font-medium text-fg"
-                    : "text-[#3f444b] hover:bg-white/70 hover:text-fg",
+                    : "text-[#3f444b] hover:bg-hover hover:text-fg",
                 )}
               >
                 <Settings size={15} />
@@ -386,7 +440,7 @@ export function Sidebar({ collapsed, onToggleCollapse, onExpand, onNavigate }: S
             </div>
             {is_settings_expanded ? (
               <div className="mb-1 mt-0.5 flex flex-col gap-0.5 pl-2">
-                {SETTINGS_ENTRIES.map((entry) => (
+                {SETTINGS_NAV_ENTRIES.map((entry) => (
                   <NavEntry
                     key={entry.to}
                     icon={entry.icon}
@@ -689,13 +743,17 @@ function NavEntry({
   to,
   onNavigate,
   small = false,
+  variant = "chat",
 }: {
   icon: LucideIcon;
   label: string;
   to: string;
   onNavigate?: () => void;
   small?: boolean;
+  /** 设置页希望导航项与侧栏底色融合：常态不铺白底，只在 hover 时轻微提亮。 */
+  variant?: SidebarVariant;
 }) {
+  const is_flat = variant === "settings";
   return (
     <NavLink
       to={to}
@@ -705,8 +763,12 @@ function NavEntry({
           "flex items-center gap-2 rounded-control px-2 py-1.5 transition-colors",
           small ? "min-h-8 text-[12px]" : "min-h-9 text-[13px]",
           isActive
-            ? "bg-bg font-medium text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]"
-            : "text-[#3f444b] hover:bg-white/70 hover:text-fg",
+            ? is_flat
+              ? "bg-hover font-medium text-fg"
+              : "bg-bg font-medium text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]"
+            : is_flat
+              ? "text-[#3f444b] hover:bg-hover hover:text-fg"
+              : "text-[#3f444b] hover:bg-hover hover:text-fg",
         )
       }
     >
@@ -721,16 +783,18 @@ function RailEntry({
   label,
   to,
   onNavigate,
+  variant = "chat",
 }: {
   icon: LucideIcon;
   label: string;
   to: string;
   onNavigate?: () => void;
+  variant?: SidebarVariant;
 }) {
   const location = useLocation();
-  const is_active = to.startsWith("/settings")
-    ? location.pathname.startsWith("/settings")
-    : location.pathname === to;
+  // 每个条目都有独立路径，直接比较全路径即可。
+  // 早先对 /settings 前缀做了 startsWith 判断，导致设置页下 5 个导航项同时高亮。
+  const is_active = location.pathname === to;
 
   return (
     <Tooltip content={label} side="right">
@@ -742,8 +806,10 @@ function RailEntry({
         className={cn(
           "inline-flex size-11 items-center justify-center rounded-control transition-colors",
           is_active
-            ? "bg-bg text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]"
-            : "text-[#3f444b] hover:bg-white/70 hover:text-fg",
+            ? variant === "settings"
+              ? "bg-hover text-fg"
+              : "bg-bg text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]"
+            : "text-[#3f444b] hover:bg-hover hover:text-fg",
         )}
       >
         <Icon size={16} />

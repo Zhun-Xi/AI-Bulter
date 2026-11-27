@@ -62,7 +62,6 @@ import {
   progressPercent,
 } from "@/shared/lib/embedding_progress";
 import { formatRelativeTime } from "@/shared/lib/format_time";
-import { useBreakpoint } from "@/shared/lib/use_breakpoint";
 import { readErrorMessage, useAppStore } from "@/stores/app_store";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
@@ -192,7 +191,7 @@ const TIME_RANGE_OPTIONS: { value: MemoryTimeRange; label: string }[] = [
 ];
 
 const SELECT_CLASS =
-  "h-9 min-w-0 max-w-full rounded-control border border-line bg-bg px-2 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-accent/60 focus:outline-none focus:ring-3 focus:ring-accent/10";
+  "h-9 min-w-0 max-w-full rounded-control border border-line bg-bg px-2 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-line-strong focus:outline-none focus:ring-3 focus:ring-fg/10";
 
 type CategoryFilter = "all" | MemoryCategory;
 type SourceFilter = "all" | MemorySource;
@@ -246,12 +245,11 @@ function isWithinTimeRange(timestamp: number, time_range: MemoryTimeRange): bool
 
 function getStatusBadgeClass(status: MemoryStatus): string {
   return status === "active"
-    ? "rounded-full bg-accent-soft px-2 text-[10.5px] leading-5 text-accent-fg"
+    ? "rounded-full bg-canvas px-2 text-[10.5px] leading-5 text-muted"
     : "rounded-full bg-canvas px-2 text-[10.5px] leading-5 text-muted";
 }
 
 export function MemoryPage() {
-  const breakpoint = useBreakpoint();
   const navigate = useNavigate();
   const pushToast = useAppStore((state) => state.pushToast);
 
@@ -944,7 +942,8 @@ export function MemoryPage() {
     });
   }
 
-  const is_detail_open = breakpoint === "narrow" && selected_id !== null;
+  // 详情弹窗只在用户主动点开某条记忆时出现；关闭后由 onOpenChange 清空选中。
+  const detail_dialog_open = selected_id !== null;
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-x-hidden bg-canvas">
@@ -1042,7 +1041,7 @@ export function MemoryPage() {
 
             {/* 只负责「未加载」提示；失败态统一由折叠体外那张卡片呈现，避免出现两份重试入口。 */}
             {embedding && !is_embedding_loading && embedding.state === "notLoaded" ? (
-              <div className="flex min-w-0 flex-col gap-2 rounded-panel border border-accent/20 bg-accent-soft/50 p-4 text-accent-fg">
+              <div className="flex min-w-0 flex-col gap-2 rounded-panel border border-line bg-canvas p-4 text-fg">
                 <div className="flex min-w-0 items-start gap-2">
                   <Info size={15} className="mt-0.5 shrink-0" />
                   <p className="min-w-0 break-words text-[12.5px] leading-relaxed">
@@ -1072,7 +1071,7 @@ export function MemoryPage() {
               </div>
             ) : null}
 
-        <section className="min-w-0 rounded-panel border border-line bg-bg p-4 shadow-card">
+        <section className="min-w-0 shrink-0 rounded-panel border border-line bg-bg p-4 shadow-card">
           <div className="flex min-w-0 flex-col gap-3 md:flex-row md:items-start md:justify-between">
             <div className="min-w-0 flex-1">
               <h2 className="text-[13px] font-medium text-fg">向量模型</h2>
@@ -1082,7 +1081,7 @@ export function MemoryPage() {
                 <span
                   className={cn(
                     "rounded-full px-2 text-[10.5px] leading-5",
-                    embedding?.state === "ready" && "bg-accent-soft text-accent-fg",
+                    embedding?.state === "ready" && "bg-canvas text-muted",
                     embedding?.state === "failed" && "bg-danger/10 text-danger",
                     (embedding?.state === "notLoaded" || embedding?.state === "loading") &&
                       "bg-canvas text-muted",
@@ -1130,7 +1129,7 @@ export function MemoryPage() {
                         // key 绑定当前文件：跨文件时重新挂载，天然没有过渡滞后。
                         key={embedding.currentFile ?? "idle"}
                         className={cn(
-                          "h-full rounded-full bg-accent",
+                          "h-full rounded-full bg-fg",
                           progressPercent(embedding) > 0
                             ? "transition-[width] duration-200"
                             : "transition-none",
@@ -1188,7 +1187,7 @@ export function MemoryPage() {
                     className={cn(
                       "min-h-11 min-w-0 flex-1 rounded-control border px-3 py-2 text-left text-[12px] transition-colors sm:flex-none",
                       settings?.evidencePolicy === policy
-                        ? "border-accent bg-accent-soft text-accent-fg"
+                        ? "border-fg/30 bg-canvas text-fg"
                         : "border-line bg-bg text-fg hover:bg-canvas",
                     )}
                   >
@@ -1217,7 +1216,7 @@ export function MemoryPage() {
                     className={cn(
                       "shrink-0 rounded-full px-2 text-[10.5px] leading-5",
                       builtin_memory_enabled
-                        ? "bg-accent-soft text-accent-fg"
+                        ? "bg-canvas text-muted"
                         : "bg-canvas text-muted",
                     )}
                   >
@@ -1239,7 +1238,9 @@ export function MemoryPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                className="max-md:min-h-11 max-md:w-full sm:shrink-0"
+                // 与容器的 sm:flex-row 对齐（640px 起变横排）：
+                // 若仍在 max-md 区间强制 w-full，会把左侧说明挤成竖排单字。
+                className="max-sm:min-h-11 max-sm:w-full sm:shrink-0"
                 onClick={() => navigate("/settings/mcp")}
               >
                 管理 MCP
@@ -1251,7 +1252,7 @@ export function MemoryPage() {
         ) : null}
 
         {pending_cleanups.length > 0 ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-panel border border-accent/20 bg-accent-soft/50 p-3 text-[12.5px] text-accent-fg">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-panel border border-line bg-canvas p-3 text-[12.5px] text-fg">
             <Info size={15} className="shrink-0" />
             <p className="min-w-0 flex-1">
               有 {pending_cleanups.length} 份原始依据待处理
@@ -1273,13 +1274,13 @@ export function MemoryPage() {
               {/* 与侧栏「搜索会话」区分：加「记忆」前缀胶囊 + 画布底色 + Brain 图标。 */}
               <Brain
                 size={14}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent"
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"
               />
               <TextInput
                 value={keyword}
                 placeholder="搜索记忆内容或原始出处"
                 aria-label="搜索记忆"
-                className="border-accent/30 bg-canvas pl-8 text-[13px]"
+                className="bg-canvas pl-8 text-[13px]"
                 onChange={(event) => setKeyword(event.target.value)}
               />
             </div>
@@ -1377,8 +1378,12 @@ export function MemoryPage() {
           ) : null}
         </div>
 
-        <div className="grid min-w-0 gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1fr)_320px] lg:grid-cols-[minmax(0,1fr)_360px]">
-          <div className="min-h-0 min-w-0 overflow-hidden rounded-panel border border-line bg-bg shadow-card md:overflow-y-auto">
+        {/*
+         * 详情改为弹窗后列表独占整宽。
+         * 窄屏（<768）保持自然高度、由外层容器统一滚动；
+         * md 起才吃满剩余高度并自滚动，避免小屏被 flex 压成 0 高。
+         */}
+        <div className="min-w-0 overflow-hidden rounded-panel border border-line bg-bg shadow-card md:min-h-0 md:flex-1 md:overflow-y-auto">
             {is_list_loading && records.length === 0 ? (
               <div className="flex min-h-40 items-center justify-center p-6 text-[12.5px] text-muted">
                 加载中…
@@ -1439,10 +1444,7 @@ export function MemoryPage() {
                     key={record.id}
                     type="button"
                     onClick={() => selectMemory(record.id)}
-                    className={cn(
-                      "min-w-0 w-full p-3.5 text-left transition-colors hover:bg-canvas",
-                      selected_id === record.id && breakpoint !== "narrow" && "bg-canvas",
-                    )}
+                    className="min-w-0 w-full p-3.5 text-left transition-colors hover:bg-canvas"
                   >
                     <div className="flex min-w-0 items-start justify-between gap-2">
                       <p
@@ -1485,77 +1487,34 @@ export function MemoryPage() {
               </div>
             )}
           </div>
-
-          {breakpoint !== "narrow" ? (
-            <aside className="hidden min-h-0 min-w-0 md:block md:overflow-y-auto">
-              {detail ? (
-                <MemoryDetailPanel
-                  detail={detail}
-                  is_loading={is_detail_loading}
-                  error={detail_error}
-                  is_status_saving={is_status_saving}
-                  on_retry={() => setDetailReloadToken((value) => value + 1)}
-                  on_close={() => setSelectedId(null)}
-                  on_edit={openEditDialog}
-                  on_delete={setDeleteTarget}
-                  on_toggle_status={(target) => void handleToggleStatus(target)}
-                  on_preview_prompt={handlePreviewPrompt}
-                  on_open_folder={(evidence) => void handleOpenEvidenceFolder(evidence)}
-                />
-              ) : is_detail_loading || detail_error ? (
-                <MemoryDetailPanel
-                  detail={null}
-                  is_loading={is_detail_loading}
-                  error={detail_error}
-                  is_status_saving={false}
-                  on_retry={() => setDetailReloadToken((value) => value + 1)}
-                  on_close={() => setSelectedId(null)}
-                  on_edit={openEditDialog}
-                  on_delete={setDeleteTarget}
-                  on_toggle_status={(target) => void handleToggleStatus(target)}
-                  on_preview_prompt={handlePreviewPrompt}
-                  on_open_folder={(evidence) => void handleOpenEvidenceFolder(evidence)}
-                />
-              ) : (
-                <div className="flex h-full min-h-[200px] min-w-0 flex-col items-center justify-center gap-2 rounded-panel border border-line bg-bg p-4 text-center shadow-card">
-                  <Brain size={20} className="text-muted" />
-                  <p className="min-w-0 break-words text-[12.5px] text-muted">
-                    从左侧选择一条记忆查看详情
-                  </p>
-                </div>
-              )}
-            </aside>
-          ) : null}
-        </div>
       </div>
 
-      {breakpoint === "narrow" ? (
-        <Dialog
-          open={is_detail_open}
-          onOpenChange={(open) => {
-            if (!open) {
-              setSelectedId(null);
-            }
-          }}
-        >
-          <DialogContent className="inset-0 h-full w-full min-w-0 max-w-none translate-x-0 translate-y-0 overflow-x-hidden overflow-y-auto rounded-none border-0 p-4">
-            <DialogHeader title="记忆详情" />
-            <MemoryDetailPanel
-              detail={detail}
-              is_loading={is_detail_loading}
-              error={detail_error}
-              is_status_saving={is_status_saving}
-              on_retry={() => setDetailReloadToken((value) => value + 1)}
-              on_edit={openEditDialog}
-              on_delete={setDeleteTarget}
-              on_toggle_status={(target) => void handleToggleStatus(target)}
-              on_preview_prompt={handlePreviewPrompt}
-              on_open_folder={(evidence) => void handleOpenEvidenceFolder(evidence)}
-              show_header={false}
-            />
-          </DialogContent>
-        </Dialog>
-      ) : null}
+      {/* 详情统一走弹窗：点列表项即弹出，不再占用常驻右栏。 */}
+      <Dialog
+        open={detail_dialog_open}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSelectedId(null);
+          }
+        }}
+      >
+        <DialogContent size="lg">
+          <DialogHeader title="记忆详情" />
+          <MemoryDetailPanel
+            detail={detail}
+            is_loading={is_detail_loading}
+            error={detail_error}
+            is_status_saving={is_status_saving}
+            on_retry={() => setDetailReloadToken((value) => value + 1)}
+            on_edit={openEditDialog}
+            on_delete={setDeleteTarget}
+            on_toggle_status={(target) => void handleToggleStatus(target)}
+            on_preview_prompt={handlePreviewPrompt}
+            on_open_folder={(evidence) => void handleOpenEvidenceFolder(evidence)}
+            show_header={false}
+          />
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={editor_mode !== null}
@@ -1578,9 +1537,9 @@ export function MemoryPage() {
             {duplicate_notice ? (
               <div
                 role="status"
-                className="min-w-0 rounded-card border border-accent/30 bg-accent-soft/60 p-3"
+                className="min-w-0 rounded-card border border-line bg-canvas p-3"
               >
-                <p className="text-[12.5px] font-medium text-accent-fg">
+                <p className="text-[12.5px] font-medium text-fg">
                   {duplicate_notice.restored
                     ? "相同内容原本已归档，已恢复为活跃"
                     : "已存在相同内容"}
@@ -1862,7 +1821,7 @@ function MemoryDetailPanel({
   if (!detail) {
     return (
       <section className="min-w-0 rounded-panel border border-line bg-bg p-4 shadow-card">
-        <p className="text-[12.5px] text-muted">从左侧选择一条记忆查看详情</p>
+        <p className="text-[12.5px] text-muted">未找到该记忆，可能已被删除。</p>
       </section>
     );
   }
@@ -1956,11 +1915,11 @@ function MemoryDetailPanel({
                   <span
                     className={cn(
                       "rounded-full px-2 text-[10.5px] leading-5",
-                      entry.event === "ADD" && "bg-accent-soft text-accent-fg",
+                      entry.event === "ADD" && "bg-canvas text-muted",
                       entry.event === "UPDATE" && "bg-bg text-fg",
                       entry.event === "DELETE" && "bg-danger/10 text-danger",
                       entry.event === "ARCHIVE" && "bg-canvas text-muted",
-                      entry.event === "RESTORE" && "bg-accent-soft text-accent-fg",
+                      entry.event === "RESTORE" && "bg-canvas text-muted",
                     )}
                   >
                     {HISTORY_EVENT_LABELS[entry.event]}

@@ -9,7 +9,7 @@ use chrono::Local;
 use crate::memory::prompt::{MEMORY_PROMPT_VERSION, MEMORY_USAGE_PROMPT};
 use crate::store::models::{ChatRole, ConversationNode};
 
-use super::provider::ChatMessage;
+use super::provider::{ChatMessage, ChatMessageMedia};
 
 /// 系统提示词版本；与记忆规则版本保持一致，避免两处常量漂移。
 pub const DEFAULT_PROMPT_VERSION: &str = MEMORY_PROMPT_VERSION;
@@ -76,6 +76,7 @@ pub fn build_request_messages(
                     messages.push(ChatMessage {
                         role: ChatRole::Assistant,
                         content: Some(node.content.clone()),
+                        media: Vec::new(),
                         tool_calls: None,
                         tool_call_id: None,
                     });
@@ -90,6 +91,7 @@ pub fn build_request_messages(
         messages.push(ChatMessage {
             role: node.role,
             content: Some(content),
+            media: media_of(node),
             tool_calls: None,
             tool_call_id: None,
         });
@@ -97,7 +99,41 @@ pub fn build_request_messages(
     messages
 }
 
-/// 用户消息携带附件时，把附件文本追加到同一条线格式消息中。
+/// 收集节点上的图片/视频附件，转成 provider 可编码的媒体载荷。
+///
+/// 只有源文件仍可读时才带上；文件被移动/删除则跳过，不阻塞整轮请求。
+fn media_of(node: &ConversationNode) -> Vec<ChatMessageMedia> {
+    let mut media = Vec::new();
+    for attachment in &node.attachments {
+        if attachment.kind == "text" {
+            continue;
+        }
+        let (Some(path), Some(mime_type)) =
+            (attachment.source_path.as_ref(), attachment.mime_type.as_ref())
+        else {
+            continue;
+        };
+        match std::fs::read(path) {
+            Ok(bytes) => media.push(ChatMessageMedia {
+                kind: attachment.kind.clone(),
+                mime_type: mime_type.clone(),
+                data_base64: crate::commands::document::base64_encode(&bytes),
+            }),
+            Err(err) => {
+                tracing::warn!(
+                    path = %path,
+                    error = %err,
+                    "图片/视频附件已不可读，本轮跳过该媒体"
+                );
+            }
+        }
+    }
+    media
+}
+
+/// 用户消息携带附件时：
+/// - 文档附件把提取文本追加到正文（既有行为）；
+/// - 图片/视频只用文件名占位，真实字节由 `media_of` 交给 provider 编码。
 fn wire_content(node: &ConversationNode) -> String {
     if node.attachments.is_empty() {
         return node.content.clone();
@@ -106,8 +142,12 @@ fn wire_content(node: &ConversationNode) -> String {
     for attachment in &node.attachments {
         content.push_str("\n\n【附件：");
         content.push_str(&attachment.name);
-        content.push_str("】\n");
-        content.push_str(&attachment.text);
+        if attachment.kind == "text" {
+            content.push_str("】\n");
+            content.push_str(&attachment.text);
+        } else {
+            content.push_str("】（图片/视频，见多模态内容）");
+        }
     }
     content
 }
@@ -116,6 +156,7 @@ fn system_message(memory_enabled: bool) -> ChatMessage {
     ChatMessage {
         role: ChatRole::System,
         content: Some(build_system_prompt(memory_enabled)),
+        media: Vec::new(),
         tool_calls: None,
         tool_call_id: None,
     }
@@ -216,6 +257,8 @@ mod tests {
             name: "需求.docx".into(),
             text: "正文内容".into(),
             source_path: None,
+            kind: "text".into(),
+            mime_type: None,
         }];
         let messages = build_chat_messages(&[user]);
         let content = messages[1].content.as_deref().expect("应有用户消息");
@@ -231,6 +274,8 @@ mod tests {
             name: "a.txt".into(),
             text: "文件正文".into(),
             source_path: None,
+            kind: "text".into(),
+            mime_type: None,
         }];
         let messages = build_chat_messages(&[user]);
         assert_eq!(messages.len(), 2);

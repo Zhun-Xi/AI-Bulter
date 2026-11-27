@@ -3,9 +3,13 @@ import { invokeCommand, isTauriEnv } from "@/api/transport";
 import type { DocumentPickResult, UploadedDocument } from "@/types/domain";
 
 /** 桌面端可解析的文档格式；与文件对话框筛选规则保持一致。 */
-const DOCUMENT_EXTENSIONS = ["docx", "pptx", "xlsx", "ods", "pdf"];
+const DOCUMENT_EXTENSIONS = ["docx", "pptx", "xlsx", "ods", "pdf", "doc", "ppt"];
+/** 图片/视频附件；直接读取字节交给多模态消息体，不做文本提取。 */
+const MEDIA_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov"];
 
 /** 浏览器预览只做纯文本读取。 */
+const BROWSER_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+
 const BROWSER_TEXT_EXTENSIONS = new Set([
   "txt",
   "md",
@@ -49,11 +53,30 @@ export async function extract_document_paths(
 
 async function read_browser_file(file: File): Promise<UploadedDocument> {
   const extension = read_extension(file.name);
+  // 浏览器预览支持图片：读成 base64，随消息走多模态；视频与 Office 仍需桌面端。
+  if (BROWSER_IMAGE_EXTENSIONS.has(extension)) {
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    for (const byte of bytes) {
+      binary += String.fromCharCode(byte);
+    }
+    const mime_type = file.type || `image/${extension === "jpg" ? "jpeg" : extension}`;
+    return {
+      name: file.name,
+      text: "",
+      warnings: [],
+      sourcePath: null,
+      kind: "image",
+      mimeType: mime_type,
+      dataBase64: btoa(binary),
+    };
+  }
   if (!BROWSER_TEXT_EXTENSIONS.has(extension)) {
-    throw new Error("浏览器预览仅支持文本文件，桌面端可解析 Office/PDF");
+    throw new Error("浏览器预览仅支持文本与图片，桌面端可解析 Office/PDF/视频");
   }
   const text = await file.text();
-  return { name: file.name, text, warnings: [], sourcePath: null };
+  return { name: file.name, text, warnings: [], sourcePath: null, kind: "text" };
 }
 
 export async function read_browser_files(files: File[]): Promise<DocumentPickResult> {
@@ -78,7 +101,7 @@ function pick_browser_files(): Promise<File[]> {
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
-    input.accept = Array.from(BROWSER_TEXT_EXTENSIONS)
+    input.accept = [...BROWSER_TEXT_EXTENSIONS, ...BROWSER_IMAGE_EXTENSIONS]
       .map((extension) => `.${extension}`)
       .join(",");
     input.style.display = "none";
@@ -128,7 +151,11 @@ export async function pick_documents(
     // 静态导入避免首次点击时再动态加载 chunk，把等待集中到系统对话框本身。
     const selected = await open({
       multiple: true,
-      filters: [{ name: "文档", extensions: DOCUMENT_EXTENSIONS }],
+      filters: [
+        { name: "文档与媒体", extensions: [...DOCUMENT_EXTENSIONS, ...MEDIA_EXTENSIONS] },
+        { name: "文档", extensions: DOCUMENT_EXTENSIONS },
+        { name: "图片/视频", extensions: MEDIA_EXTENSIONS },
+      ],
     });
     const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
     if (paths.length === 0) {

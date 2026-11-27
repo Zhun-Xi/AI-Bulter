@@ -22,7 +22,10 @@ interface ModelConfigState {
   save: (input: ModelConfigInput) => Promise<ModelConfigView | null>;
   remove: (config_id: string) => Promise<void>;
   setDefault: (config_id: string) => Promise<boolean>;
+  /** 测试整配置（主模型）连通性，结果以 config_id 为 key。 */
   test: (config_id: string) => Promise<TestModelResult | null>;
+  /** 测试配置内单个模型，结果以 `config_id:model_id` 为 key。 */
+  testModel: (config_id: string, model_id: string) => Promise<TestModelResult | null>;
 }
 
 export const useModelConfigStore = create<ModelConfigState>()((set, get) => {
@@ -75,6 +78,13 @@ export const useModelConfigStore = create<ModelConfigState>()((set, get) => {
         set((state) => {
           const next_results = { ...state.test_results };
           delete next_results[config_id];
+          // 逐模型测试结果同样属于该配置，一并清掉避免残留。
+          const model_key_prefix = `${config_id}:`;
+          for (const key of Object.keys(next_results)) {
+            if (key.startsWith(model_key_prefix)) {
+              delete next_results[key];
+            }
+          }
           return { test_results: next_results };
         });
         await get().refresh();
@@ -101,6 +111,21 @@ export const useModelConfigStore = create<ModelConfigState>()((set, get) => {
         return result;
       } catch (error) {
         reportError(error, "测试连接失败");
+        return null;
+      }
+    },
+    testModel: async (config_id, model_id) => {
+      try {
+        const result = await testModelConfig(config_id, model_id);
+        set((state) => ({
+          test_results: {
+            ...state.test_results,
+            [`${config_id}:${model_id}`]: result,
+          },
+        }));
+        return result;
+      } catch (error) {
+        reportError(error, "测试模型连接失败");
         return null;
       }
     },

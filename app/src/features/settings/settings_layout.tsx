@@ -1,35 +1,19 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { Cpu, Info, Plug, RefreshCw, UserRound } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { PageHeader } from "@/app/page_header";
 import { cn } from "@/shared/lib/cn";
-
-interface SettingsNavEntry {
-  to: string;
-  label: string;
-  icon: LucideIcon;
-}
-
-const SETTINGS_NAV: SettingsNavEntry[] = [
-  { to: "/settings/model", label: "模型", icon: Cpu },
-  { to: "/settings/persona", label: "人格", icon: UserRound },
-  { to: "/settings/mcp", label: "MCP", icon: Plug },
-  { to: "/settings/sync", label: "同步", icon: RefreshCw },
-  { to: "/settings/about", label: "关于", icon: Info },
-];
+import { SETTINGS_NAV_ENTRIES } from "@/shared/lib/settings_entries";
 
 export function SettingsLayout() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
-      <PageHeader title="设置" subtitle="管理模型、人格与集成" />
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <nav
-          className={cn(
-            "flex shrink-0 gap-1 overflow-x-auto p-2",
-            "md:w-[176px] md:flex-col md:gap-0.5 md:overflow-visible md:p-4 md:pr-0",
-          )}
-        >
-          {SETTINGS_NAV.map((entry) => (
+      <PageHeader title="设置" subtitle="管理模型、人格与集成" mobile_leading="back" />
+      <div className="flex min-h-0 flex-1 flex-col">
+        {/*
+         * 桌面端导航由全局侧栏的设置变体承担，这里不再重复一条竖栏；
+         * 只在窄屏（<768，全局侧栏消失）退化为顶部横向 pills，避免无法切页。
+         */}
+        <nav className="flex shrink-0 gap-1 overflow-x-auto p-2 md:hidden">
+          {SETTINGS_NAV_ENTRIES.map((entry) => (
             <NavLink
               key={entry.to}
               to={entry.to}

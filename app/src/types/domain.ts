@@ -60,7 +60,14 @@ export interface ConversationAttachment {
   text: string;
   /** 上传时的本地绝对路径；仅用于复制原始依据，不进入请求正文。 */
   sourcePath?: string | null;
+  /** 附件类别：text（文档）/ image / video；旧数据缺省为 text。 */
+  kind?: AttachmentKind;
+  /** 图片/视频的 MIME；文档为 null。 */
+  mimeType?: string | null;
 }
+
+/** 附件类别。 */
+export type AttachmentKind = "text" | "image" | "video";
 
 /** 本地文件提取结果，供发送前暂存。 */
 export interface UploadedDocument {
@@ -69,6 +76,12 @@ export interface UploadedDocument {
   warnings: string[];
   /** 桌面端返回的源文件绝对路径；浏览器预览为 null。 */
   sourcePath?: string | null;
+  /** 附件类别；旧数据缺省为 text。 */
+  kind?: AttachmentKind;
+  /** 图片/视频的 MIME；文档为 null。 */
+  mimeType?: string | null;
+  /** 图片/视频的 base64 载荷；不落库，仅随本次请求发送。 */
+  dataBase64?: string | null;
 }
 
 /** 一次文件选择/拖拽的结果；单个文件失败不影响其他文件。 */
@@ -143,6 +156,15 @@ export type ModelReasoningDialect = "none" | "openai" | "deepseek" | "anthropic"
 export type ModelReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "max";
 export type ModelExtraParamType = "string" | "number" | "boolean" | "json";
 
+/** HTTP 协议格式：chat = chat/completions，responses = /responses。 */
+export type ModelApiFormat = "chat" | "responses";
+/** 模型输入类型。 */
+export type ModelInputType = "text" | "image" | "video" | "pdf";
+/** 模型能力。 */
+export type ModelCapability = "structuredOutput" | "nativeSearch" | "systemMessage";
+/** 推理档位（含 xhigh 与 none，与 Rust `ALL_REASONING_LEVELS` 对齐）。 */
+export type ModelReasoningLevel = "none" | "low" | "medium" | "high" | "xhigh" | "max";
+
 /** 用户追加的请求参数；value 统一以文本保存，按 valueType 转换。 */
 export interface ModelConfigExtraParam {
   key: string;
@@ -150,11 +172,33 @@ export interface ModelConfigExtraParam {
   value: string;
 }
 
-/** 单个模型的差异化设置；缺省继承厂商层默认。 */
+/** 单个模型的差异化设置；推理参数（方言/强度/档位/映射）全部落在模型层，厂商层不再持有。 */
 export interface ModelSetting {
   supportsReasoning: boolean;
-  /** 该模型默认强度；null 表示跟随厂商层。 */
+  /** 推理参数方言：决定写哪个厂商字段；缺省 'none' 表示不发任何推理字段。 */
+  reasoningDialect: ModelReasoningDialect;
+  /** 该模型默认强度；null 表示不覆盖，按方言默认处理。 */
   reasoningEffort: ModelReasoningEffort | null;
+  /** 模型是否在对话页可选；缺省 true。 */
+  enabled: boolean;
+  /** 该模型的上下文窗口；null 表示沿用厂商层。 */
+  contextWindow: number | null;
+  /** 该模型的最大输出 token；null 表示沿用厂商层。 */
+  maxOutputTokens: number | null;
+  /** 输入类型；空数组表示只支持文本。 */
+  inputTypes: ModelInputType[];
+  /** 模型能力。 */
+  capabilities: ModelCapability[];
+  /** 可选推理档位（原样透传给模型的档位名）；空数组表示使用全局档位表。 */
+  reasoningLevels: string[];
+  /** 该模型专属推理参数映射；null 表示使用内置方言映射。 */
+  reasoningMapping: Record<string, unknown> | null;
+  /** 该模型的采样温度；null 表示沿用厂商层。 */
+  temperature: number | null;
+  /** 该模型的最大输出 token；null 表示沿用厂商层。 */
+  maxTokens: number | null;
+  /** 思考强度的请求体字段名（如 reasoning_effort）；null 表示走内置方言映射。 */
+  reasoningParamName: string | null;
 }
 
 export interface ModelConfigView {
@@ -166,8 +210,8 @@ export interface ModelConfigView {
   temperature: number;
   maxTokens: number | null;
   contextWindow: number;
-  reasoningDialect: ModelReasoningDialect;
-  reasoningEffort: ModelReasoningEffort;
+  /** HTTP 协议格式；旧数据缺省为 chat。 */
+  apiFormat: ModelApiFormat;
   /** 模型级覆盖；key 为模型名，缺省条目表示继承厂商设置并支持思考。 */
   modelSettings: Record<string, ModelSetting>;
   extraParams: ModelConfigExtraParam[];
@@ -188,8 +232,8 @@ export interface ModelConfigInput {
   temperature?: number | null;
   maxTokens?: number | null;
   contextWindow?: number | null;
-  reasoningDialect?: ModelReasoningDialect | null;
-  reasoningEffort?: ModelReasoningEffort | null;
+  /** 未传时保留已有值，新建配置默认 chat。 */
+  apiFormat?: ModelApiFormat | null;
   /** 未传时保留已有值；只会保存当前 models 内的条目。 */
   modelSettings?: Record<string, ModelSetting> | null;
   extraParams?: ModelConfigExtraParam[] | null;
