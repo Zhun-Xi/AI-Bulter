@@ -484,10 +484,10 @@ pub fn validate_schedule_input(input: &ScheduleInput, now: i64) -> AppResult<()>
     }
 
     if let Some(rule) = &input.repeat_rule {
-        validate_repeat_rule(input, rule)?;
+        validate_repeat_rule(input, rule, now)?;
     }
     if let Some(extra) = &input.extra_reminder {
-        validate_extra_reminder(input, extra)?;
+        validate_extra_reminder(input, extra, now)?;
     }
     // 提醒方式只属于提醒本体；其余类型静默忽略，避免无意义的报错。
     let _ = now;
@@ -550,10 +550,11 @@ pub fn validate_trigger_spec(trigger: &TriggerSpec) -> AppResult<()> {
 
 /// 校验重复规则：提醒按触发日期段限定可用类型；待办/事件按「间隔 ≥ 时长」约束。
 ///
-/// `duration_ms` 为待办/事件的起止跨度；提醒传 None 跳过长度约束。
+/// `now` 用于待办缺省开始时间的时长计算（落库时会回填为创建时刻）。
 pub fn validate_repeat_rule(
     input: &ScheduleInput,
     rule: &RepeatRule,
+    now: i64,
 ) -> AppResult<()> {
     // 结束条件合法性。
     match &rule.end {
@@ -604,7 +605,8 @@ pub fn validate_repeat_rule(
                     "待办只有设置了截止时间才支持重复".into(),
                 ));
             };
-            let start_at = input.start_at.unwrap_or(0);
+            // 未设置开始时间按回填后的创建时刻计算时长。
+            let start_at = input.start_at.unwrap_or(now);
             check_interval_covers_duration(rule, interval, end_at.saturating_sub(start_at))?;
         }
         ScheduleKind::Event => {
@@ -705,6 +707,7 @@ fn check_interval_covers_duration(
 pub fn validate_extra_reminder(
     input: &ScheduleInput,
     extra: &ExtraReminder,
+    now: i64,
 ) -> AppResult<()> {
     if input.kind == ScheduleKind::Reminder {
         return Err(AppError::InvalidInput("提醒不需要附加提醒".into()));
@@ -757,7 +760,7 @@ pub fn validate_extra_reminder(
             subtasks: Vec::new(),
             extra_reminder: None,
         };
-        validate_repeat_rule(&reminder_like, rule)?;
+        validate_repeat_rule(&reminder_like, rule, now)?;
     }
     Ok(())
 }
@@ -870,6 +873,20 @@ mod tests {
 
         value.end_at = Some(start + DAY);
         assert!(validate_schedule_input(&value, start).is_ok());
+    }
+
+    #[test]
+    fn todo_without_start_can_repeat_until_end() {
+        // 不设置开始时间的待办按创建时刻回填：截止时间在当天内即可每天重复。
+        let now = 1_760_000_000_000i64;
+        let mut value = input(ScheduleKind::Todo);
+        value.end_at = Some(now + DAY);
+        value.repeat_rule = Some(rule(RepeatKind::Daily, RepeatEnd::Never));
+        assert!(validate_schedule_input(&value, now).is_ok());
+
+        // 截止时间超过一天则每天重复非法。
+        value.end_at = Some(now + 2 * DAY);
+        assert!(validate_schedule_input(&value, now).is_err());
     }
 
     #[test]
