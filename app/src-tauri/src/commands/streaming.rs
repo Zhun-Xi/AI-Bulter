@@ -64,6 +64,13 @@ fn resolve_active_model(
         }
         None => config.model.clone(),
     };
+    // 空模型列表是合法的配置状态（新建厂商可先不挂模型），但发送必须有具体模型。
+    if model.is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "配置「{}」还没有可用模型，请到设置 → 模型配置中添加",
+            config.name
+        )));
+    }
     let setting = config.model_settings.get(&model);
     // 模型级窗口/输出上限优先，未设置时回落到厂商层默认值。
     let context_window = setting
@@ -79,6 +86,14 @@ fn resolve_active_model(
         .unwrap_or(config.temperature);
     // 方言与默认强度只认模型级设置；模型未配置时按「不发送推理参数」处理。
     let reasoning = resolve_reasoning_params(setting, reasoning_effort, &model)?;
+    let base_url = config.base_url.trim().to_string();
+    if base_url.is_empty() {
+        // 自定义厂商允许 Base URL 留空保存，发送前必须补齐。
+        return Err(AppError::InvalidInput(format!(
+            "配置「{}」还没有填写 Base URL，请到设置 → 模型配置中补齐",
+            config.name
+        )));
+    }
     let api_key = state
         .secrets
         .get_api_key(&config.id)?
@@ -86,7 +101,7 @@ fn resolve_active_model(
     let extra_params = crate::llm::extra_params::build_body_params(&config.extra_params);
     Ok(ActiveModel {
         id: config.id,
-        base_url: config.base_url,
+        base_url,
         api_format: config.api_format,
         model,
         api_key,

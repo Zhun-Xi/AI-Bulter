@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { ArrowLeft, Check, ChevronDown, Cpu, Settings } from "lucide-react";
+import { Check, ChevronDown, Cpu, Settings } from "lucide-react";
 import type { ModelConfigView, ModelReasoningEffort, ModelSetting } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
-import { createDefaultModelSetting } from "@/shared/lib/model_setting";
 import {
-  EFFORT_SHORT_LABELS,
-  REASONING_EFFORT_OPTIONS,
-} from "@/shared/lib/model_reasoning_options";
+  createDefaultModelSetting,
+  findHighestLevel,
+  findReasoningLevelLabel,
+  formatContextWindowLabel,
+} from "@/shared/lib/model_setting";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,7 +23,7 @@ const DEFAULT_MODEL_SETTING: ModelSetting = createDefaultModelSetting();
 export interface ChatModelSelection {
   config_id: string | null;
   model: string | null;
-  /** 本会话内的临时强度覆盖；null 表示跟随模型/厂商已保存的默认值。 */
+  /** 本会话内的临时档位覆盖；null 表示跟随模型已保存的默认档位。 */
   reasoning_effort: ModelReasoningEffort | null;
 }
 
@@ -38,7 +39,17 @@ function findModelSetting(config: ModelConfigView, model: string): ModelSetting 
   return config.modelSettings?.[model] ?? DEFAULT_MODEL_SETTING;
 }
 
-/** 该模型实际会发送的强度；返回 null 表示不发送（跟随默认且默认关闭）。 */
+/** 模型是否参与思考档位：开关打开且方言不是「不发送」。 */
+function isReasoningEnabled(setting: ModelSetting): boolean {
+  return setting.supportsReasoning && setting.reasoningDialect !== "none";
+}
+
+/** 「不发送」类档位写法；会话覆盖里的 off/none 一律视作跟随默认。 */
+function isOffLevel(level: ModelReasoningEffort | null): boolean {
+  return level === null || level === "off" || level === "none" || level.trim() === "";
+}
+
+/** 该模型实际会发送的档位；返回 null 表示不发送（覆盖与默认档位都为空）。 */
 function findEffectiveEffort(
   config: ModelConfigView | null,
   model: string | null,
@@ -48,15 +59,21 @@ function findEffectiveEffort(
     return null;
   }
   const setting = findModelSetting(config, model);
-  // 方言已下放到模型层：模型自己声明不发送时不产生任何思考字段。
-  if (!setting.supportsReasoning || setting.reasoningDialect === "none") {
+  if (!isReasoningEnabled(setting)) {
     return null;
   }
   const effort = override_effort ?? setting.reasoningEffort;
-  return effort === null || effort === "off" ? null : effort;
+  if (!isOffLevel(effort)) {
+    return effort;
+  }
+  // deepseek 是开关型方言：没选档位也照样发 thinking 开关，显示上取最高勾选档位。
+  if (setting.reasoningDialect === "deepseek") {
+    return findHighestLevel(setting.reasoningLevels);
+  }
+  return null;
 }
 
-/** 输入卡片内的模型选择器：厂商 → 模型两级，并可快捷调整当前模型强度。 */
+/** 输入卡片内的模型选择器：单面板三段式——顶部厂商、中间模型、底部思考档位。 */
 export function ModelSelector({
   configs,
   selection,
@@ -64,8 +81,8 @@ export function ModelSelector({
   on_manage_configs,
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
-  const [stage, setStage] = useState<"provider" | "model">("provider");
-  const [draft_config_id, setDraftConfigId] = useState<string | null>(null);
+  /** 正在浏览的厂商；档位区跟随这个厂商里已提交选中的模型。 */
+  const [browsing_config_id, setBrowsingConfigId] = useState<string | null>(null);
 
   const selected_config =
     configs.find((config) => config.id === selection.config_id) ??
@@ -75,82 +92,77 @@ export function ModelSelector({
   const selected_model =
     selected_config && selection.model && selected_config.models.includes(selection.model)
       ? selection.model
-      : (selected_config?.model ?? null);
-  const draft_config = configs.find((config) => config.id === draft_config_id) ?? null;
+      : // 主模型列为空的配置（新建后还没拉到模型）视作未选择。
+        (selected_config?.model || null);
+  const browsing_config =
+    configs.find((config) => config.id === browsing_config_id) ?? selected_config;
+  // 浏览厂商内已提交选中的模型；浏览到未提交过选择的厂商时为 null，档位区给出引导。
+  const browsing_model =
+    browsing_config != null &&
+    selection.config_id === browsing_config.id &&
+    selection.model != null &&
+    browsing_config.models.includes(selection.model)
+      ? selection.model
+      : null;
   const effective_effort = findEffectiveEffort(
     selected_config,
     selected_model,
     selection.reasoning_effort,
   );
-  const selected_setting =
-    selected_config && selected_model
-      ? findModelSetting(selected_config, selected_model)
-      : null;
-  const is_effort_supported =
-    Boolean(selected_config) &&
-    selected_setting?.supportsReasoning !== false &&
-    selected_setting?.reasoningDialect !== "none";
-  // 正在浏览其他厂商的模型列表时，强度胶囊仍指向已提交的旧模型，容易误操作。
-  const is_browsing_other_provider =
-    stage === "model" &&
-    draft_config !== null &&
-    draft_config.id !== selected_config?.id;
 
   function handleOpenChange(next_open: boolean): void {
     setOpen(next_open);
     if (next_open) {
-      setStage("provider");
-      setDraftConfigId(null);
+      setBrowsingConfigId(selected_config?.id ?? null);
     }
-  }
-
-  function handlePickProvider(config_id: string): void {
-    const config = configs.find((candidate) => candidate.id === config_id);
-    if (!config) {
-      return;
-    }
-    if (config.models.length <= 1) {
-      // 只有一个模型时仍走统一出口，避免两条选择路径产生不同规则。
-      handlePickModel(config, config.model);
-      return;
-    }
-    setDraftConfigId(config_id);
-    setStage("model");
   }
 
   function handlePickModel(config: ModelConfigView, model: string): void {
     const setting = findModelSetting(config, model);
-    // 同厂商内切换模型时保留临时强度，新模型不支持则回落默认；跨厂商一律重置。
+    // 同厂商内换模型且新模型勾选了当前覆盖档位时保留覆盖，否则回落「默认」。
     const keep_override =
       config.id === selected_config?.id &&
-      setting.supportsReasoning &&
-      setting.reasoningDialect !== "none";
+      !isOffLevel(selection.reasoning_effort) &&
+      isReasoningEnabled(setting) &&
+      setting.reasoningLevels.includes(selection.reasoning_effort ?? "");
     on_selection_change({
       config_id: config.id,
       model,
       reasoning_effort: keep_override ? selection.reasoning_effort : null,
     });
-    setOpen(false);
+    // 面板保持打开：三段式的第三段（思考档位）要紧接着操作。
   }
 
   function handlePickEffort(effort: ModelReasoningEffort | null): void {
-    if (!selected_config || !selected_model) {
+    if (!browsing_config || !browsing_model) {
       return;
     }
     on_selection_change({
-      config_id: selected_config.id,
-      model: selected_model,
+      config_id: browsing_config.id,
+      model: browsing_model,
       reasoning_effort: effort,
     });
   }
 
+  const browsing_setting =
+    browsing_config && browsing_model
+      ? findModelSetting(browsing_config, browsing_model)
+      : null;
+  // 浏览厂商内已提交的会话档位；浏览到其他厂商时不把已提交值显示过去。
+  const browsing_effort =
+    selection.config_id === browsing_config?.id ? selection.reasoning_effort : null;
+  const show_level_pills = browsing_setting != null && isReasoningEnabled(browsing_setting);
+
   const trigger_label = selected_config
-    ? `${selected_config.name} · ${selected_model ?? selected_config.model}`
+    ? selected_model
+      ? `${selected_config.name} · ${selected_model}`
+      : // 主模型列为空（还没拉到模型）时只显示厂商名。
+        selected_config.name
     : configs.length === 0
       ? "未配置模型"
       : "选择模型";
   const trigger_title = effective_effort
-    ? `${trigger_label} · ${EFFORT_SHORT_LABELS[effective_effort]}`
+    ? `${trigger_label} · ${findReasoningLevelLabel(effective_effort)}`
     : trigger_label;
 
   return (
@@ -175,10 +187,12 @@ export function ModelSelector({
               <span className="max-w-[96px] truncate max-md:w-full max-md:max-w-full max-md:text-[10px] max-md:text-muted">
                 {selected_config.name}
               </span>
-              <span className="shrink-0 max-md:hidden"> · </span>
-              <span className="min-w-0 flex-1 truncate max-md:w-full">
-                {selected_model ?? selected_config.model}
-              </span>
+              {selected_model ? (
+                <>
+                  <span className="shrink-0 max-md:hidden"> · </span>
+                  <span className="min-w-0 flex-1 truncate max-md:w-full">{selected_model}</span>
+                </>
+              ) : null}
             </span>
           ) : (
             <span className="truncate">
@@ -187,114 +201,110 @@ export function ModelSelector({
           )}
           {effective_effort ? (
             <span className="shrink-0 rounded-full bg-canvas px-1.5 py-px text-[10px] text-muted">
-              {EFFORT_SHORT_LABELS[effective_effort]}
+              {findReasoningLevelLabel(effective_effort)}
             </span>
           ) : null}
           <ChevronDown size={12} className="shrink-0 text-muted" />
         </button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="end" className="w-[248px]">
+      <DropdownMenuContent align="end" className="w-[320px]">
         {configs.length === 0 ? (
-          <>
-            <DropdownMenuLabel>本次对话使用</DropdownMenuLabel>
-            <p className="px-2 py-1.5 text-[12px] text-muted">暂无模型配置</p>
-          </>
+          <p className="px-2 py-1.5 text-[12px] text-muted">暂无模型配置</p>
         ) : (
           <>
-            <DropdownMenuLabel>
-              <span className="block truncate">
-                {selected_model
-                  ? `本会话模型强度 · ${selected_model}`
-                  : "本会话模型强度"}
-              </span>
-            </DropdownMenuLabel>
-            {is_browsing_other_provider ? (
-              <p className="px-2 pb-1.5 text-[11.5px] text-muted">
-                先选择「{draft_config?.name}」下的模型，再调整思考强度。
-              </p>
-            ) : selected_config && selected_model && is_effort_supported ? (
-              <div className="flex flex-wrap gap-1 px-2 pb-1.5">
-                <EffortPill
-                  label="跟随默认"
-                  is_selected={selection.reasoning_effort === null}
-                  on_pick={() => handlePickEffort(null)}
-                />
-                {REASONING_EFFORT_OPTIONS.map((option) => (
-                  <EffortPill
-                    key={option.value}
-                    label={EFFORT_SHORT_LABELS[option.value]}
-                    is_selected={selection.reasoning_effort === option.value}
-                    on_pick={() => handlePickEffort(option.value)}
-                  />
-                ))}
-              </div>
-            ) : selected_config && selected_model ? (
-              <p className="px-2 pb-1.5 text-[11.5px] text-muted">
-                {selected_setting?.reasoningDialect === "none"
-                  ? "该模型未启用推理参数格式，不会发送思考字段"
-                  : "该模型不支持思考强度"}
-              </p>
-            ) : null}
+            {/* 第一段：厂商。横向一排 chips，点选切换下面的模型列表。 */}
+            <div className="flex gap-1 overflow-x-auto px-2 py-1.5">
+              {configs.map((config) => {
+                const is_browsing = config.id === browsing_config?.id;
+                return (
+                  <button
+                    key={config.id}
+                    type="button"
+                    title={config.name}
+                    aria-label={`切换到厂商 ${config.name}`}
+                    onClick={() => setBrowsingConfigId(config.id)}
+                    className={cn(
+                      "max-w-[104px] shrink-0 truncate rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                      is_browsing
+                        ? "border-fg/30 bg-canvas text-fg"
+                        : "border-line text-muted hover:border-line-strong hover:text-fg",
+                    )}
+                  >
+                    {config.name}
+                  </button>
+                );
+              })}
+            </div>
 
             <DropdownMenuSeparator className="my-1 h-px bg-line" />
 
-            {stage === "provider" ? (
+            {/* 第二段：该厂商的模型列表；点击即提交，面板不关。 */}
+            <div className="max-h-[224px] overflow-y-auto">
+              {(browsing_config?.models ?? []).length === 0 ? (
+                <p className="px-2 py-1.5 text-[11.5px] text-muted">
+                  「{browsing_config?.name}」还没有模型，可在设置 → 模型配置中添加
+                </p>
+              ) : (
+                (browsing_config?.models ?? []).map((model) => {
+                  const setting = findModelSetting(browsing_config!, model);
+                  const context_window =
+                    setting.contextWindow ?? browsing_config?.contextWindow ?? null;
+                  const is_active = browsing_model === model;
+                  return (
+                    <DropdownMenuItem
+                      key={model}
+                      onSelect={(event) => {
+                        event.preventDefault();
+                        handlePickModel(browsing_config!, model);
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{model}</span>
+                      {context_window != null && context_window > 0 ? (
+                        <span className="shrink-0 text-[10.5px] text-muted">
+                          {formatContextWindowLabel(context_window)}
+                        </span>
+                      ) : null}
+                      {is_active ? <Check size={14} className="shrink-0 text-fg" /> : null}
+                    </DropdownMenuItem>
+                  );
+                })
+              )}
+            </div>
+
+            <DropdownMenuSeparator className="my-1 h-px bg-line" />
+
+            {/* 第三段：思考档位，只显示模型设置里勾选的档位。 */}
+            {(browsing_config?.models ?? []).length === 0 ? null : (
               <>
-                <DropdownMenuLabel>选择厂商</DropdownMenuLabel>
-                {configs.map((config) => (
-                  <DropdownMenuItem
-                    key={config.id}
-                    onSelect={(event) => {
-                      event.preventDefault();
-                      handlePickProvider(config.id);
-                    }}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{config.name}</span>
-                    {config.id === selected_config?.id ? (
-                      <Check size={14} className="shrink-0 text-fg" />
-                    ) : null}
-                    {config.isDefault ? (
-                      <span className="shrink-0 text-[11px] text-muted">默认</span>
-                    ) : null}
-                    <span className="shrink-0 text-[11px] text-muted">
-                      {config.models.length} 个模型
-                    </span>
-                  </DropdownMenuItem>
-                ))}
-              </>
-            ) : (
-              <>
-                <DropdownMenuItem
-                  className="text-muted"
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    setStage("provider");
-                    setDraftConfigId(null);
-                  }}
-                >
-                  <ArrowLeft size={13} />
-                  <span className="min-w-0 flex-1 truncate">
-                    {draft_config?.name ?? "返回厂商"}
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuLabel>选择模型</DropdownMenuLabel>
-                {(draft_config?.models ?? []).map((model) => (
-                  <DropdownMenuItem
-                    key={model}
-                    onSelect={() => {
-                      if (draft_config) {
-                        handlePickModel(draft_config, model);
-                      }
-                    }}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{model}</span>
-                    {draft_config?.id === selected_config?.id &&
-                    model === selected_model ? (
-                      <Check size={14} className="shrink-0 text-fg" />
-                    ) : null}
-                  </DropdownMenuItem>
-                ))}
+                <DropdownMenuLabel>思考强度</DropdownMenuLabel>
+                {show_level_pills ? (
+                  <div className="flex flex-wrap gap-1 px-2 pb-1.5">
+                    <EffortPill
+                      label="默认"
+                      is_selected={browsing_effort === null}
+                      on_pick={() => handlePickEffort(null)}
+                    />
+                    {browsing_setting!.reasoningLevels
+                      .filter((level) => level.trim() !== "")
+                      .map((level) => (
+                        <EffortPill
+                          key={level}
+                          label={findReasoningLevelLabel(level)}
+                          is_selected={browsing_effort === level}
+                          on_pick={() => handlePickEffort(level)}
+                        />
+                      ))}
+                  </div>
+                ) : browsing_model ? (
+                  <p className="px-2 pb-1.5 text-[11.5px] text-muted">
+                    未配置思考档位，可在设置 → 模型配置中勾选
+                  </p>
+                ) : (
+                  <p className="px-2 pb-1.5 text-[11.5px] text-muted">
+                    先在上方选择「{browsing_config?.name}」的模型
+                  </p>
+                )}
               </>
             )}
           </>

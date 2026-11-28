@@ -25,6 +25,10 @@ pub enum AppError {
     /// 文档解析失败。信息由提取层给出，包含具体原因（格式不支持、结构损坏、超限等）。
     #[error("文档解析失败: {0}")]
     Document(String),
+    /// 功能依赖的前置条件未就绪（如向量模型尚未下载）。这是可预期的环境状态，
+    /// 不是程序故障；message 里必须包含用户可执行的下一步。
+    #[error("{0}")]
+    NotReady(String),
     #[error("文件读写失败: {0}")]
     Io(#[from] std::io::Error),
     #[error("数据库操作失败: {0}")]
@@ -52,6 +56,7 @@ impl AppError {
             AppError::Llm(_) => "llmError",
             AppError::Mcp(_) => "mcpError",
             AppError::Document(_) => "documentError",
+            AppError::NotReady(_) => "notReady",
             AppError::Io(_) => "ioError",
             AppError::Db(_) => "dbError",
             AppError::Secret(_) => "secretError",
@@ -139,6 +144,10 @@ mod tests {
             (AppError::Db(rusqlite::Error::InvalidQuery), "dbError"),
             (AppError::Secret("x".into()), "secretError"),
             (AppError::Internal("x".into()), "internalError"),
+            (
+                AppError::NotReady("向量模型不可用".into()),
+                "notReady",
+            ),
         ];
 
         for (error, expected_code) in cases {

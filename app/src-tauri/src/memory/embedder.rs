@@ -377,11 +377,17 @@ impl Embedder for LocalEmbedder {
     }
 }
 
-/// 统一的模型不可用错误：消息必须包含「向量模型」与重试入口提示。
+/// 统一的模型不可用错误：消息必须包含「向量模型」与下一步指引。
+///
+/// 用 `NotReady` 而非 `Internal`：模型未下载是可预期的环境状态，不是程序故障。
+/// `detail` 可能已带下载指引（如 missing_model_detail 的文案），此时不再重复拼接。
 fn model_unavailable_error(detail: &str) -> AppError {
-    AppError::Internal(format!(
-        "向量模型不可用：{detail}；请在记忆页重试加载"
-    ))
+    let suffix = if detail.contains("请在") || detail.contains("下载") {
+        ""
+    } else {
+        "；请在记忆页重试加载"
+    };
+    AppError::NotReady(format!("向量模型不可用：{detail}{suffix}"))
 }
 
 fn lock_progress(

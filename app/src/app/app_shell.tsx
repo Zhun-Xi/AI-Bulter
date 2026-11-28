@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
 import { useBreakpoint } from "@/shared/lib/use_breakpoint";
@@ -13,12 +13,16 @@ import {
 import { EmbeddingStatusBadge } from "@/features/memory/embedding_status_badge";
 import { useEmbeddingDownloadPrompt } from "@/features/memory/use_embedding_download_prompt";
 import { Sidebar } from "./sidebar";
+import { SidebarResizeHandle } from "./sidebar_resize_handle";
 
 /**
  * 应用壳：三档响应式。
- * - wide（≥1024）：236px 常驻侧边栏，可折叠为 64px 图标条；
- * - medium（768–1023）：64px 图标条，展开为 236px 覆盖层 + 遮罩；
- * - narrow（<768）：无侧边栏，顶部汉堡按钮唤出 280px 抽屉。
+ * - wide（≥1024）：常驻侧边栏（用户可拖拽调宽，默认 300px），可折叠为 64px 图标条；
+ * - medium（768–1023）：64px 图标条，展开为同宽覆盖层 + 遮罩；
+ * - narrow（<768）：无侧边栏，顶部汉堡按钮唤出同宽抽屉。
+ *
+ * 常驻侧栏与抽屉共用一个持久化宽度（app_store.sidebar_width），
+ * 消除旧版「窄窗抽屉 280px、最大化常驻 236px」的断点差。
  */
 export function AppShell() {
   const breakpoint = useBreakpoint();
@@ -31,6 +35,11 @@ export function AppShell() {
   const embedding_prompt = useEmbeddingDownloadPrompt();
   const is_sidebar_collapsed = useAppStore((state) => state.is_sidebar_collapsed);
   const toggleSidebarCollapsed = useAppStore((state) => state.toggleSidebarCollapsed);
+  const sidebar_width = useAppStore((state) => state.sidebar_width);
+  const setSidebarWidth = useAppStore((state) => state.setSidebarWidth);
+  const commitSidebarWidth = useAppStore((state) => state.commitSidebarWidth);
+  // 拖拽调宽时关闭宽度过渡，把手才会跟手而不是慢半拍。
+  const [is_resizing_sidebar, setResizingSidebar] = useState(false);
   const is_medium_overlay_open = useAppStore((state) => state.is_medium_overlay_open);
   const openMediumOverlay = useAppStore((state) => state.openMediumOverlay);
   const closeMediumOverlay = useAppStore((state) => state.closeMediumOverlay);
@@ -93,10 +102,15 @@ export function AppShell() {
       {breakpoint !== "narrow" ? (
         <aside
           className={cn(
-            "h-full shrink-0 overflow-hidden border-r border-line bg-sidebar transition-[width] duration-200",
-            breakpoint === "wide" && (is_sidebar_collapsed ? "w-16" : "w-[236px]"),
+            "relative h-full shrink-0 overflow-hidden border-r border-line bg-sidebar transition-[width] duration-200",
+            breakpoint === "wide" && (is_sidebar_collapsed ? "w-16" : null),
             breakpoint === "medium" && "w-16",
           )}
+          style={
+            breakpoint === "wide" && !is_sidebar_collapsed
+              ? { width: sidebar_width, transitionDuration: is_resizing_sidebar ? "0s" : undefined }
+              : undefined
+          }
         >
           <Sidebar
             collapsed={breakpoint === "medium" ? true : is_sidebar_collapsed}
@@ -105,6 +119,15 @@ export function AppShell() {
             onExpand={breakpoint === "medium" ? openMediumOverlay : undefined}
             onNavigate={breakpoint === "medium" ? closeMediumOverlay : undefined}
           />
+          {breakpoint === "wide" && !is_sidebar_collapsed ? (
+            <SidebarResizeHandle
+              width={sidebar_width}
+              on_resize={setSidebarWidth}
+              on_commit={commitSidebarWidth}
+              on_drag_start={() => setResizingSidebar(true)}
+              on_drag_end={() => setResizingSidebar(false)}
+            />
+          ) : null}
         </aside>
       ) : null}
 
@@ -152,16 +175,19 @@ export function AppShell() {
             aria-hidden="true"
           />
           <div
-            className={cn(
-              "drawer-slide absolute left-0 top-0 h-full border-r border-line bg-sidebar shadow-float",
-              breakpoint === "narrow" ? "w-[280px]" : "w-[236px]",
-            )}
+            className="drawer-slide absolute left-0 top-0 h-full border-r border-line bg-sidebar shadow-float"
+            style={{ width: sidebar_width }}
           >
             <Sidebar
               collapsed={false}
               variant={sidebar_variant}
               onToggleCollapse={closeOverlay}
               onNavigate={closeOverlay}
+            />
+            <SidebarResizeHandle
+              width={sidebar_width}
+              on_resize={setSidebarWidth}
+              on_commit={commitSidebarWidth}
             />
           </div>
         </div>

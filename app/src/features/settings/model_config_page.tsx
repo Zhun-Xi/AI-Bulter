@@ -14,19 +14,21 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  ModelApiFormat,
   ModelCapability,
   ModelConfigInput,
   ModelConfigView,
   ModelInputType,
-  ModelReasoningEffort,
+  ModelReasoningDialect,
   ModelSetting,
   TestModelResult,
 } from "@/types/domain";
 import { inferModelDefaults, listModelInfos, revealModelApiKey } from "@/api/model_config_api";
+import { REASONING_DIALECT_OPTIONS } from "@/shared/lib/model_reasoning_options";
 import type { ModelInfo } from "@/api/model_config_api";
 import type { InferredModelDefaults } from "@/api/model_config_api";
 import { useModelConfigStore } from "@/stores/model_config_store";
-import { useAppStore } from "@/stores/app_store";
+import { readErrorMessage, useAppStore } from "@/stores/app_store";
 import { cn } from "@/shared/lib/cn";
 import {
   DEFAULT_CONTEXT_WINDOW,
@@ -36,14 +38,15 @@ import {
   MODEL_INPUT_TYPE_OPTIONS,
   MODEL_REASONING_LEVEL_OPTIONS,
   createDefaultModelSetting,
+  findHighestLevel,
   findModelSetting,
   formatContextWindowLabel,
 } from "@/shared/lib/model_setting";
 import {
-  CUSTOM_PROVIDER_ID,
   MODEL_PROVIDER_PRESETS,
 } from "@/shared/lib/model_provider_presets";
 import type { ModelProviderPreset } from "@/shared/lib/model_provider_presets";
+import { SelectDropdown } from "@/shared/ui/select_dropdown";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
 import { TextInput } from "@/shared/ui/text_input";
@@ -69,7 +72,8 @@ interface ModelDraft {
   model_id: string;
   enabled: boolean;
   supports_reasoning: boolean;
-  reasoning_effort: ModelReasoningEffort | null;
+  /** 推理参数方言；勾选了档位但方言还是 none 时，保存时自动升级为 openai。 */
+  reasoning_dialect: ModelReasoningDialect;
   context_window: string;
   max_output_tokens: string;
   input_types: ModelInputType[];
@@ -85,11 +89,17 @@ interface ModelDraft {
 
 
 function createModelDraft(setting: ModelSetting, model_id: string): ModelDraft {
+  // 存量自洽修正：旧版勾了档位但方言还是「不发送」，档位永远发不出去；
+  // 打开弹窗时就显示为 openai，用户保存即落库。显式改回 none 会被尊重。
+  const dialect =
+    setting.reasoningLevels.length > 0 && setting.reasoningDialect === "none"
+      ? "openai"
+      : setting.reasoningDialect;
   return {
     model_id,
     enabled: setting.enabled,
     supports_reasoning: setting.supportsReasoning,
-    reasoning_effort: setting.reasoningEffort,
+    reasoning_dialect: dialect,
     context_window: setting.contextWindow != null ? String(setting.contextWindow) : "",
     max_output_tokens:
       setting.maxOutputTokens != null ? String(setting.maxOutputTokens) : "",
@@ -161,6 +171,8 @@ export function ModelConfigPage() {
   const [is_first_load, setFirstLoad] = useState(true);
   // 正在按预设创建配置的厂商 id；用于禁用重复点击。
   const [creating_provider_id, setCreatingProviderId] = useState<string | null>(null);
+  // 新建厂商弹窗的目标预设；弹窗里所有字段都可改、可留空。
+  const [new_provider_preset, setNewProviderPreset] = useState<ModelProviderPreset | null>(null);
   const [deleting_config, setDeletingConfig] = useState<ModelConfigView | null>(null);
   const [is_deleting, setDeleting] = useState(false);
   // 逐模型测试的进行中标记，key 为 `config_id:model_id`。
@@ -206,84 +218,141 @@ export function ModelConfigPage() {
   }
 
   /**
-   * 按厂商预设新建一个配置，并自动拉取该厂商的模型列表。
+   * 拉取该厂商的模型列表并写回配置（前 8 个全部启用）。
    *
-   * 两步保存：第一次为了拿到 config_id（后端要求 models 非空，故先用预设主模型占位）；
-   * 第二次把拉到的前 8 个模型连同元信息写回去。拉取失败时保留占位模型，不阻塞创建。
+   * 失败（网络、无 Key 401 等）直接抛错给调用方——新建厂商时 Key 还没填，
+   * 多数网关的 `/models` 都会 401，这必须让用户知道而不是静默只剩占位模型。
+   * 方言按 Base URL 匹配厂商预设带入（如 DeepSeek → thinking 字段），
+   * 匹配不上时留空，由模型弹窗勾选档位时自动升级。
    */
-  async function createConfigFromPreset(preset: ModelProviderPreset): Promise<void> {
+  async function fetchAndApplyModels(config: ModelConfigView): Promise<number> {
+    const preset = MODEL_PROVIDER_PRESETS.find(
+      (candidate) => candidate.base_url !== "" && candidate.base_url === config.baseUrl,
+    );
+    const dialect = preset?.reasoning_dialect ?? "none";
+    const infos = await listModelInfos({
+      baseUrl: config.baseUrl,
+      apiKey: null,
+      configId: config.id,
+    });
+    const picked = infos.slice(0, MAX_AUTO_MODELS);
+    if (picked.length === 0) {
+      return 0;
+    }
+    const next_settings: Record<string, ModelSetting> = {};
+    for (const info of picked) {
+      next_settings[info.id] = {
+        ...createDefaultModelSetting(),
+        enabled: true,
+        // 厂商预设的方言语义带入每个模型（DeepSeek → thinking 字段等）；
+        // 档位与默认档位留空，由用户在模型设置里按需勾选。
+        reasoningDialect: dialect,
+        contextWindow: info.contextWindow,
+        maxOutputTokens: info.maxOutputTokens,
+        inputTypes:
+          info.inputModalities.length > 0
+            ? (info.inputModalities.filter((item) =>
+                ["text", "image", "video", "pdf"].includes(item),
+              ) as ModelSetting["inputTypes"])
+            : ["text"],
+      };
+    }
+    const models = picked.map((info) => info.id);
+    const saved = await save({
+      id: config.id,
+      name: config.name,
+      baseUrl: config.baseUrl,
+      // 拉到的列表可能不含占位主模型，此时主模型跟着列表走。
+      model: models.includes(config.model) ? config.model : models[0],
+      models,
+      temperature: config.temperature,
+      maxTokens: config.maxTokens,
+      contextWindow: config.contextWindow,
+      apiFormat: config.apiFormat,
+      modelSettings: next_settings,
+      extraParams: config.extraParams,
+      isDefault: config.isDefault,
+    });
+    return saved ? models.length : 0;
+  }
+
+  /**
+   * 按弹窗草稿新建厂商配置：模型列表一律从空开始，绝不放占位模型。
+   *
+   * 创建后按 Key 情况拉取模型：
+   * - 填了 Key：拉取成功写回列表；失败弹具体错误（有 Key 还失败是真问题）。
+   * - Key 留空：同样尝试拉取（部分网关 `/models` 无需鉴权），拉不到就留空，不打扰。
+   */
+  async function handleCreateProvider(
+    preset: ModelProviderPreset,
+    draft: NewProviderDraft,
+  ): Promise<void> {
     if (creating_provider_id) {
       return;
     }
+    const api_key = draft.api_key.trim();
     setCreatingProviderId(preset.id);
     try {
-      const is_custom = preset.id === CUSTOM_PROVIDER_ID;
-      const placeholder_model = preset.model || "default";
       const created = await save({
         id: null,
-        name: preset.label,
-        baseUrl: preset.base_url,
-        model: placeholder_model,
-        models: [placeholder_model],
-        apiKey: null,
+        name: draft.name,
+        baseUrl: draft.base_url,
+        model: "",
+        models: [],
+        apiKey: api_key || null,
         temperature: 0.7,
         maxTokens: null,
         contextWindow: preset.context_window ?? DEFAULT_CONTEXT_WINDOW,
-        apiFormat: infer_api_format(preset),
+        apiFormat: draft.api_format,
         isDefault: configs.length === 0,
       });
       if (!created) {
         return;
       }
-      pushToast(`已创建「${preset.label}」`);
-      // 自定义厂商的 Base URL 为空，没有可拉取的地址，交给用户手填。
-      if (is_custom || !preset.base_url) {
+      setNewProviderPreset(null);
+      pushToast(`已创建「${created.name}」`);
+      if (!created.baseUrl) {
+        // 没有 Base URL 无从拉取，模型列表按约定留空。
         return;
       }
-      const infos = await listModelInfos({
-        baseUrl: created.baseUrl,
-        apiKey: null,
-        configId: created.id,
-      }).catch(() => [] as ModelInfo[]);
-      const picked = infos.slice(0, MAX_AUTO_MODELS);
-      if (picked.length === 0) {
-        return;
-      }
-      const next_settings: Record<string, ModelSetting> = {};
-      for (const info of picked) {
-        next_settings[info.id] = {
-          ...createDefaultModelSetting(),
-          enabled: true,
-          contextWindow: info.contextWindow,
-          maxOutputTokens: info.maxOutputTokens,
-          inputTypes:
-            info.inputModalities.length > 0
-              ? (info.inputModalities.filter((item) =>
-                  ["text", "image", "video", "pdf"].includes(item),
-                ) as ModelSetting["inputTypes"])
-              : ["text"],
-        };
-      }
-      const models = picked.map((info) => info.id);
-      const saved = await save({
-        id: created.id,
-        name: created.name,
-        baseUrl: created.baseUrl,
-        model: models[0],
-        models,
-        temperature: created.temperature,
-        maxTokens: created.maxTokens,
-        contextWindow: created.contextWindow,
-        apiFormat: created.apiFormat,
-        modelSettings: next_settings,
-        extraParams: created.extraParams,
-        isDefault: created.isDefault,
-      });
-      if (saved) {
-        pushToast(`已自动添加 ${models.length} 个模型`);
+      try {
+        const count = await fetchAndApplyModels(created);
+        if (count > 0) {
+          pushToast(`已自动添加 ${count} 个模型`);
+        }
+        // 拉到 0 个：列表留空；Key 已填时由下方 catch 分支报错，这里不重复打扰。
+      } catch (error) {
+        if (api_key) {
+          pushToast(readErrorMessage(error, "自动拉取模型失败"), "error");
+        }
+        // Key 留空时多数网关会 401/校验失败——按约定留空，不弹错误。
       }
     } finally {
       setCreatingProviderId(null);
+    }
+  }
+
+  /**
+   * 卡片内联保存入口：Key 首次保存成功且该配置模型列表为空时，自动补拉模型列表。
+   *
+   * 空列表判定：创建流程可能留下空列表（拉取失败/没填 Key），填上 Key 后应自动补拉；
+   * 已有模型的配置不自动重拉，避免覆盖手工整理的列表。
+   */
+  async function handleSaveField(
+    config: ModelConfigView,
+    overrides: Partial<ModelConfigInput>,
+  ): Promise<void> {
+    const ok = await saveConfigWith(config, overrides);
+    if (!ok || !overrides.apiKey || config.models.length > 0) {
+      return;
+    }
+    try {
+      const count = await fetchAndApplyModels(config);
+      if (count > 0) {
+        pushToast(`已自动添加 ${count} 个模型`);
+      }
+    } catch (error) {
+      pushToast(readErrorMessage(error, "自动拉取模型失败"), "error");
     }
   }
 
@@ -370,11 +439,11 @@ export function ModelConfigPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
-              {/* 点哪个厂商就直接建卡，不再经过表单弹窗。 */}
+              {/* 选预设只是预填弹窗；字段都可改、可留空。 */}
               {MODEL_PROVIDER_PRESETS.map((preset) => (
                 <DropdownMenuItem
                   key={preset.id}
-                  onSelect={() => void createConfigFromPreset(preset)}
+                  onSelect={() => setNewProviderPreset(preset)}
                 >
                   {preset.label}
                 </DropdownMenuItem>
@@ -383,6 +452,15 @@ export function ModelConfigPage() {
           </DropdownMenu>
         }
       />
+
+      {new_provider_preset ? (
+        <NewProviderDialog
+          preset={new_provider_preset}
+          is_creating={creating_provider_id !== null}
+          on_cancel={() => setNewProviderPreset(null)}
+          on_create={(draft) => void handleCreateProvider(new_provider_preset, draft)}
+        />
+      ) : null}
 
       {is_initial_loading ? (
         <Card>
@@ -420,7 +498,7 @@ export function ModelConfigPage() {
                   {MODEL_PROVIDER_PRESETS.map((preset) => (
                     <DropdownMenuItem
                       key={preset.id}
-                      onSelect={() => void createConfigFromPreset(preset)}
+                      onSelect={() => setNewProviderPreset(preset)}
                     >
                       {preset.label}
                     </DropdownMenuItem>
@@ -443,7 +521,7 @@ export function ModelConfigPage() {
             on_test_model={(model_id) => void handleTestModel(config, model_id)}
             on_toggle_model={(model_id) => void handleToggleModel(config, model_id)}
             on_delete={() => setDeletingConfig(config)}
-            on_save_field={(overrides) => void saveConfigWith(config, overrides)}
+            on_save_field={(overrides) => void handleSaveField(config, overrides)}
             on_edit_model={(model_id) => setModelTarget({ config_id: config.id, model_id })}
           />
         ))}
@@ -489,36 +567,6 @@ export function ModelConfigPage() {
       </Dialog>
     </div>
   );
-}
-
-/**
- * 把自动取到的参考值写进 hint，并交代来源与「留空时实际会怎样」。
- *
- * 取不到值时只显示原有说明——不编造。
- */
-function findDefaultsHint(
-  value: number | null,
-  fallback: string,
-  hints: string[] | undefined,
-  /** 用户是否亲手改过该字段；只有手填过才提示「以你填写的为准」。 */
-  edited_by_user: boolean,
-): string {
-  if (value === null) {
-    return fallback;
-  }
-  // 输入类型那类推断与窗口/输出上限无关，不要混进来。
-  const window_hints = (hints ?? []).filter((hint) => !hint.includes("图片"));
-  // 服务端元信息与本地按名猜测是两种可信度完全不同的来源，文案必须分开。
-  const from_server = window_hints.some((hint) => hint.includes("服务端"));
-  const source = from_server
-    ? "来自服务端 /models 元信息"
-    : window_hints.length > 0
-      ? `按模型名推断：${window_hints.join("；")}，非接口元信息`
-      : "按模型名推断，非接口元信息";
-  if (edited_by_user) {
-    return `已自动获取 ${value}（${source}）；你已手动填写，以你填写的为准。`;
-  }
-  return `已自动获取 ${value}（${source}）；已填入输入框，可自行修改。`;
 }
 
 function Card({ children }: { children: ReactNode }) {
@@ -674,7 +722,8 @@ function ProviderCard({
               onChange={(event) => setBaseUrlDraft(event.target.value)}
               onBlur={(event) => {
                 const next = event.target.value.trim();
-                if (!next || next === config.baseUrl) {
+                // 允许清空（自定义厂商的占位态）；发送前有兜底校验。
+                if (next === config.baseUrl) {
                   setBaseUrlDraft(config.baseUrl);
                   return;
                 }
@@ -684,20 +733,15 @@ function ProviderCard({
           </FieldRow>
 
           <FieldRow label="API 格式">
-            <select
+            <SelectDropdown
               value={config.apiFormat}
-              aria-label="API 格式"
-              className={SELECT_CLASS}
-              onChange={(event) =>
-                on_save_field({ apiFormat: event.target.value as ModelConfigView["apiFormat"] })
-              }
-            >
-              {MODEL_API_FORMAT_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+              aria_label="API 格式"
+              options={MODEL_API_FORMAT_OPTIONS.map((option) => ({
+                value: option.value,
+                label: option.label,
+              }))}
+              onChange={(next) => on_save_field({ apiFormat: next as ModelConfigView["apiFormat"] })}
+            />
             <span className="mt-1 block text-[11.5px] text-muted">{api_format_label}</span>
           </FieldRow>
 
@@ -946,6 +990,11 @@ function ModelSettingsDialog({
     max_output_tokens: false,
     input_types: false,
   });
+  // 弹窗打开时的落库初始值；服务端元信息与初始值不同且用户没动过时，自动更新输入框。
+  const initial_values_ref = useRef<{ context_window: string; max_output_tokens: string }>({
+    context_window: "",
+    max_output_tokens: "",
+  });
 
   useEffect(() => {
     if (!target || !config) {
@@ -962,14 +1011,18 @@ function ModelSettingsDialog({
     // 换配置时先清空候选与元信息，避免短暂显示上一个厂商的数据。
     setCandidates([]);
     setModelInfos([]);
-    if (target.model_id === "") {
-      setDraft(createModelDraft(createDefaultModelSetting(), ""));
-      setAdvancedOpen(false);
-      return;
-    }
-    setDraft(
-      createModelDraft(findModelSetting(config.modelSettings, target.model_id), target.model_id),
-    );
+    const next_draft =
+      target.model_id === ""
+        ? createModelDraft(createDefaultModelSetting(), "")
+        : createModelDraft(
+            findModelSetting(config.modelSettings, target.model_id),
+            target.model_id,
+          );
+    initial_values_ref.current = {
+      context_window: next_draft.context_window.trim(),
+      max_output_tokens: next_draft.max_output_tokens.trim(),
+    };
+    setDraft(next_draft);
     setAdvancedOpen(false);
   }, [target, config]);
 
@@ -1000,6 +1053,17 @@ function ModelSettingsDialog({
           : (inferred?.hints ?? []),
       }
     : inferred;
+
+  // 元信息到位后立即对当前模型应用一次：编辑已有模型时服务端的新值
+  // 能自动更新输入框，不依赖用户手动重输模型 ID。之后切换模型由
+  // 输入框 onChange / 候选点击即时调用 applyModelInfo。
+  useEffect(() => {
+    if (model_infos.length === 0 || !draft.model_id.trim()) {
+      return;
+    }
+    applyModelInfo(draft.model_id);
+    // 故意只依赖元信息：draft 变化由调用点负责，这里不重复应用。
+  }, [model_infos]);
 
   // 弹窗打开即按 Base URL 拉取候选模型与元信息；失败静默降级为纯手填。
   // 不依赖候选面板的开关状态：面板只控制下拉是否可见，数据该提前就位。
@@ -1048,33 +1112,47 @@ function ModelSettingsDialog({
    * 直接在输入/选择模型的时机调用，而不是靠 effect 链：
    * 链路依赖 `model_infos` 更新 → `defaults` 重算 → 再写 draft，
    * 中间任何一步的引用变化都会让填入落空。
-   * 只写用户没手动改过、且当前为空的字段，不覆盖既有设置。
+   * 服务端没给出元信息时退回 `inferModelDefaults` 的按名推断——
+   * 弹窗 hint 显示的值必须与自动填入的值同源，否则会出现
+   * 「hint 说 1M、保存后徽标还是 66K」的两张皮。
+   *
+   * 覆盖条件：用户没手动改过，且输入框为空、或还停留在弹窗打开时的落库初始值
+   * ——后者是旧版落库的自动值（如预设兜底），服务端报了新值就应该跟上；
+   * 用户一旦手动编辑（touched）则以输入框为准。
    */
   function applyModelInfo(model_id: string): void {
     const info = model_infos.find((item) => item.id === model_id.trim());
-    if (!info) {
-      return;
-    }
+    const inferred = inferModelDefaults(model_id.trim());
+    const context_window = info?.contextWindow ?? inferred.contextWindow;
+    const max_output_tokens = info?.maxOutputTokens ?? inferred.maxOutputTokens;
     setDraft((previous) => {
       let next = previous;
+      const is_context_still_initial =
+        !previous.context_window.trim() ||
+        previous.context_window.trim() === initial_values_ref.current.context_window;
       if (
         !touched_ref.current.context_window &&
-        !previous.context_window.trim() &&
-        info.contextWindow != null
+        context_window != null &&
+        is_context_still_initial &&
+        previous.context_window.trim() !== String(context_window)
       ) {
-        next = { ...next, context_window: String(info.contextWindow) };
+        next = { ...next, context_window: String(context_window) };
       }
+      const is_output_still_initial =
+        !previous.max_output_tokens.trim() ||
+        previous.max_output_tokens.trim() === initial_values_ref.current.max_output_tokens;
       if (
         !touched_ref.current.max_output_tokens &&
-        !previous.max_output_tokens.trim() &&
-        info.maxOutputTokens != null
+        max_output_tokens != null &&
+        is_output_still_initial &&
+        previous.max_output_tokens.trim() !== String(max_output_tokens)
       ) {
-        next = { ...next, max_output_tokens: String(info.maxOutputTokens) };
+        next = { ...next, max_output_tokens: String(max_output_tokens) };
       }
       const only_text =
         previous.input_types.length === 1 && previous.input_types[0] === "text";
       if (!touched_ref.current.input_types && only_text) {
-        const inferred_types = info.inputModalities.filter((item) =>
+        const inferred_types = (info?.inputModalities ?? inferred.inputTypes).filter((item) =>
           ["text", "image", "video", "pdf"].includes(item),
         ) as ModelDraft["input_types"];
         if (inferred_types.length > 1) {
@@ -1112,11 +1190,17 @@ function ModelSettingsDialog({
       next_settings[next_key] = { ...createDefaultModelSetting(), ...value };
     }
     const base_setting = next_settings[model_id] ?? createDefaultModelSetting();
+    const next_levels = draft.reasoning_levels.map((level) => level.trim()).filter(Boolean);
+    // 没有手动指定默认档位的入口：会话里选「默认」时发送勾选档位中的最高档，
+    // 用户在对话页随时可以改选其它档位。一个都没勾则不发送。
+    const next_effort = findHighestLevel(next_levels);
     next_settings[model_id] = {
-      // 方言等未在表单暴露的字段沿用原值，新模型取默认。
       ...base_setting,
       supportsReasoning: draft.supports_reasoning,
-      reasoningEffort: draft.supports_reasoning ? draft.reasoning_effort : null,
+      // 方言的自动修正发生在打开弹窗与勾选档位的交互时刻（createModelDraft / 勾档位），
+      // 保存时不再代做决定，避免覆盖用户显式选择的「不发送」。
+      reasoningDialect: draft.reasoning_dialect,
+      reasoningEffort: draft.supports_reasoning ? next_effort : null,
       enabled: draft.enabled,
       contextWindow: draft.context_window.trim() ? Number(draft.context_window) : null,
       maxOutputTokens: draft.max_output_tokens.trim()
@@ -1125,7 +1209,7 @@ function ModelSettingsDialog({
       inputTypes: draft.input_types.length > 0 ? draft.input_types : ["text"],
       capabilities: draft.capabilities,
       // 推理等级按用户填写的原样保存，不按预设白名单过滤。
-      reasoningLevels: draft.reasoning_levels.map((level) => level.trim()).filter(Boolean),
+      reasoningLevels: next_levels,
       temperature: draft.temperature.trim() ? Number(draft.temperature) : null,
       maxTokens: draft.max_tokens.trim() ? Number(draft.max_tokens) : null,
       reasoningParamName: draft.reasoning_param_name.trim() || null,
@@ -1234,21 +1318,35 @@ function ModelSettingsDialog({
       reasoning_levels: previous.reasoning_levels.includes(level)
         ? previous.reasoning_levels
         : [...previous.reasoning_levels, level],
+      // 勾档位但方言还是「不发送」时切到 openai：档位得有字段可写才生效。
+      reasoning_dialect:
+        previous.reasoning_dialect === "none" ? "openai" : previous.reasoning_dialect,
     }));
     setNewLevel("");
     setAddingLevel(false);
   }
 
-  /** 删除某个推理等级；至少保留一个，避免保存出空档位。 */
-  function handleRemoveLevel(level: string): void {
-    if (draft.reasoning_levels.length <= 1) {
-      pushToast("推理等级至少要保留一个", "error");
+  /** 勾选/取消一个预设思考档位；勾选时同上把「不发送」方言升级为 openai。 */
+  function handleToggleLevel(level: string): void {
+    const is_selected = draft.reasoning_levels.includes(level);
+    if (is_selected) {
+      handleRemoveLevel(level);
       return;
     }
-    patch(
-      "reasoning_levels",
-      draft.reasoning_levels.filter((item) => item !== level),
-    );
+    setDraft((previous) => ({
+      ...previous,
+      reasoning_levels: [...previous.reasoning_levels, level],
+      reasoning_dialect:
+        previous.reasoning_dialect === "none" ? "openai" : previous.reasoning_dialect,
+    }));
+  }
+
+  /** 取消勾选某个思考档位。允许清空（空 = 对话页不显示强度区）。 */
+  function handleRemoveLevel(level: string): void {
+    setDraft((previous) => ({
+      ...previous,
+      reasoning_levels: previous.reasoning_levels.filter((item) => item !== level),
+    }));
   }
 
   /** 高级配置里展示的档位：预设 ∪ 已填写的自定义档位，顺序按数组顺序。 */
@@ -1267,6 +1365,9 @@ function ModelSettingsDialog({
     >
       <DialogContent
         size="lg"
+        // 阻止 Radix 打开时自动聚焦第一个元素（模型 ID）：聚焦会展开候选下拉，糊脸。
+        // 用户点击/键入模型 ID 时候选照常弹出。
+        onOpenAutoFocus={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
           // 自定义等级输入框优先吃掉 Esc：只收起行内输入，不连弹窗一起关掉。
           if (is_adding_level) {
@@ -1297,9 +1398,9 @@ function ModelSettingsDialog({
             <div className="relative">
               <TextInput
                 value={draft.model_id}
-                autoFocus
                 className="font-mono"
                 placeholder="gpt-4o-mini"
+                // 聚焦/键入都展开候选；「打开弹窗就被糊脸」由阻止初始自动聚焦解决。
                 onFocus={() => setCandidatePanelOpen(true)}
                 onBlur={() => window.setTimeout(() => setCandidatePanelOpen(false), 120)}
                 onChange={(event) => {
@@ -1310,7 +1411,11 @@ function ModelSettingsDialog({
                 }}
               />
               {is_candidate_panel_open && candidates.length > 0 ? (
-                <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto rounded-control border border-line bg-bg p-1 shadow-float">
+                // mousedown 一律不落实默认行为（包括滚动条拖拽取焦点）：输入框不失焦，面板才不会被误关。
+                <div
+                  onMouseDown={(event) => event.preventDefault()}
+                  className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto rounded-control border border-line bg-bg p-1 shadow-float"
+                >
                   {candidates.slice(0, 100).map((item) => {
                     const is_current = item === draft.model_id;
                     return (
@@ -1342,15 +1447,7 @@ function ModelSettingsDialog({
           </FormField>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <FormField
-              label="上下文窗口"
-              hint={findDefaultsHint(
-                defaults?.contextWindow ?? null,
-                `留空继承配置默认（${config?.contextWindow ?? DEFAULT_CONTEXT_WINDOW}）。`,
-                defaults?.hints,
-                touched_ref.current.context_window,
-              )}
-            >
+            <FormField label="上下文窗口">
               <TextInput
                 inputMode="numeric"
                 value={draft.context_window}
@@ -1362,15 +1459,7 @@ function ModelSettingsDialog({
                 onChange={(event) => patch("context_window", event.target.value)}
               />
             </FormField>
-            <FormField
-              label="最大输出 Token"
-              hint={findDefaultsHint(
-                defaults?.maxOutputTokens ?? null,
-                "留空使用服务端默认值。",
-                defaults?.hints,
-                touched_ref.current.max_output_tokens,
-              )}
-            >
+            <FormField label="最大输出 Token">
               <TextInput
                 inputMode="numeric"
                 value={draft.max_output_tokens}
@@ -1446,86 +1535,105 @@ function ModelSettingsDialog({
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[12.5px] text-muted">推理等级（从低到高）</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {level_options.map((level) => {
-                    const selected = draft.reasoning_levels.includes(level);
-                    return (
-                      // 点已选中的 chip 本身就是取消，不再另挂 × 按钮。
-                      <ToggleChip
-                        key={level}
-                        mono
-                        selected={selected}
-                        aria_label={`推理等级 ${level}`}
-                        onClick={() =>
-                          selected
-                            ? handleRemoveLevel(level)
-                            : patch("reasoning_levels", [...draft.reasoning_levels, level])
-                        }
-                      >
-                        {level}
-                      </ToggleChip>
-                    );
-                  })}
+              {draft.supports_reasoning && (
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[12.5px] text-muted">思考档位（从低到高）</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {level_options.map((level) => {
+                        const selected = draft.reasoning_levels.includes(level);
+                        return (
+                          // 点已选中的 chip 本身就是取消，不再另挂 × 按钮。
+                          // 档位显示原始英文名（数据原型即英文），不翻译。
+                          <ToggleChip
+                            key={level}
+                            mono
+                            selected={selected}
+                            aria_label={`思考档位 ${level}`}
+                            onClick={() => handleToggleLevel(level)}
+                          >
+                            {level}
+                          </ToggleChip>
+                        );
+                      })}
 
-                  {is_adding_level ? (
-                    <span className="inline-flex items-center gap-1">
-                      <TextInput
-                        autoFocus
-                        value={new_level}
-                        aria-label="自定义推理等级"
-                        placeholder="例如 minimal"
-                        className="h-8 w-32 px-2 font-mono text-[12px]"
-                        onChange={(event) => setNewLevel(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            handleAddLevel();
-                          } else if (event.key === "Escape") {
-                            // 只收起这行输入框，别让 Radix 把整个弹窗一起关掉。
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setAddingLevel(false);
-                            setNewLevel("");
-                          }
-                        }}
-                      />
-                      <span className="text-[10.5px] text-muted">回车确认 · Esc 取消</span>
+                      {is_adding_level ? (
+                        <span className="inline-flex items-center gap-1">
+                          <TextInput
+                            autoFocus
+                            value={new_level}
+                            aria-label="自定义思考档位"
+                            placeholder="例如 minimal"
+                            className="h-8 w-32 px-2 font-mono text-[12px]"
+                            onChange={(event) => setNewLevel(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                handleAddLevel();
+                              } else if (event.key === "Escape") {
+                                // 只收起这行输入框，别让 Radix 把整个弹窗一起关掉。
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setAddingLevel(false);
+                                setNewLevel("");
+                              }
+                            }}
+                          />
+                          <span className="text-[10.5px] text-muted">回车确认 · Esc 取消</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label="添加自定义思考档位"
+                          title="添加自定义思考档位"
+                          onClick={() => setAddingLevel(true)}
+                          className="inline-flex size-8 items-center justify-center rounded-control border border-dashed border-line text-muted transition-colors hover:bg-canvas hover:text-fg"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      )}
+                    </div>
+                    <span className="text-[11.5px] text-muted">
+                      对话页只显示这里勾选的档位；一个都不选则对话页不显示思考强度区。
+                      点 + 可填任意档位名，再点已选中的档位即可取消。
                     </span>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label="添加自定义推理等级"
-                      title="添加自定义推理等级"
-                      onClick={() => setAddingLevel(true)}
-                      className="inline-flex size-8 items-center justify-center rounded-control border border-dashed border-line text-muted transition-colors hover:bg-canvas hover:text-fg"
-                    >
-                      <Plus size={13} />
-                    </button>
-                  )}
-                </div>
-                <span className="text-[11.5px] text-muted">
-                  不选则使用全局档位表；对话页只显示这里勾选的档位。点 + 可填任意档位名，
-                  再点已选中的档位即可取消。
-                </span>
-              </div>
+                  </div>
 
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[12.5px] text-muted">推理参数名</span>
-                <TextInput
-                  value={draft.reasoning_param_name}
-                  aria-label="推理参数名"
-                  className="font-mono"
-                  placeholder="reasoning_effort"
-                  onChange={(event) => patch("reasoning_param_name", event.target.value)}
-                />
-                <span className="text-[11.5px] text-muted">
-                  填请求体里的字段名，值用上面选中的推理等级。留空则按内置方言映射
-                  （OpenAI 写 reasoning_effort，DeepSeek 写 thinking 等）。
-                </span>
-              </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[12.5px] text-muted">推理参数格式</span>
+                    <SelectDropdown
+                      value={draft.reasoning_dialect}
+                      aria_label="推理参数格式"
+                      options={REASONING_DIALECT_OPTIONS.map((option) => ({
+                        value: option.value,
+                        label: option.label,
+                      }))}
+                      onChange={(next) => patch("reasoning_dialect", next as ModelReasoningDialect)}
+                    />
+                    <span className="text-[11.5px] text-muted">
+                      {REASONING_DIALECT_OPTIONS.find(
+                        (option) => option.value === draft.reasoning_dialect,
+                      )?.hint ?? "决定思考档位写到请求体的哪个字段。"}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[12.5px] text-muted">推理参数名</span>
+                    <TextInput
+                      value={draft.reasoning_param_name}
+                      aria-label="推理参数名"
+                      className="font-mono"
+                      placeholder="reasoning_effort"
+                      onChange={(event) => patch("reasoning_param_name", event.target.value)}
+                    />
+                    <span className="text-[11.5px] text-muted">
+                      填请求体里的字段名，值用上面选中的思考档位。留空则按内置方言映射
+                      （OpenAI 写 reasoning_effort，DeepSeek 写 thinking 等）。
+                    </span>
+                  </div>
+                </>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
@@ -1597,8 +1705,112 @@ function infer_api_format(preset: ModelProviderPreset): "chat" | "responses" {
   return "chat";
 }
 
-const SELECT_CLASS =
-  "h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-line-strong focus:outline-none focus:ring-3 focus:ring-fg/10";
+/**
+ * 勾选档位中的最高档；会话里没选档位时按它发送。
+ * 共享实现见 `model_setting.ts`（对话页选择器也用它显示 deepseek 的生效档位）。
+ */
+
+/** 新建厂商弹窗的草稿；所有字段都允许留空，创建后再补。 */
+export interface NewProviderDraft {
+  name: string;
+  base_url: string;
+  api_format: ModelApiFormat;
+  api_key: string;
+}
+
+/**
+ * 新建厂商弹窗：预设只做预填，字段全部可改、可留空。
+ *
+ * 与编辑弹窗（ModelSettingsDialog）分开：这里只有厂商级四项，
+ * 模型在创建后由自动拉取或卡片里的「添加模型」补充。
+ */
+function NewProviderDialog({
+  preset,
+  is_creating,
+  on_cancel,
+  on_create,
+}: {
+  preset: ModelProviderPreset;
+  is_creating: boolean;
+  on_cancel: () => void;
+  on_create: (draft: NewProviderDraft) => void;
+}) {
+  const [name, setName] = useState(preset.label);
+  const [base_url, setBaseUrl] = useState(preset.base_url);
+  const [api_format, setApiFormat] = useState<ModelApiFormat>(infer_api_format(preset));
+  const [api_key, setApiKey] = useState("");
+
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next) on_cancel(); }}>
+      <DialogContent size="sm">
+        <DialogHeader
+          title={`新建厂商 · ${preset.label}`}
+          description="所有字段都可以留空，创建后再修改；填了 API Key 会自动拉取模型列表。"
+        />
+        <DialogBody>
+          <FieldRow label="厂商名">
+            <TextInput
+              value={name}
+              aria-label="厂商名"
+              placeholder="例如 DeepSeek"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </FieldRow>
+          <FieldRow label="Base URL">
+            <TextInput
+              value={base_url}
+              aria-label="Base URL"
+              placeholder="https://api.openai.com/v1"
+              className="font-mono"
+              onChange={(event) => setBaseUrl(event.target.value)}
+            />
+          </FieldRow>
+          <FieldRow label="API 格式">
+            <SelectDropdown
+              value={api_format}
+              aria_label="API 格式"
+              options={MODEL_API_FORMAT_OPTIONS.map((option) => ({
+                value: option.value,
+                label: option.label,
+              }))}
+              onChange={(next) => setApiFormat(next as ModelApiFormat)}
+            />
+          </FieldRow>
+          <FieldRow label="API Key">
+            <TextInput
+              type="password"
+              value={api_key}
+              aria-label="API Key"
+              autoComplete="off"
+              placeholder="sk-…（可留空）"
+              className="font-mono"
+              onChange={(event) => setApiKey(event.target.value)}
+            />
+          </FieldRow>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={on_cancel}>
+            取消
+          </Button>
+          <Button
+            variant="primary"
+            disabled={is_creating}
+            onClick={() =>
+              on_create({
+                name: name.trim(),
+                base_url: base_url.trim(),
+                api_format,
+                api_key: api_key.trim(),
+              })
+            }
+          >
+            {is_creating ? "创建中…" : "创建"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 function FormField({
   label,

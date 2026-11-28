@@ -91,28 +91,15 @@ impl ResponsesProvider {
                 body_map.insert(key.clone(), value.clone());
             }
         }
-        // 思考参数：Responses 用 reasoning.effort 表达，内部方言映射不直接适用。
+        // 思考参数：Responses 用 reasoning.effort 表达；档位原样透传，
+        // 服务端能否接受由模型设置里勾选的档位保证，这里不代做收敛。
         if let Some(reasoning) = &request.reasoning {
             let effort = reasoning.effort_id();
-            if effort != "off" {
-                body_map.insert(
-                    "reasoning".into(),
-                    json!({ "effort": normalize_reasoning_effort(effort) }),
-                );
+            if !matches!(effort, "" | "off" | "none") {
+                body_map.insert("reasoning".into(), json!({ "effort": effort }));
             }
         }
         body
-    }
-}
-
-/// Responses 只接受 minimal/low/medium/high 四档；其余就近收敛。
-fn normalize_reasoning_effort(effort: &str) -> &'static str {
-    match effort {
-        "minimal" => "minimal",
-        "low" => "low",
-        "medium" => "medium",
-        "high" | "max" => "high",
-        _ => "medium",
     }
 }
 
@@ -451,6 +438,7 @@ impl ChatProvider for ResponsesProvider {
 mod tests {
     use super::*;
     use crate::llm::provider::{ProviderToolCall, ToolSpec};
+    use crate::llm::reasoning::{ReasoningDialect, ReasoningParams};
     use serde_json::Value;
 
     fn user_message(content: &str) -> ChatMessage {
@@ -615,12 +603,34 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_effort_maps_into_four_supported_levels() {
-        assert_eq!(normalize_reasoning_effort("minimal"), "minimal");
-        assert_eq!(normalize_reasoning_effort("low"), "low");
-        assert_eq!(normalize_reasoning_effort("medium"), "medium");
-        assert_eq!(normalize_reasoning_effort("max"), "high");
-        assert_eq!(normalize_reasoning_effort("xhigh"), "medium");
+    fn reasoning_effort_is_passed_through() {
+        let provider = ResponsesProvider::new("https://api.example.com/v1", "k").unwrap();
+        let request = ChatRequest {
+            model: "o3".into(),
+            messages: vec![user_message("hi")],
+            temperature: 0.0,
+            max_tokens: None,
+            stream: false,
+            tools: None,
+            tool_choice: None,
+            reasoning: Some(ReasoningParams::from_config("openai", "xhigh").expect("应产生参数")),
+            extra_params: serde_json::Map::new(),
+        };
+        let body: Value = provider.build_body(&request);
+        assert_eq!(body["reasoning"], json!({ "effort": "xhigh" }));
+
+        // 「不发送」档位不写 reasoning 字段。
+        let request = ChatRequest {
+            reasoning: Some(ReasoningParams {
+                dialect: ReasoningDialect::Openai,
+                effort: "off".into(),
+                budget_tokens: None,
+                custom_param_name: None,
+            }),
+            ..request
+        };
+        let body: Value = provider.build_body(&request);
+        assert!(body.get("reasoning").is_none());
     }
 
     #[test]

@@ -29,6 +29,45 @@ export const MODEL_REASONING_LEVEL_OPTIONS: string[] = [
   "max",
 ];
 
+/** 内置档位的界面短标签；勾选里的自定义档位不在表内，由 `findReasoningLevelLabel` 原样显示。 */
+const MODEL_REASONING_LEVEL_SHORT_LABELS: Record<string, string> = {
+  none: "不发送",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "最高",
+};
+
+/** 档位的界面标签：内置档位用中文短标签，自定义档位原样显示。 */
+export function findReasoningLevelLabel(level: string): string {
+  return MODEL_REASONING_LEVEL_SHORT_LABELS[level] ?? level;
+}
+
+/**
+ * 勾选档位中的最高档；会话里没选档位时按它发送。
+ *
+ * 内置档位按 `MODEL_REASONING_LEVEL_OPTIONS` 的从低到高顺序取最后者；
+ * 自定义档位语义未知，视作最高档（多个自定义时取勾选数组里最后一个）。
+ * `none` 不参与——它表示「不发送」，不是一档强度。
+ */
+export function findHighestLevel(levels: string[]): string | null {
+  const real = levels.filter((level) => level.trim() !== "" && level !== "none");
+  if (real.length === 0) {
+    return null;
+  }
+  const custom = real.filter((level) => !MODEL_REASONING_LEVEL_OPTIONS.includes(level));
+  if (custom.length > 0) {
+    return custom[custom.length - 1];
+  }
+  return real.reduce((highest, level) =>
+    MODEL_REASONING_LEVEL_OPTIONS.indexOf(level) >
+    MODEL_REASONING_LEVEL_OPTIONS.indexOf(highest)
+      ? level
+      : highest,
+  );
+}
+
 /** 协议格式选项；界面上标注实际请求路径。 */
 export const MODEL_API_FORMAT_OPTIONS: {
   value: ModelApiFormat;

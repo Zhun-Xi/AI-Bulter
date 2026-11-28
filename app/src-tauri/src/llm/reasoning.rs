@@ -1,8 +1,10 @@
 //! 各厂商「思考强度」参数的方言适配。
 //!
 //! 传输层只有 OpenAI 兼容的 `chat/completions`，但不同服务商表达推理强度的字段不同：
-//! 因此把「方言 + 强度」抽象成配置，写请求体时只输出该方言认识的字段。
-//! 未知或缺省一律不写，避免向不支持的网关硬塞字段导致 400。
+//! 因此把「方言 + 档位」抽象成配置，写请求体时只输出该方言认识的字段。
+//!
+//! 档位是**自由字符串**：来源是用户在模型设置里勾选的档位（`ModelSetting.reasoning_levels`，
+//! 含自定义档位），发送时原样透传、不做白名单收敛——档位列表本身就是用户对模型能力的声明。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -12,11 +14,41 @@ use crate::store::models::ModelSetting;
 
 /// Anthropic 要求 `budget_tokens` 至少 1024。
 const MIN_THINKING_BUDGET: i64 = 1024;
+/// 最高档的思考预算；映射不到的档位与自定义档位都收敛到这里。
+const MAX_THINKING_BUDGET: i64 = 32768;
 
 /// 保存配置时允许的方言取值。
 pub const ALL_DIALECT_IDS: &[&str] = &["none", "openai", "deepseek", "anthropic", "gemini"];
-/// 保存配置时允许的强度取值。
-pub const ALL_EFFORT_IDS: &[&str] = &["off", "minimal", "low", "medium", "high", "max"];
+/// 旧 UI 的内置档位集合；模型没有勾选任何档位时仍放行，兼容存量数据。
+pub const BUILTIN_REASONING_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+/// 表示「不发送」的档位写法。
+const OFF_LEVEL_IDS: &[&str] = &["", "off", "none"];
+
+fn is_off_level(level: &str) -> bool {
+    OFF_LEVEL_IDS.contains(&level)
+}
+
+/// 档位对应的思考预算（供 anthropic / gemini 按预算表达强度）。
+///
+/// 只覆盖内置档位；勾选里的自定义档位一律按最高档处理。
+fn level_budget_tokens(level: &str) -> Option<i64> {
+    match level {
+        "minimal" => Some(1024),
+        "low" => Some(2048),
+        "medium" => Some(8192),
+        "high" => Some(16384),
+        "xhigh" | "max" => Some(MAX_THINKING_BUDGET),
+        _ => Some(MAX_THINKING_BUDGET),
+    }
+}
+
+/// 归一化外部传入的档位：trim + 小写 + 过滤空白。
+fn normalize_level_input(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,76 +84,34 @@ impl ReasoningDialect {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReasoningEffort {
-    /// 不发送思考参数，保持服务端默认行为。
-    #[default]
-    Off,
-    Minimal,
-    Low,
-    Medium,
-    High,
-    Max,
-}
-
-impl ReasoningEffort {
-    pub fn from_id(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "minimal" => Self::Minimal,
-            "low" => Self::Low,
-            "medium" => Self::Medium,
-            "high" => Self::High,
-            "max" => Self::Max,
-            _ => Self::Off,
-        }
-    }
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Minimal => "minimal",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Max => "max",
-        }
-    }
-
-    /// 强度对应的思考预算；`off` 不产生预算。
-    pub const fn budget_tokens(self) -> Option<i64> {
-        match self {
-            Self::Off => None,
-            Self::Minimal => Some(1024),
-            Self::Low => Some(2048),
-            Self::Medium => Some(8192),
-            Self::High => Some(16384),
-            Self::Max => Some(32768),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasoningParams {
     pub dialect: ReasoningDialect,
-    pub effort: ReasoningEffort,
-    /// 显式预算优先于按强度换算（当前界面不暴露，保留给后续精确控制）。
+    /// 要发送的档位（小写原样，如 `xhigh` 或自定义档位）；「不发送」的档位在构造时已被滤掉。
+    pub effort: String,
+    /// 显式预算优先于按档位换算（当前界面不暴露，保留给后续精确控制）。
     pub budget_tokens: Option<i64>,
     /// 用户自定义的请求体字段名；`Some` 时跳过内置方言映射，直接写该字段。
     pub custom_param_name: Option<String>,
 }
 
 impl ReasoningParams {
-    /// 当前强度的 id（`off` / `minimal` / …）；供其他协议（如 Responses）自行映射。
-    pub fn effort_id(&self) -> &'static str {
-        self.effort.id()
+    /// 当前档位 id；供其他协议（如 Responses）自行映射。
+    pub fn effort_id(&self) -> &str {
+        &self.effort
     }
 
-    /// 由配置值构造；方言为 `none` 或强度为 `off` 时返回 `None`（不写任何字段）。
+    /// 由配置值构造；方言为 `none` 或档位表示「不发送」时返回 `None`。
+    ///
+    /// 例外：`deepseek` 方言是**开关型**——只发 `thinking.type = enabled`，
+    /// 档位不影响该字段的取值，因此即便没有勾选任何档位也应发送开关。
     pub fn from_config(dialect: &str, effort: &str) -> Option<Self> {
         let dialect = ReasoningDialect::from_id(dialect);
-        let effort = ReasoningEffort::from_id(effort);
-        if dialect == ReasoningDialect::None || effort == ReasoningEffort::Off {
+        let effort = normalize_level_input(Some(effort)).unwrap_or_default();
+        if dialect == ReasoningDialect::None {
+            return None;
+        }
+        if dialect != ReasoningDialect::Deepseek && is_off_level(&effort) {
             return None;
         }
         Some(Self {
@@ -134,34 +124,38 @@ impl ReasoningParams {
 
     /// 把该方言对应的字段写入请求体。
     ///
-    /// 若配置了 `custom_param_name`，跳过内置方言映射，直接把当前强度的 id
-    /// 写到该字段名下——用于不同厂商对同一语义使用不同字段名的情况。
+    /// 若配置了 `custom_param_name`，跳过内置方言映射，直接把当前档位写到该字段名下。
     pub fn apply_to_body(&self, body: &mut Map<String, Value>) {
+        // 开关型方言（deepseek）不看档位；其余方言没有档位就没有可写的值。
+        let is_switch_dialect = self.dialect == ReasoningDialect::Deepseek;
+        if !is_switch_dialect && is_off_level(&self.effort) {
+            return;
+        }
         if let Some(name) = self
             .custom_param_name
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty())
         {
-            if self.effort == ReasoningEffort::Off {
+            if is_off_level(&self.effort) {
                 return;
             }
-            body.insert(name.to_string(), json!(self.effort.id()));
+            body.insert(name.to_string(), json!(self.effort));
             return;
         }
         match self.dialect {
             ReasoningDialect::None => {}
             ReasoningDialect::Openai => {
-                // OpenAI 只接受 minimal/low/medium/high，`max` 收敛为 high。
-                let effort = match self.effort {
-                    ReasoningEffort::Off => return,
-                    ReasoningEffort::Max => "high",
-                    other => other.id(),
-                };
-                body.insert("reasoning_effort".into(), json!(effort));
+                // 档位原样透传：档位列表是用户在模型设置里勾选的能力声明，这里不代做收敛。
+                body.insert("reasoning_effort".into(), json!(self.effort));
             }
             ReasoningDialect::Deepseek => {
+                // DeepSeek 现行 API：`thinking` 是开关，`reasoning_effort` 是强度，
+                // 两者独立——开关恒发，勾了档位才附加强度（规格见 deepseek-harness 实测）。
                 body.insert("thinking".into(), json!({ "type": "enabled" }));
+                if !is_off_level(&self.effort) {
+                    body.insert("reasoning_effort".into(), json!(self.effort));
+                }
             }
             ReasoningDialect::Anthropic => {
                 // 预算必须小于 `max_tokens` 且不小于 1024；无法同时满足时不发送。
@@ -184,7 +178,7 @@ impl ReasoningParams {
 
     fn budget(&self) -> i64 {
         self.budget_tokens
-            .or_else(|| self.effort.budget_tokens())
+            .or_else(|| level_budget_tokens(&self.effort))
             .unwrap_or(MIN_THINKING_BUDGET)
             .max(MIN_THINKING_BUDGET)
     }
@@ -202,44 +196,79 @@ impl ReasoningParams {
 
 /// 按「请求覆盖 > 模型默认」解析一次请求的思考参数。
 ///
-/// 方言与默认强度都取自模型级 `ModelSetting`，不读取厂商层设置：
-/// 模型没有设置条目时既没有方言也没有默认强度，视作「不发送推理参数」。
-/// `supports_reasoning = false` 的模型只接受显式 `off`，其它强度直接拒绝，
-/// 避免绕过前端隐藏逻辑硬塞思考参数。
+/// 方言与默认档位都取自模型级 `ModelSetting`，不读取厂商层设置：
+/// 模型没有设置条目时既没有方言也没有默认档位，视作「不发送推理参数」。
+/// 档位校验以模型勾选的 `reasoning_levels` 为准；模型一个档位都没勾时放行旧内置集合，
+/// 兼容旧版本保存的存量数据。`supports_reasoning = false` 的模型只接受显式关闭。
 pub fn resolve_reasoning_params(
     setting: Option<&ModelSetting>,
     override_effort: Option<&str>,
     model_label: &str,
 ) -> AppResult<Option<ReasoningParams>> {
-    let override_effort = override_effort
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-    if let Some(effort) = override_effort.as_deref()
-        && !ALL_EFFORT_IDS.contains(&effort)
-    {
-        return Err(AppError::InvalidInput(format!(
-            "思考强度 {effort} 不受支持，可选 {ALL_EFFORT_IDS:?}"
-        )));
-    }
+    let override_effort = normalize_level_input(override_effort);
     let supports_reasoning = setting.is_none_or(|setting| setting.supports_reasoning);
     if !supports_reasoning {
-        if override_effort.as_deref().is_some_and(|effort| effort != "off") {
+        if override_effort
+            .as_deref()
+            .is_some_and(|level| !is_off_level(level))
+        {
             return Err(AppError::InvalidInput(format!(
                 "模型 {model_label} 不支持思考强度设置"
             )));
         }
         return Ok(None);
     }
+    let checked_levels: Vec<String> = setting
+        .map(|setting| {
+            setting
+                .reasoning_levels
+                .iter()
+                .map(|level| level.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_allowed = |level: &str| -> bool {
+        is_off_level(level)
+            || checked_levels.iter().any(|candidate| candidate == level)
+            // 一个档位都没勾的模型沿用旧内置档位，避免存量数据保存/发送直接报错。
+            || (checked_levels.is_empty() && BUILTIN_REASONING_LEVELS.contains(&level))
+    };
+    if let Some(level) = override_effort.as_deref()
+        && !is_allowed(level)
+    {
+        return Err(AppError::InvalidInput(format!(
+            "思考强度 {level} 未在该模型的档位中勾选，请先到模型设置里勾选"
+        )));
+    }
     let dialect = setting
         .map(|setting| setting.reasoning_dialect.as_str())
         .unwrap_or("none");
-    let model_effort = setting
-        .and_then(|setting| setting.reasoning_effort.as_deref())
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let effort = override_effort.as_deref().or(model_effort).unwrap_or("off");
-    let mut params = ReasoningParams::from_config(dialect, effort);
+    let model_effort = normalize_level_input(
+        setting
+            .and_then(|setting| setting.reasoning_effort.as_deref()),
+    );
+    if let Some(level) = model_effort.as_deref()
+        && !is_allowed(level)
+    {
+        return Err(AppError::InvalidInput(format!(
+            "默认思考强度 {level} 未在该模型的档位中勾选，请先到模型设置里勾选"
+        )));
+    }
+    // 显式选了「不发送」档位（none/off）在任何方言下都关闭思考——deepseek 的开关也不发。
+    let is_explicit_off = override_effort
+        .as_deref()
+        .is_some_and(is_off_level)
+        || (override_effort.is_none() && model_effort.as_deref().is_some_and(is_off_level));
+    let effort = override_effort.or(model_effort).unwrap_or_default();
+    if is_explicit_off {
+        return Ok(None);
+    }
+    // 档位为空（一个都没勾、也没落默认档位）时：开关型方言（deepseek）仍发开关，
+    // 其余方言没有可写的值，视作不发送。
+    if effort.is_empty() && dialect != "deepseek" {
+        return Ok(None);
+    }
+    let mut params = ReasoningParams::from_config(dialect, &effort);
     // 自定义字段名与内置方言互斥：填了就不再走 dialect 分支。
     if let Some(params) = params.as_mut() {
         params.custom_param_name = setting
@@ -255,10 +284,10 @@ pub fn resolve_reasoning_params(
 mod tests {
     use super::*;
 
-    fn params(dialect: ReasoningDialect, effort: ReasoningEffort) -> ReasoningParams {
+    fn params(dialect: ReasoningDialect, effort: &str) -> ReasoningParams {
         ReasoningParams {
             dialect,
-            effort,
+            effort: effort.to_string(),
             budget_tokens: None,
             custom_param_name: None,
         }
@@ -277,51 +306,87 @@ mod tests {
     fn unknown_dialect_or_effort_sends_nothing() {
         assert!(ReasoningParams::from_config("none", "high").is_none());
         assert!(ReasoningParams::from_config("openai", "off").is_none());
+        assert!(ReasoningParams::from_config("openai", "none").is_none());
         assert!(ReasoningParams::from_config("bogus", "high").is_none());
 
         let mut body = body_with_max_tokens(None);
-        params(ReasoningDialect::None, ReasoningEffort::High).apply_to_body(&mut body);
+        params(ReasoningDialect::None, "high").apply_to_body(&mut body);
         assert!(!body.contains_key("reasoning_effort"));
         assert!(!body.contains_key("thinking"));
         assert!(!body.contains_key("thinkingConfig"));
     }
 
     #[test]
-    fn openai_writes_reasoning_effort_and_clamps_max_to_high() {
+    fn openai_writes_reasoning_effort_as_is() {
         let mut body = body_with_max_tokens(None);
-        params(ReasoningDialect::Openai, ReasoningEffort::Medium).apply_to_body(&mut body);
+        params(ReasoningDialect::Openai, "medium").apply_to_body(&mut body);
         assert_eq!(body["reasoning_effort"], "medium");
 
+        // xhigh 不收敛：档位列表是用户勾选的能力声明。
         let mut body = body_with_max_tokens(None);
-        params(ReasoningDialect::Openai, ReasoningEffort::Max).apply_to_body(&mut body);
-        assert_eq!(body["reasoning_effort"], "high");
+        params(ReasoningDialect::Openai, "xhigh").apply_to_body(&mut body);
+        assert_eq!(body["reasoning_effort"], "xhigh");
     }
 
     #[test]
-    fn deepseek_writes_thinking_type() {
+    fn deepseek_writes_thinking_switch_and_effort() {
+        // DeepSeek 现行 API：thinking 开关 + reasoning_effort 强度同时发送。
         let mut body = body_with_max_tokens(None);
-        params(ReasoningDialect::Deepseek, ReasoningEffort::Low).apply_to_body(&mut body);
+        params(ReasoningDialect::Deepseek, "low").apply_to_body(&mut body);
         assert_eq!(body["thinking"], json!({ "type": "enabled" }));
+        assert_eq!(body["reasoning_effort"], "low");
+    }
+
+    #[test]
+    fn deepseek_switch_sends_even_without_level() {
+        // 没勾任何档位：只发 thinking 开关，不带 reasoning_effort。
+        let params = ReasoningParams::from_config("deepseek", "")
+            .expect("deepseek 方言无档位也应构造参数");
+        assert_eq!(params.effort, "");
+        let mut body = body_with_max_tokens(None);
+        params.apply_to_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "enabled" }));
+        assert!(body.get("reasoning_effort").is_none());
+
+        // 对照：openai 方言无档位时不发送。
+        assert!(ReasoningParams::from_config("openai", "").is_none());
     }
 
     #[test]
     fn anthropic_writes_budget_and_keeps_it_below_max_tokens() {
         let mut body = body_with_max_tokens(None);
-        params(ReasoningDialect::Anthropic, ReasoningEffort::Medium).apply_to_body(&mut body);
+        params(ReasoningDialect::Anthropic, "medium").apply_to_body(&mut body);
         assert_eq!(
             body["thinking"],
             json!({ "type": "enabled", "budget_tokens": 8192 })
         );
 
         let mut body = body_with_max_tokens(Some(4096));
-        params(ReasoningDialect::Anthropic, ReasoningEffort::High).apply_to_body(&mut body);
+        params(ReasoningDialect::Anthropic, "high").apply_to_body(&mut body);
         assert_eq!(body["thinking"]["budget_tokens"], 4095);
+    }
+
+    #[test]
+    fn unknown_levels_take_the_highest_budget() {
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::Anthropic, "xhigh").apply_to_body(&mut body);
+        assert_eq!(
+            body["thinking"],
+            json!({ "type": "enabled", "budget_tokens": MAX_THINKING_BUDGET })
+        );
+
+        let mut body = body_with_max_tokens(None);
+        params(ReasoningDialect::Gemini, "turbo").apply_to_body(&mut body);
+        assert_eq!(
+            body["thinkingConfig"],
+            json!({ "thinkingBudget": MAX_THINKING_BUDGET })
+        );
     }
 
     #[test]
     fn gemini_writes_camel_case_thinking_budget() {
         let mut body = body_with_max_tokens(None);
-        params(ReasoningDialect::Gemini, ReasoningEffort::Max).apply_to_body(&mut body);
+        params(ReasoningDialect::Gemini, "max").apply_to_body(&mut body);
         assert_eq!(body["thinkingConfig"], json!({ "thinkingBudget": 32768 }));
     }
 
@@ -330,7 +395,7 @@ mod tests {
         let mut body = body_with_max_tokens(None);
         let params = ReasoningParams {
             dialect: ReasoningDialect::Gemini,
-            effort: ReasoningEffort::Low,
+            effort: "low".into(),
             budget_tokens: Some(6000),
             custom_param_name: None,
         };
@@ -351,8 +416,19 @@ mod tests {
         }
     }
 
-    fn resolved_effort(params: Option<ReasoningParams>) -> Option<&'static str> {
-        params.map(|params| params.effort.id())
+    fn setting_with_levels(
+        dialect: &str,
+        effort: Option<&str>,
+        levels: &[&str],
+    ) -> ModelSetting {
+        ModelSetting {
+            reasoning_levels: levels.iter().map(|level| level.to_string()).collect(),
+            ..model_setting(true, dialect, effort)
+        }
+    }
+
+    fn resolved_effort(params: Option<ReasoningParams>) -> Option<String> {
+        params.map(|params| params.effort)
     }
 
     #[test]
@@ -367,13 +443,37 @@ mod tests {
 
     #[test]
     fn model_default_is_used_and_request_override_wins() {
+        // levels 为空：放行旧内置档位（存量数据兼容）。
         let setting = model_setting(true, "openai", Some("low"));
         let params = resolve_reasoning_params(Some(&setting), None, "m").expect("模型默认应生效");
-        assert_eq!(resolved_effort(params), Some("low"));
+        assert_eq!(resolved_effort(params), Some("low".to_string()));
 
         let params =
             resolve_reasoning_params(Some(&setting), Some("max"), "m").expect("请求覆盖应生效");
-        assert_eq!(resolved_effort(params), Some("max"));
+        assert_eq!(resolved_effort(params), Some("max".to_string()));
+    }
+
+    #[test]
+    fn levels_validate_override_and_default() {
+        let setting = setting_with_levels("openai", Some("xhigh"), &["low", "xhigh", "turbo"]);
+        let params = resolve_reasoning_params(Some(&setting), None, "m").expect("默认档位应生效");
+        assert_eq!(resolved_effort(params), Some("xhigh".to_string()));
+
+        // 勾选里的自定义档位原样透传。
+        let params = resolve_reasoning_params(Some(&setting), Some("Turbo"), "m")
+            .expect("自定义档位应生效");
+        assert_eq!(resolved_effort(params), Some("turbo".to_string()));
+
+        // 未勾选的档位被拒绝。
+        assert!(matches!(
+            resolve_reasoning_params(Some(&setting), Some("high"), "m"),
+            Err(AppError::InvalidInput(_))
+        ));
+        let unset_default = setting_with_levels("openai", None, &["low"]);
+        assert!(matches!(
+            resolve_reasoning_params(Some(&unset_default), Some("xhigh"), "m"),
+            Err(AppError::InvalidInput(_))
+        ));
     }
 
     #[test]
@@ -383,7 +483,7 @@ mod tests {
         let params = params.expect("应产生推理参数");
         assert_eq!(params.dialect, ReasoningDialect::Anthropic);
 
-        // 方言为 none 的模型即便有默认强度也不产生参数。
+        // 方言为 none 的模型即便有默认档位也不产生参数。
         let setting = model_setting(true, "none", Some("high"));
         assert!(
             resolve_reasoning_params(Some(&setting), None, "m")
@@ -412,15 +512,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_override_effort_is_rejected() {
-        let setting = model_setting(true, "openai", Some("medium"));
-        assert!(matches!(
-            resolve_reasoning_params(Some(&setting), Some("bogus"), "m"),
-            Err(AppError::InvalidInput(_))
-        ));
-    }
-
-    #[test]
     fn none_dialect_never_sends_even_with_override() {
         let setting = model_setting(true, "none", Some("high"));
         let params = resolve_reasoning_params(Some(&setting), Some("max"), "m")
@@ -429,11 +520,33 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_switch_respects_explicit_none() {
+        // 会话里显式选「不发送」档位：开关型方言的 thinking 开关也不发。
+        let setting = setting_with_levels("deepseek", None, &["low", "max"]);
+        assert!(
+            resolve_reasoning_params(Some(&setting), Some("none"), "m")
+                .expect("显式不发送应解析成功")
+                .is_none()
+        );
+
+        // 对照：没选档位（跟随默认，默认为空）时开关照发、强度不发。
+        let params = resolve_reasoning_params(Some(&setting), None, "m")
+            .expect("未选档位应解析成功")
+            .expect("deepseek 开关应发送");
+        assert_eq!(params.dialect, ReasoningDialect::Deepseek);
+        assert_eq!(params.effort, "");
+        let mut body = Map::new();
+        params.apply_to_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "enabled" }));
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
     fn custom_param_name_overrides_builtin_dialect_mapping() {
         let mut body = Map::new();
         let params = ReasoningParams {
             dialect: ReasoningDialect::Openai,
-            effort: ReasoningEffort::Medium,
+            effort: "medium".into(),
             budget_tokens: None,
             custom_param_name: Some("thinking_level".into()),
         };
@@ -448,7 +561,7 @@ mod tests {
         let mut body = Map::new();
         let params = ReasoningParams {
             dialect: ReasoningDialect::Openai,
-            effort: ReasoningEffort::Off,
+            effort: "off".into(),
             budget_tokens: None,
             custom_param_name: Some("thinking_level".into()),
         };
@@ -461,7 +574,7 @@ mod tests {
         let mut body = Map::new();
         let params = ReasoningParams {
             dialect: ReasoningDialect::Openai,
-            effort: ReasoningEffort::High,
+            effort: "high".into(),
             budget_tokens: None,
             custom_param_name: Some("   ".into()),
         };

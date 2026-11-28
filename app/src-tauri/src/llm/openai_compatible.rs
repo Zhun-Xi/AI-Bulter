@@ -773,9 +773,7 @@ mod tests {
 
     #[test]
     fn build_body_applies_extra_params_without_overriding_builtins() {
-        use crate::llm::reasoning::{
-            ReasoningDialect, ReasoningEffort, ReasoningParams,
-        };
+        use crate::llm::reasoning::{ReasoningDialect, ReasoningParams};
 
         let provider = OpenAiCompatibleProvider::new("https://api.example.com/v1", "key").unwrap();
         let mut extra_params = serde_json::Map::new();
@@ -792,7 +790,7 @@ mod tests {
             tool_choice: None,
             reasoning: Some(ReasoningParams {
                 dialect: ReasoningDialect::Openai,
-                effort: ReasoningEffort::Medium,
+                effort: "medium".into(),
                 budget_tokens: None,
                 custom_param_name: None,
             }),

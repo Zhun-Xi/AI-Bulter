@@ -67,6 +67,7 @@ import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import { EmptyState } from "@/shared/ui/empty_state";
 import { IconButton } from "@/shared/ui/icon_button";
+import { SelectDropdown } from "@/shared/ui/select_dropdown";
 import { Switch } from "@/shared/ui/switch";
 import { TextArea } from "@/shared/ui/text_area";
 import { TextInput } from "@/shared/ui/text_input";
@@ -189,9 +190,6 @@ const TIME_RANGE_OPTIONS: { value: MemoryTimeRange; label: string }[] = [
   { value: "last30", label: "近 30 天" },
   { value: "older", label: "更早" },
 ];
-
-const SELECT_CLASS =
-  "h-9 min-w-0 max-w-full rounded-control border border-line bg-bg px-2 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-line-strong focus:outline-none focus:ring-3 focus:ring-fg/10";
 
 type CategoryFilter = "all" | MemoryCategory;
 type SourceFilter = "all" | MemorySource;
@@ -1286,67 +1284,55 @@ export function MemoryPage() {
             </div>
             <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
               分类
-              <select
+              <SelectDropdown
                 value={category_filter}
-                aria-label="按分类筛选"
-                className={cn(SELECT_CLASS, "max-md:flex-1")}
-                onChange={(event) =>
-                  setCategoryFilter(event.target.value as CategoryFilter)
-                }
-              >
-                {CATEGORY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                aria_label="按分类筛选"
+                className="max-md:flex-1"
+                options={CATEGORY_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                onChange={(next) => setCategoryFilter(next as CategoryFilter)}
+              />
             </label>
             <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
               来源
-              <select
+              <SelectDropdown
                 value={source_filter}
-                aria-label="按来源筛选"
-                className={cn(SELECT_CLASS, "max-md:flex-1")}
-                onChange={(event) => setSourceFilter(event.target.value as SourceFilter)}
-              >
-                {SOURCE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                aria_label="按来源筛选"
+                className="max-md:flex-1"
+                options={SOURCE_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                onChange={(next) => setSourceFilter(next as SourceFilter)}
+              />
             </label>
             <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
               状态
-              <select
+              <SelectDropdown
                 value={status_filter}
-                aria-label="按状态筛选"
-                className={cn(SELECT_CLASS, "max-md:flex-1")}
-                onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
-              >
-                {STATUS_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                aria_label="按状态筛选"
+                className="max-md:flex-1"
+                options={STATUS_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                onChange={(next) => setStatusFilter(next as StatusFilter)}
+              />
             </label>
             <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
               时间段
-              <select
+              <SelectDropdown
                 value={time_range}
-                aria-label="按时间段筛选"
-                className={cn(SELECT_CLASS, "max-md:flex-1")}
-                onChange={(event) =>
-                  setTimeRange(event.target.value as MemoryTimeRange)
-                }
-              >
-                {TIME_RANGE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                aria_label="按时间段筛选"
+                className="max-md:flex-1"
+                options={TIME_RANGE_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                onChange={(next) => setTimeRange(next as MemoryTimeRange)}
+              />
             </label>
             <Button
               size="sm"
@@ -1612,23 +1598,18 @@ export function MemoryPage() {
             </label>
             <label className="flex items-center gap-2 text-[12px] text-muted">
               分类
-              <select
+              <SelectDropdown
                 value={editor_category}
-                aria-label="记忆分类"
-                className={SELECT_CLASS}
+                aria_label="记忆分类"
                 disabled={is_saving || duplicate_notice !== null}
-                onChange={(event) =>
-                  setEditorCategory(event.target.value as MemoryCategory)
-                }
-              >
-                {CATEGORY_OPTIONS.filter((option) => option.value !== "all").map(
-                  (option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ),
+                options={CATEGORY_OPTIONS.filter((option) => option.value !== "all").map(
+                  (option) => ({
+                    value: option.value,
+                    label: option.label,
+                  }),
                 )}
-              </select>
+                onChange={(next) => setEditorCategory(next as MemoryCategory)}
+              />
             </label>
             {editor_error ? (
               <p className="break-words text-[12px] text-danger">{editor_error}</p>

@@ -33,14 +33,8 @@ const REASONING_DIALECTS: ModelReasoningDialect[] = [
   "anthropic",
   "gemini",
 ];
-const REASONING_EFFORTS: ModelReasoningEffort[] = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "max",
-];
+/** 旧 UI 的内置档位；模型没勾任何档位时仍放行（与后端 `BUILTIN_REASONING_LEVELS` 一致）。 */
+const BUILTIN_REASONING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** 与后端 `normalize_choice` 一致：去空白、转小写，空值回落到 fallback。 */
 function normalizeReasoningDialect(
@@ -54,30 +48,35 @@ function normalizeReasoningDialect(
   return dialect as ModelReasoningDialect;
 }
 
-/** 与后端一致：空值返回 null（表示不覆盖）；非法值报错。 */
+/** 与后端 `normalize_reasoning_effort_value` 一致：默认档位须在勾选档位内；未勾档位时放行内置集合。 */
 function findNormalizedReasoningEffort(
   value: string | null | undefined,
+  levels: string[],
 ): ModelReasoningEffort | null {
   const effort = (value ?? "").trim().toLowerCase();
   if (!effort) {
     return null;
   }
-  if (!REASONING_EFFORTS.includes(effort as ModelReasoningEffort)) {
-    throw createMockError("invalidInput", `思考强度 ${effort} 不受支持`);
+  const is_allowed =
+    effort === "off" ||
+    effort === "none" ||
+    levels.some((level) => level.toLowerCase() === effort) ||
+    (levels.length === 0 && BUILTIN_REASONING_LEVELS.includes(effort));
+  if (!is_allowed) {
+    throw createMockError("invalidInput", `思考强度 ${effort} 未在该模型的档位中勾选`);
   }
   return effort as ModelReasoningEffort;
 }
 
+/// 与桌面端 `normalize_models` 同口径：去空保序去重，允许为空（新建厂商可先不挂模型）。
 function normalizeModels(values: string[] | null | undefined, fallback: string): string[] {
+  const source = values ?? (fallback.trim() ? [fallback] : []);
   const models: string[] = [];
-  for (const value of values ?? [fallback]) {
+  for (const value of source) {
     const trimmed = value.trim();
     if (trimmed && !models.includes(trimmed)) {
       models.push(trimmed);
     }
-  }
-  if (models.length === 0) {
-    throw createMockError("invalidInput", "至少选择一个模型");
   }
   return models;
 }
@@ -109,8 +108,9 @@ function normalizeModelSettings(
     }
     const supports_reasoning = setting.supportsReasoning !== false;
     const reasoning_dialect = normalizeReasoningDialect(setting.reasoningDialect, "none");
+    const reasoning_levels = normalizeFreeStringList(setting.reasoningLevels);
     const reasoning_effort: ModelReasoningEffort | null = supports_reasoning
-      ? findNormalizedReasoningEffort(setting.reasoningEffort)
+      ? findNormalizedReasoningEffort(setting.reasoningEffort, reasoning_levels)
       : null;
     normalized[model] = {
       supportsReasoning: supports_reasoning,
@@ -135,7 +135,7 @@ function normalizeModelSettings(
             MODEL_CAPABILITIES.includes(item as never),
           ) as never)
         : [],
-      reasoningLevels: normalizeFreeStringList(setting.reasoningLevels),
+      reasoningLevels: reasoning_levels,
       reasoningMapping:
         setting.reasoningMapping && typeof setting.reasoningMapping === "object"
           ? setting.reasoningMapping
@@ -215,11 +215,14 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
   const name = (input.name ?? "").trim();
   const base_url = (input.baseUrl ?? "").trim();
   const model = (input.model ?? "").trim();
-  if (!name || !base_url) {
-    throw createMockError("invalidInput", "名称和 base_url 不能为空");
+  if (!name) {
+    throw createMockError("invalidInput", "名称不能为空");
   }
   const models = normalizeModels(input.models, model);
-  validateBaseUrl(base_url);
+  // 自定义厂商允许 Base URL 留空（占位态，发送前校验兜底）；填了就校验格式。
+  if (base_url !== "") {
+    validateBaseUrl(base_url);
+  }
   const temperature = input.temperature ?? 0.7;
   if (temperature < 0 || temperature > 2) {
     throw createMockError("invalidInput", "temperature 需在 0 到 2 之间");
@@ -287,7 +290,7 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
     id: config_id,
     name,
     baseUrl: base_url,
-    model: models[0],
+    model: models[0] ?? "",
     models,
     temperature,
     maxTokens: input.maxTokens ?? existing?.maxTokens ?? null,

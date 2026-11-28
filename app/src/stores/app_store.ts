@@ -14,15 +14,47 @@ export interface ToastItem {
 const TOAST_DURATION_MS = 3200;
 const toast_timers = new Map<string, number>();
 
+/** 侧边栏宽度的持久化键；常驻侧栏与抽屉共用一个值，跨重启保留。 */
+const SIDEBAR_WIDTH_STORAGE_KEY = "ai-bulter:sidebar-width";
+/** 侧边栏宽度可调范围与默认值；默认 300 保证抽屉比旧版 280 更宽。 */
+export const SIDEBAR_MIN_WIDTH = 240;
+export const SIDEBAR_MAX_WIDTH = 480;
+export const DEFAULT_SIDEBAR_WIDTH = 300;
+
+export function clampSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
+}
+
+/** 读持久化的侧边栏宽度；读不到或非法时回默认值。 */
+function readStoredSidebarWidth(): number {
+  try {
+    const parsed = Number(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return clampSidebarWidth(parsed);
+    }
+  } catch {
+    // 隐私模式等场景读不到 localStorage：用默认宽度即可。
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
 interface AppState {
   app_meta: AppMeta | null;
   is_sidebar_collapsed: boolean;
   is_medium_overlay_open: boolean;
   is_mobile_drawer_open: boolean;
+  sidebar_width: number;
   toasts: ToastItem[];
   loadAppMeta: () => Promise<void>;
   toggleSidebarCollapsed: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
+  /** 拖拽过程中的实时调宽：只改内存，不落盘。 */
+  setSidebarWidth: (width: number) => void;
+  /** 拖拽结束时把当前宽度写入 localStorage。 */
+  commitSidebarWidth: () => void;
   openMediumOverlay: () => void;
   closeMediumOverlay: () => void;
   openMobileDrawer: () => void;
@@ -36,6 +68,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   is_sidebar_collapsed: false,
   is_medium_overlay_open: false,
   is_mobile_drawer_open: false,
+  sidebar_width: readStoredSidebarWidth(),
   toasts: [],
   loadAppMeta: async () => {
     try {
@@ -51,6 +84,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
   setSidebarCollapsed: (collapsed) => {
     set({ is_sidebar_collapsed: collapsed });
+  },
+  setSidebarWidth: (width) => {
+    set({ sidebar_width: clampSidebarWidth(width) });
+  },
+  commitSidebarWidth: () => {
+    const width = get().sidebar_width;
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+    } catch {
+      // 写不进就只当本次会话有效。
+    }
   },
   openMediumOverlay: () => {
     set({ is_medium_overlay_open: true });

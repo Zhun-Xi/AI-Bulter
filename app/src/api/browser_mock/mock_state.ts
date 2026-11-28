@@ -287,15 +287,6 @@ function sanitizeApprovalRules(value: unknown): Record<string, MockToolApprovalP
   return rules;
 }
 
-const MOCK_REASONING_EFFORTS: ModelReasoningEffort[] = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "max",
-];
-
 /** 模型级推理方言白名单；与 Rust `ALL_DIALECT_IDS` 保持一致。 */
 const MOCK_REASONING_DIALECTS: ModelReasoningDialect[] = [
   "none",
@@ -334,10 +325,10 @@ function sanitizeModelSettings(
       reasoningParamName?: unknown;
     };
     const supports_reasoning = entry.supportsReasoning !== false;
+    // 档位是自由字符串（含自定义档位），只洗掉非字符串与空白；与后端宽容口径一致。
     const effort =
-      typeof entry.reasoningEffort === "string" &&
-      MOCK_REASONING_EFFORTS.includes(entry.reasoningEffort as ModelReasoningEffort)
-        ? (entry.reasoningEffort as ModelReasoningEffort)
+      typeof entry.reasoningEffort === "string" && entry.reasoningEffort.trim() !== ""
+        ? (entry.reasoningEffort.trim().toLowerCase() as ModelReasoningEffort)
         : null;
     // 推理方言随模型走；旧数据缺省 none（不发任何思考字段）。
     const dialect =

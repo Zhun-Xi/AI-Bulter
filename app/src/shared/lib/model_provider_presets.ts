@@ -30,7 +30,7 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     label: "DeepSeek",
     base_url: "https://api.deepseek.com/v1",
     model: "deepseek-chat",
-    context_window: 65536,
+    context_window: 131072,
     reasoning_dialect: "deepseek",
     reasoning_effort: "off",
   },

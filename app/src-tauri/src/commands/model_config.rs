@@ -9,7 +9,7 @@ use tauri::State;
 use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::llm::provider::{ChatMessage, ChatRequest};
-use crate::llm::reasoning::{ALL_DIALECT_IDS, ALL_EFFORT_IDS};
+use crate::llm::reasoning::{ALL_DIALECT_IDS, BUILTIN_REASONING_LEVELS};
 use crate::llm::secret_store::secret_ref_for_config;
 use crate::session::now_millis;
 use crate::store::model_config_store::{self, ModelConfigRow};
@@ -23,10 +23,6 @@ pub const ALL_INPUT_TYPES: [&str; 4] = ["text", "image", "video", "pdf"];
 /// 模型能力白名单。
 pub const ALL_MODEL_CAPABILITIES: [&str; 3] =
     ["structuredOutput", "nativeSearch", "systemMessage"];
-
-/// 常用推理档位参考值（含 `xhigh`）。保存时不再按此白名单校验，
-/// 模型可以声明任意档位；保留常量供后续展示与默认选项使用。
-pub const ALL_REASONING_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "none"];
 
 #[tauri::command]
 pub fn list_model_configs(state: State<'_, AppState>) -> AppResult<Vec<ModelConfigView>> {
@@ -96,6 +92,7 @@ fn normalize_choice(
     }
 }
 
+/// 归一化模型列表：去空、保序去重。允许为空——新建厂商可以还没有任何模型。
 fn normalize_models(values: &[String]) -> AppResult<Vec<String>> {
     let mut models: Vec<String> = Vec::new();
     for value in values {
@@ -107,20 +104,18 @@ fn normalize_models(values: &[String]) -> AppResult<Vec<String>> {
             models.push(value.to_string());
         }
     }
-    if models.is_empty() {
-        return Err(AppError::InvalidInput("至少选择一个模型".into()));
-    }
     Ok(models)
 }
 
 /// `models` 是权威列表；只有未传 `models` 时才回退到旧的 `model` 字段。
+/// 两者都为空时返回空列表——空模型列表是合法状态（发送前由链路校验兜底）。
 fn resolve_models(models: Option<&[String]>, fallback_model: &str) -> AppResult<Vec<String>> {
     match models {
         Some(entries) => normalize_models(entries),
         None => {
             let model = fallback_model.trim();
             if model.is_empty() {
-                return Err(AppError::InvalidInput("至少选择一个模型".into()));
+                return Ok(Vec::new());
             }
             Ok(vec![model.to_string()])
         }
@@ -155,6 +150,32 @@ fn normalize_free_string_list(values: &[String]) -> Vec<String> {
         }
     }
     result
+}
+
+/// 归一化模型的默认思考档位。
+///
+/// 档位是用户在模型设置里勾选的自由字符串，默认档位必须是其中之一；
+/// 「不发送」类写法（off/none）直接放行。模型一个档位都没勾时放行旧内置集合，
+/// 兼容旧版本保存的存量数据。
+fn normalize_reasoning_effort_value(
+    value: Option<&str>,
+    levels: &[String],
+    model: &str,
+) -> AppResult<Option<String>> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let effort = value.to_ascii_lowercase();
+    let is_allowed = effort == "off"
+        || effort == "none"
+        || levels.iter().any(|level| level.eq_ignore_ascii_case(&effort))
+        || (levels.is_empty() && BUILTIN_REASONING_LEVELS.contains(&effort.as_str()));
+    if !is_allowed {
+        return Err(AppError::InvalidInput(format!(
+            "模型 {model} 的默认思考强度 {effort} 未在其推理档位中勾选"
+        )));
+    }
+    Ok(Some(effort))
 }
 
 /// 校验可选的采样温度：必须是 0–2 之间的有限数，否则报错。
@@ -201,13 +222,12 @@ fn normalize_model_settings(
             ALL_DIALECT_IDS,
             &format!("模型 {model} 的推理参数格式"),
         )?;
-        let reasoning_effort = setting
-            .reasoning_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| normalize_choice(Some(value), "off", ALL_EFFORT_IDS, "思考强度"))
-            .transpose()?;
+        let reasoning_levels = normalize_free_string_list(&setting.reasoning_levels);
+        let reasoning_effort = normalize_reasoning_effort_value(
+            setting.reasoning_effort.as_deref(),
+            &reasoning_levels,
+            &model,
+        )?;
         let supports_reasoning = setting.supports_reasoning;
         normalized.insert(
             model,
@@ -233,7 +253,7 @@ fn normalize_model_settings(
                     &setting.capabilities,
                     &ALL_MODEL_CAPABILITIES,
                 ),
-                reasoning_levels: normalize_free_string_list(&setting.reasoning_levels),
+                reasoning_levels,
                 reasoning_mapping: setting.reasoning_mapping,
                 temperature: normalize_optional_temperature(setting.temperature)?,
                 max_tokens: normalize_optional_positive(
@@ -259,14 +279,15 @@ pub fn save_model_config(
 ) -> AppResult<ModelConfigView> {
     let name = input.name.trim().to_string();
     let base_url = input.base_url.trim().to_string();
-    if name.is_empty() || base_url.is_empty() {
-        return Err(AppError::InvalidInput(
-            "名称和 base_url 不能为空".into(),
-        ));
+    if name.is_empty() {
+        return Err(AppError::InvalidInput("名称不能为空".into()));
     }
     // `models` 是权威列表，`model` 仅作旧调用方的回退；主模型恒取 `models[0]`。
     let models = resolve_models(input.models.as_deref(), &input.model)?;
-    validate_base_url(&base_url)?;
+    // 自定义厂商允许 Base URL 留空（占位态，发送前校验兜底）；填了就校验格式。
+    if !base_url.is_empty() {
+        validate_base_url(&base_url)?;
+    }
     let temperature = input.temperature.unwrap_or(0.7);
     if !(0.0..=2.0).contains(&temperature) {
         return Err(AppError::InvalidInput(
@@ -356,7 +377,8 @@ pub fn save_model_config(
         id: config_id.clone(),
         name,
         base_url,
-        model: models[0].clone(),
+        // 空模型列表是合法状态；主模型列随之留空。
+        model: models.first().cloned().unwrap_or_default(),
         models,
         secret_ref,
         temperature,
@@ -529,6 +551,14 @@ pub async fn test_model_config(
             "模型 {model} 不在配置「{}」的模型列表中",
             config.name
         )));
+    }
+    // 空模型列表的配置没有可测的主模型。
+    if selected_model.is_none() && config.model.is_empty() {
+        return Ok(TestModelResult {
+            ok: false,
+            message: "该配置还没有模型，请先添加".into(),
+            latency_ms: 0,
+        });
     }
     let api_key = match state.secrets.get_api_key(&config_id)? {
         Some(api_key) => api_key,
@@ -880,10 +910,8 @@ mod tests {
     fn resolve_models_falls_back_to_legacy_model() {
         let models = resolve_models(None, " deepseek-chat ").expect("应接受旧 model 字段");
         assert_eq!(models, vec!["deepseek-chat"]);
-        assert!(matches!(
-            resolve_models(None, "   "),
-            Err(AppError::InvalidInput(_))
-        ));
+        // 空模型列表是合法状态（新建厂商可还没有模型）。
+        assert_eq!(resolve_models(None, "   ").expect("空列表应放行"), Vec::<String>::new());
     }
 
     #[test]
@@ -899,11 +927,12 @@ mod tests {
     }
 
     #[test]
-    fn normalize_models_rejects_empty_list() {
-        assert!(matches!(
-            normalize_models(&[" ".into(), "".into()]),
-            Err(AppError::InvalidInput(_))
-        ));
+    fn normalize_models_allows_empty_list() {
+        // 新建厂商可先不挂模型；发送前由链路校验兜底。
+        assert_eq!(
+            normalize_models(&[" ".into(), "".into()]).expect("空列表应放行"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

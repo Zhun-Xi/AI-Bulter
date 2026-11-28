@@ -152,8 +152,11 @@ export interface ActiveGeneration {
 
 /** 推理参数方言：决定写哪个厂商字段。 */
 export type ModelReasoningDialect = "none" | "openai" | "deepseek" | "anthropic" | "gemini";
-/** 思考强度；off 表示不发送任何推理字段。 */
-export type ModelReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "max";
+/**
+ * 思考强度档位；用户在模型设置里勾选的自由字符串（内置档位之外可加自定义档位），
+ * 发送时按方言原样透传。`off`/`none` 与空值都表示不发送。
+ */
+export type ModelReasoningEffort = ModelReasoningLevel | (string & {});
 export type ModelExtraParamType = "string" | "number" | "boolean" | "json";
 
 /** HTTP 协议格式：chat = chat/completions，responses = /responses。 */
