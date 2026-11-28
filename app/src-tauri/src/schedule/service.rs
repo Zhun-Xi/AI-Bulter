@@ -1,0 +1,537 @@
+//! 日程业务层：参数归一化、校验、落库与附件落盘。
+//!
+//! 「已逾期」不落库；重复日程按次完成状态存 `occurrence_overrides_json`，
+//! 非重复待办直接用基础 `status` 列。附件副本统一放在
+//! `<数据目录>/raw/schedules/<日程id>/` 下，删除日程时级联清理。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+use crate::schedule::repeat;
+use crate::schedule::store::{self, ScheduleRow};
+use crate::schedule::{
+    DeleteScheduleResult, RepeatEnd, RepeatKind, RepeatRule, RepeatUnit, ScheduleAttachment,
+    ScheduleInput, ScheduleKind, ScheduleOccurrence, ScheduleRecord, SubTask, TodoStatus,
+    TriggerDateKind,
+};
+use crate::session::now_millis;
+use crate::store::db::Database;
+
+/// 单条日程最多 10 个附件，合计不超过 200MB（与记忆原始依据口径一致）。
+const MAX_ATTACHMENTS: usize = 10;
+const MAX_ATTACHMENT_TOTAL_BYTES: i64 = 200 * 1024 * 1024;
+
+/// 查询时间窗口的上限：一次最多展开 366 天，避免无界窗口。
+pub const MAX_RANGE_SPAN_MS: i64 = 366 * 24 * 60 * 60 * 1000;
+
+// ---------------------------------------------------------------------------
+// 查询
+// ---------------------------------------------------------------------------
+
+/// 管理列表：按类型过滤 + 标题/详情模糊匹配。
+pub fn list_schedules(
+    db: &Database,
+    kind: Option<ScheduleKind>,
+    query: Option<&str>,
+) -> AppResult<Vec<ScheduleRecord>> {
+    db.with_conn(|conn| list_schedules_conn(conn, kind, query))
+}
+
+fn list_schedules_conn(
+    conn: &Connection,
+    kind: Option<ScheduleKind>,
+    query: Option<&str>,
+) -> AppResult<Vec<ScheduleRecord>> {
+    let rows = store::list_schedule_rows(
+        conn,
+        kind.map(|value| value.as_str()),
+        query.and_then(store::like_pattern).as_deref(),
+    )?;
+    rows.into_iter().map(ScheduleRow::into_record).collect()
+}
+
+/// 模糊检索（标题/详情），供 MCP 工具使用；按更新时间倒序。
+pub fn search_schedules(
+    db: &Database,
+    query: &str,
+    limit: usize,
+) -> AppResult<Vec<ScheduleRecord>> {
+    let mut records = list_schedules(db, None, Some(query))?;
+    records.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    records.truncate(limit);
+    Ok(records)
+}
+
+pub fn get_schedule(db: &Database, id: &str) -> AppResult<ScheduleRecord> {
+    db.with_conn(|conn| {
+        store::find_schedule_row(conn, id)?
+            .ok_or_else(|| AppError::NotFound(format!("日程 {id} 不存在")))?
+            .into_record()
+    })
+}
+
+/// 展开窗口内的全部 occurrence，按开始时间升序。
+pub fn list_occurrences(
+    db: &Database,
+    range_start: i64,
+    range_end: i64,
+    kind: Option<ScheduleKind>,
+) -> AppResult<Vec<ScheduleOccurrence>> {
+    if range_end < range_start {
+        return Err(AppError::InvalidInput("查询窗口结束必须不早于起点".into()));
+    }
+    if range_end - range_start > MAX_RANGE_SPAN_MS {
+        return Err(AppError::InvalidInput("查询窗口不能超过 366 天".into()));
+    }
+    let now = now_millis();
+    let records = list_schedules(db, kind, None)?;
+    let mut occurrences = Vec::new();
+    for record in &records {
+        occurrences.extend(repeat::expand_record(record, range_start, range_end, now));
+    }
+    occurrences.sort_by_key(|item| item.start_at);
+    Ok(occurrences)
+}
+
+// ---------------------------------------------------------------------------
+// 增改删
+// ---------------------------------------------------------------------------
+
+pub fn create_schedule(db: &Database, input: &ScheduleInput) -> AppResult<ScheduleRecord> {
+    let now = now_millis();
+    let mut input = input.clone();
+    let subtasks = normalize_input(&mut input, None)?;
+    crate::schedule::validate_schedule_input(&input, now)?;
+
+    let id = Uuid::new_v4().to_string();
+    let mut record = input_to_record(&input, &id, now, now);
+    // 待办未设置开始时间 → 回填创建时刻。
+    if record.kind == ScheduleKind::Todo && record.start_at.is_none() {
+        record.start_at = Some(now);
+    }
+    record.subtasks = subtasks;
+    db.with_conn(|conn| store::insert_schedule_row(conn, &record_to_row(&record)?))?;
+    Ok(record)
+}
+
+/// 整体更新：附件与按次状态保留，其余字段以入参为准；重复规则变化时清空按次状态。
+pub fn update_schedule(
+    db: &Database,
+    id: &str,
+    input: &ScheduleInput,
+) -> AppResult<ScheduleRecord> {
+    let now = now_millis();
+    let existing = get_schedule(db, id)?;
+    let mut input = input.clone();
+    let subtasks = normalize_input(&mut input, Some(&existing))?;
+    crate::schedule::validate_schedule_input(&input, now)?;
+
+    let mut record = input_to_record(&input, &existing.id, existing.created_at, now);
+    // 待办未设置开始时间 → 沿用原值（保持最初回填的创建时刻语义）。
+    if record.kind == ScheduleKind::Todo && record.start_at.is_none() {
+        record.start_at = existing.start_at.or(Some(existing.created_at));
+    }
+    record.subtasks = subtasks;
+    // 完成状态跨编辑保留；类型变化时回到未完成。
+    record.status = if existing.kind == record.kind {
+        existing.status
+    } else {
+        TodoStatus::Open
+    };
+    // 附件与按次状态不受整体更新影响；重复规则变化时旧按次状态失去意义，直接清空。
+    record.attachments = existing.attachments.clone();
+    if existing.repeat_rule != record.repeat_rule || existing.kind != record.kind {
+        record.occurrence_overrides = HashMap::new();
+    } else {
+        record.occurrence_overrides = existing.occurrence_overrides.clone();
+    }
+
+    db.with_conn(|conn| store::update_schedule_row(conn, &record_to_row(&record)?))?;
+    Ok(record)
+}
+
+pub fn delete_schedule(
+    db: &Database,
+    data_dir: &Path,
+    id: &str,
+) -> AppResult<DeleteScheduleResult> {
+    let result = db.with_conn(|conn| store::delete_schedule_row(conn, id))?;
+    // 附件目录级联清理；目录缺失只记日志，不阻塞删除。
+    let dir = schedule_attachment_dir(data_dir, &result.id);
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(schedule_id = %result.id, error = %err, "清理日程附件目录失败");
+        }
+    }
+    Ok(result)
+}
+
+/// 切换状态：非重复待办改基础状态；重复待办必须带该次开始时间，改按次覆盖。
+pub fn set_schedule_status(
+    db: &Database,
+    id: &str,
+    status: TodoStatus,
+    occurrence_start_at: Option<i64>,
+) -> AppResult<ScheduleRecord> {
+    let mut record = get_schedule(db, id)?;
+    let now = now_millis();
+
+    if record.kind != ScheduleKind::Todo {
+        return Err(AppError::InvalidInput("只有待办支持完成状态".into()));
+    }
+    if record.repeat_rule.is_some() {
+        let Some(occurrence_start_at) = occurrence_start_at else {
+            return Err(AppError::InvalidInput(
+                "重复日程需要指定某一次的开始时间（occurrenceStartAt）".into(),
+            ));
+        };
+        if status == TodoStatus::Done {
+            record
+                .occurrence_overrides
+                .insert(occurrence_start_at.to_string(), true);
+        } else {
+            record
+                .occurrence_overrides
+                .remove(&occurrence_start_at.to_string());
+        }
+        let overrides_json = store::to_json_column(&record.occurrence_overrides)?;
+        db.with_conn(|conn| {
+            store::update_schedule_occurrence_overrides_row(
+                conn,
+                id,
+                &overrides_json,
+                now,
+            )
+        })?;
+    } else {
+        record.status = status;
+        db.with_conn(|conn| {
+            store::update_schedule_status_row(conn, id, status.as_str(), now)
+        })?;
+    }
+    record.updated_at = now;
+    Ok(record)
+}
+
+/// 勾选/取消子任务。
+pub fn set_subtask_status(
+    db: &Database,
+    id: &str,
+    subtask_id: &str,
+    done: bool,
+) -> AppResult<ScheduleRecord> {
+    let mut record = get_schedule(db, id)?;
+    let now = now_millis();
+    let subtask = record
+        .subtasks
+        .iter_mut()
+        .find(|subtask| subtask.id == subtask_id)
+        .ok_or_else(|| AppError::NotFound(format!("子任务 {subtask_id} 不存在")))?;
+    subtask.done = done;
+    let subtasks_json = store::to_json_column(&record.subtasks)?;
+    db.with_conn(|conn| {
+        store::update_schedule_subtasks_row(conn, id, &subtasks_json, now)
+    })?;
+    record.updated_at = now;
+    Ok(record)
+}
+
+// ---------------------------------------------------------------------------
+// 附件
+// ---------------------------------------------------------------------------
+
+fn schedule_attachment_dir(data_dir: &Path, schedule_id: &str) -> PathBuf {
+    data_dir.join("raw").join("schedules").join(schedule_id)
+}
+
+/// 复制文件到数据目录并登记附件元数据。
+pub fn add_attachment(
+    db: &Database,
+    data_dir: &Path,
+    schedule_id: &str,
+    source_path: &str,
+    display_name: Option<&str>,
+) -> AppResult<ScheduleRecord> {
+    let mut record = get_schedule(db, schedule_id)?;
+    let now = now_millis();
+
+    if record.attachments.len() >= MAX_ATTACHMENTS {
+        return Err(AppError::InvalidInput(format!(
+            "单条日程最多 {MAX_ATTACHMENTS} 个附件"
+        )));
+    }
+    let source = PathBuf::from(source_path.trim());
+    if !source.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "附件源文件不存在: {}",
+            source.display()
+        )));
+    }
+    let size = std::fs::metadata(&source)?.len() as i64;
+    let total: i64 = record.attachments.iter().map(|item| item.size).sum();
+    if total + size > MAX_ATTACHMENT_TOTAL_BYTES {
+        return Err(AppError::InvalidInput("日程附件合计超过 200MB 上限".into()));
+    }
+
+    let file_name = source
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "attachment".to_string());
+    let name = display_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| file_name.clone());
+    let stored_name = format!("{}_{}", Uuid::new_v4(), file_name);
+
+    let dir = schedule_attachment_dir(data_dir, schedule_id);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::copy(&source, dir.join(&stored_name))?;
+
+    record.attachments.push(ScheduleAttachment {
+        id: Uuid::new_v4().to_string(),
+        name,
+        size,
+        stored_name,
+        added_at: now,
+    });
+    persist_attachments(db, &mut record)?;
+    Ok(record)
+}
+
+/// 删除附件：清理文件副本与元数据；文件缺失时只清元数据。
+pub fn remove_attachment(
+    db: &Database,
+    data_dir: &Path,
+    schedule_id: &str,
+    attachment_id: &str,
+) -> AppResult<ScheduleRecord> {
+    let mut record = get_schedule(db, schedule_id)?;
+    let index = record
+        .attachments
+        .iter()
+        .position(|item| item.id == attachment_id)
+        .ok_or_else(|| AppError::NotFound(format!("附件 {attachment_id} 不存在")))?;
+    let removed = record.attachments.remove(index);
+
+    let path = schedule_attachment_dir(data_dir, schedule_id).join(&removed.stored_name);
+    if path.exists() {
+        if let Err(err) = std::fs::remove_file(&path) {
+            tracing::warn!(attachment = %removed.stored_name, error = %err, "删除附件文件失败");
+        }
+    }
+    persist_attachments(db, &mut record)?;
+    Ok(record)
+}
+
+/// 附件在磁盘上的绝对路径；不存在时返回 NotFound。
+pub fn attachment_abs_path(
+    data_dir: &Path,
+    record: &ScheduleRecord,
+    attachment_id: &str,
+) -> AppResult<PathBuf> {
+    let attachment = record
+        .attachments
+        .iter()
+        .find(|item| item.id == attachment_id)
+        .ok_or_else(|| AppError::NotFound(format!("附件 {attachment_id} 不存在")))?;
+    let path = schedule_attachment_dir(data_dir, &record.id).join(&attachment.stored_name);
+    if !path.is_file() {
+        return Err(AppError::NotFound("附件文件不存在，可能已被移动或删除".into()));
+    }
+    Ok(path)
+}
+
+fn persist_attachments(db: &Database, record: &mut ScheduleRecord) -> AppResult<()> {
+    let now = now_millis();
+    let attachments_json = store::to_json_column(&record.attachments)?;
+    db.with_conn(|conn| {
+        store::update_schedule_attachments_row(conn, &record.id, &attachments_json, now)
+    })?;
+    record.updated_at = now;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 归一化与转换
+// ---------------------------------------------------------------------------
+
+/// 归一化入参：去空白、按类型清掉不属于该类型的字段、生成子任务 id。
+/// 返回归一化后的子任务列表（`SubTaskInput` → `SubTask`）。
+fn normalize_input(
+    input: &mut ScheduleInput,
+    existing: Option<&ScheduleRecord>,
+) -> AppResult<Vec<SubTask>> {
+    input.title = input.title.trim().to_string();
+    input.detail = input.detail.trim().to_string();
+
+    match input.kind {
+        ScheduleKind::Reminder => {
+            input.start_at = None;
+            input.end_at = None;
+            if let Some(trigger) = &mut input.trigger {
+                trigger.date_value = trigger.date_value.trim().to_string();
+                trigger.time_of_day = trigger.time_of_day.trim().to_string();
+                if trigger.date_kind == TriggerDateKind::EveryDay {
+                    trigger.date_value = String::new();
+                }
+            }
+        }
+        ScheduleKind::Todo => {
+            input.trigger = None;
+            input.reminder_methods = Vec::new();
+            if input.start_at.is_none() {
+                // 更新时沿用原开始时间；新建由 create 回填创建时刻。
+                if let Some(existing) = existing {
+                    input.start_at = existing.start_at;
+                }
+            }
+        }
+        ScheduleKind::Event => {
+            input.trigger = None;
+            input.reminder_methods = Vec::new();
+        }
+    }
+
+    // 附加提醒的触发时间同样归一化。
+    if let Some(extra) = &mut input.extra_reminder {
+        extra.trigger.date_value = extra.trigger.date_value.trim().to_string();
+        extra.trigger.time_of_day = extra.trigger.time_of_day.trim().to_string();
+        if extra.trigger.date_kind == TriggerDateKind::EveryDay {
+            extra.trigger.date_value = String::new();
+        }
+    }
+
+    // 子任务 id 服务端生成；调用方可带上原有 id 以保持勾选状态稳定。
+    let subtasks = input
+        .subtasks
+        .iter()
+        .map(|subtask| SubTask {
+            id: subtask
+                .id
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            title: subtask.title.trim().to_string(),
+            note: subtask.note.trim().to_string(),
+            done: false,
+        })
+        .collect();
+    Ok(subtasks)
+}
+
+/// 入参 → 完整记录（status 初始 open；更新时的 status/attachments 由调用方回填）。
+fn input_to_record(
+    input: &ScheduleInput,
+    id: &str,
+    created_at: i64,
+    updated_at: i64,
+) -> ScheduleRecord {
+    ScheduleRecord {
+        id: id.to_string(),
+        kind: input.kind,
+        title: input.title.clone(),
+        detail: input.detail.clone(),
+        start_at: input.start_at,
+        end_at: input.end_at,
+        trigger: input.trigger.clone(),
+        repeat_rule: normalize_repeat_rule(input.repeat_rule.clone()),
+        reminder_methods: match input.kind {
+            ScheduleKind::Reminder => input.reminder_methods.clone(),
+            _ => Vec::new(),
+        },
+        status: TodoStatus::Open,
+        subtasks: Vec::new(),
+        occurrence_overrides: HashMap::new(),
+        extra_reminder: input.extra_reminder.clone(),
+        attachments: Vec::new(),
+        created_at,
+        updated_at,
+    }
+}
+
+/// 自定义间隔补齐缺省单位/数值；非自定义清掉这两个字段。
+fn normalize_repeat_rule(mut rule: Option<RepeatRule>) -> Option<RepeatRule> {
+    if let Some(value) = &mut rule {
+        match value.kind {
+            RepeatKind::Custom => {
+                let unit = value.unit.take().unwrap_or(RepeatUnit::Day);
+                value.unit = Some(unit);
+                value.interval = Some(value.interval.unwrap_or(1).max(1));
+            }
+            _ => {
+                value.unit = None;
+                value.interval = None;
+            }
+        }
+        if let RepeatEnd::Until { date } = &mut value.end {
+            *date = date.trim().to_string();
+        }
+    }
+    rule
+}
+
+/// 记录 → 表行；JSON 列在此序列化。
+fn record_to_row(record: &ScheduleRecord) -> AppResult<ScheduleRow> {
+    let (trigger_kind, trigger_value, trigger_time) = match &record.trigger {
+        Some(trigger) => (
+            Some(trigger.date_kind.as_str().to_string()),
+            if trigger.date_value.is_empty() {
+                None
+            } else {
+                Some(trigger.date_value.clone())
+            },
+            Some(trigger.time_of_day.clone()),
+        ),
+        None => (None, None, None),
+    };
+    Ok(ScheduleRow {
+        id: record.id.clone(),
+        kind: record.kind.as_str().to_string(),
+        title: record.title.clone(),
+        detail: record.detail.clone(),
+        start_at: record.start_at,
+        end_at: record.end_at,
+        trigger_kind,
+        trigger_value,
+        trigger_time,
+        repeat_rule_json: match &record.repeat_rule {
+            Some(rule) => Some(store::to_json_column(rule)?),
+            None => None,
+        },
+        reminder_methods_json: store::to_json_column(&record.reminder_methods)?,
+        status: record.status.as_str().to_string(),
+        subtasks_json: store::to_json_column(&record.subtasks)?,
+        occurrence_overrides_json: store::to_json_column(&record.occurrence_overrides)?,
+        extra_reminder_json: match &record.extra_reminder {
+            Some(extra) => Some(store::to_json_column(extra)?),
+            None => None,
+        },
+        attachments_json: store::to_json_column(&record.attachments)?,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 审批摘要
+// ---------------------------------------------------------------------------
+
+/// 供审批卡展示「删除日程：<标题>」；其他工具返回 None。
+pub fn approval_summary(
+    db: &Database,
+    tool_name: &str,
+    arguments_json: &str,
+) -> Option<String> {
+    if tool_name != "delete_schedule" {
+        return None;
+    }
+    let arguments: serde_json::Value = serde_json::from_str(arguments_json).ok()?;
+    let id = arguments.get("id")?.as_str()?;
+    let record = get_schedule(db, id).ok()?;
+    Some(format!("删除日程：{}", record.title))
+}

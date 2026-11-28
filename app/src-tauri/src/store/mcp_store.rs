@@ -147,11 +147,11 @@ mod tests {
                 insert_mcp_server_row(conn, &sample_row("srv-2", false, 20))?;
 
                 let servers = list_mcp_server_rows(conn)?;
-                // 内置 Echo 与内置记忆库由迁移预置，且排在最前。
+                // 内置 Echo、内置记忆库与内置日程由迁移预置，且排在最前。
                 let ids: Vec<&str> = servers.iter().map(|server| server.id.as_str()).collect();
                 assert_eq!(
                     ids,
-                    ["builtin-echo", "builtin-memory", "srv-1", "srv-2"]
+                    ["builtin-echo", "builtin-memory", "builtin-schedule", "srv-1", "srv-2"]
                 );
 
                 let found = find_mcp_server_row(conn, "srv-1")?.expect("服务器应存在");

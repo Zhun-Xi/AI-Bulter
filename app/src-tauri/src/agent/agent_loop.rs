@@ -30,6 +30,7 @@ use crate::llm::reasoning::ReasoningParams;
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::memory::models::MemoryTurnContext;
 use crate::memory::{self, recall};
+use crate::schedule;
 use crate::session::{conversation_tree, now_millis};
 use crate::store::models::{
     ChatRole, ConversationNode, NodeStatus, ToolApprovalRequest, ToolCallStatus, ToolCallView,
@@ -468,6 +469,9 @@ async fn drive_agent(
                             .find_by_model_name(&call.name)
                             .map(|definition| {
                                 memory::is_side_effect_tool(
+                                    &definition.server_id,
+                                    &definition.tool_name,
+                                ) || schedule::is_side_effect_tool(
                                     &definition.server_id,
                                     &definition.tool_name,
                                 )
@@ -925,8 +929,10 @@ async fn run_tool_stage(
             finished_at: None,
         };
 
-        // delete_memory 忽略长期 allow 规则，强制逐次审批；始终允许在内部按本次允许处理。
-        let force_approval = memory::is_force_approval_tool(&server_id, &tool_name);
+        // delete_memory / delete_schedule 忽略长期 allow 规则，强制逐次审批；
+        // 始终允许在内部按本次允许处理。
+        let force_approval = memory::is_force_approval_tool(&server_id, &tool_name)
+            || schedule::is_force_approval_tool(&server_id, &tool_name);
         let policy = if force_approval {
             None
         } else {
@@ -937,10 +943,12 @@ async fn run_tool_stage(
             Some("deny") => ToolApprovalDecision::Deny,
             _ => {
                 view.status = ToolCallStatus::AwaitingApproval;
-                let summary =
-                    state
-                        .memory
-                        .approval_summary(&state.db, &tool_name, &call.arguments);
+                let summary = state
+                    .memory
+                    .approval_summary(&state.db, &tool_name, &call.arguments)
+                    .or_else(|| {
+                        schedule::service::approval_summary(&state.db, &tool_name, &call.arguments)
+                    });
                 // 摘要写进工具轨迹并随节点持久化：历史回放时仍能显示删了什么。
                 view.approval_summary = summary.clone();
                 view.approval_requested_at = Some(now_millis());

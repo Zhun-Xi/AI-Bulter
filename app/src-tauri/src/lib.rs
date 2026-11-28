@@ -145,6 +145,18 @@ pub fn run() {
             commands::memory::open_evidence_folder,
             commands::memory::list_pending_evidence_cleanups,
             commands::memory::resolve_evidence_cleanup,
+            commands::schedule::list_schedules,
+            commands::schedule::search_schedules,
+            commands::schedule::get_schedule,
+            commands::schedule::create_schedule,
+            commands::schedule::update_schedule,
+            commands::schedule::delete_schedule,
+            commands::schedule::set_schedule_status,
+            commands::schedule::set_subtask_status,
+            commands::schedule::list_schedule_occurrences,
+            commands::schedule::add_schedule_attachment,
+            commands::schedule::remove_schedule_attachment,
+            commands::schedule::open_schedule_attachment,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

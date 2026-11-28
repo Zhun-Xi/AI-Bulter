@@ -31,6 +31,11 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
             definitions.extend(crate::memory::builtin_mcp::tool_definitions());
             continue;
         }
+        if row.id == crate::schedule::BUILTIN_SCHEDULE_SERVER_ID {
+            // 内置日程使用进程内定义（含精确参数 Schema），不连接 MCP。
+            definitions.extend(crate::schedule::builtin_mcp::tool_definitions());
+            continue;
+        }
         if row.id == BUILTIN_ECHO_SERVER_ID {
             // 内置 Echo 使用进程内定义（含精确参数 Schema），不走 MCP 目录。
             builtin_echo_enabled = true;
@@ -114,10 +119,18 @@ mod tests {
             .expect("停用内置记忆库失败");
     }
 
+    fn disable_builtin_schedule(state: &AppState) {
+        state
+            .db
+            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-schedule", false))
+            .expect("停用内置日程失败");
+    }
+
     #[tokio::test]
     async fn disabled_builtin_echo_is_not_exposed() {
         let state = test_state();
         disable_builtin_memory(&state);
+        disable_builtin_schedule(&state);
         let registry = build_tool_registry(&state).await;
         assert!(registry.is_empty());
     }
@@ -126,6 +139,7 @@ mod tests {
     async fn enabled_builtin_echo_uses_process_definition() {
         let state = test_state();
         disable_builtin_memory(&state);
+        disable_builtin_schedule(&state);
         state
             .db
             .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
@@ -149,7 +163,8 @@ mod tests {
         let state = test_state();
         let registry = build_tool_registry(&state).await;
 
-        assert_eq!(registry.all_definitions().len(), 6);
+        // 内置记忆库 6 个 + 内置日程 6 个，均默认启用。
+        assert_eq!(registry.all_definitions().len(), 12);
         for tool in [
             "search_memory",
             "list_memories",
@@ -164,6 +179,21 @@ mod tests {
                 .unwrap_or_else(|| panic!("应暴露 {model_name}"));
             assert_eq!(definition.source, ToolSource::Builtin);
             assert_eq!(definition.server_id, "builtin-memory");
+        }
+        for tool in [
+            "search_schedules",
+            "list_schedule_occurrences",
+            "add_schedule",
+            "update_schedule",
+            "set_schedule_status",
+            "delete_schedule",
+        ] {
+            let model_name = format!("builtin-schedule__{tool}");
+            let definition = registry
+                .find_by_model_name(&model_name)
+                .unwrap_or_else(|| panic!("应暴露 {model_name}"));
+            assert_eq!(definition.source, ToolSource::Builtin);
+            assert_eq!(definition.server_id, "builtin-schedule");
         }
         assert!(registry
             .all_definitions()

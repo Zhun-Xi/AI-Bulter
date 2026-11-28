@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 11;
+pub const LATEST_SCHEMA_VERSION: i32 = 12;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -39,6 +39,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
         include_str!("../../migrations/0010_memory_history_events.sql"),
     ),
     (11, include_str!("../../migrations/0011_api_format.sql")),
+    (
+        12,
+        include_str!("../../migrations/0012_schedule.sql"),
+    ),
 ];
 
 /// 幂等迁移：已执行过的版本会跳过。
@@ -177,6 +181,47 @@ mod tests {
                     |row| row.get(0),
                 )?;
                 assert_eq!(delete_rule, 0, "delete_memory 不应预置审批规则");
+
+                // 0012：日程表与索引。
+                assert!(table_exists(conn, "schedules"), "表 schedules 不存在");
+                for index in ["idx_schedules_kind", "idx_schedules_start"] {
+                    assert!(index_exists(conn, index), "索引 {index} 不存在");
+                }
+
+                // 内置日程随迁移预置且默认启用；除 delete_schedule 外 5 条 allow。
+                let (name, transport_json, enabled, is_builtin): (String, String, i64, i64) = conn
+                    .query_row(
+                        "SELECT name, transport_json, enabled, is_builtin \
+                         FROM mcp_servers WHERE id = 'builtin-schedule'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )?;
+                assert_eq!(name, "内置日程");
+                assert_eq!(
+                    transport_json,
+                    "{\"kind\":\"builtin\",\"provider\":\"schedule\"}"
+                );
+                assert_eq!(enabled, 1, "内置日程默认应启用");
+                assert_eq!(is_builtin, 1);
+                let schedule_allowed: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM tool_approval_rules \
+                     WHERE policy = 'allow' AND model_name IN ( \
+                         'builtin-schedule__search_schedules', \
+                         'builtin-schedule__list_schedule_occurrences', \
+                         'builtin-schedule__add_schedule', \
+                         'builtin-schedule__update_schedule', \
+                         'builtin-schedule__set_schedule_status')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(schedule_allowed, 5, "应有 5 条日程工具审批规则");
+                let schedule_delete_rule: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM tool_approval_rules \
+                     WHERE model_name = 'builtin-schedule__delete_schedule'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(schedule_delete_rule, 0, "delete_schedule 不应预置审批规则");
 
                 // 旧配置行拿到新列的默认上下文窗口。
                 conn.execute(

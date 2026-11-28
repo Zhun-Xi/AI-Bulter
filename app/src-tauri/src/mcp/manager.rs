@@ -215,6 +215,9 @@ fn builtin_tools(provider: &str) -> AppResult<Vec<McpToolInfo>> {
     if provider == crate::memory::builtin_mcp::PROVIDER {
         return Ok(crate::memory::builtin_mcp::tool_infos());
     }
+    if provider == crate::schedule::builtin_mcp::PROVIDER {
+        return Ok(crate::schedule::builtin_mcp::tool_infos());
+    }
     if provider == builtin_echo::PROVIDER {
         return Ok(vec![builtin_echo::tool_info()]);
     }
@@ -227,6 +230,11 @@ fn call_builtin(provider: &str, tool_name: &str, arguments: &Value) -> AppResult
     if provider == crate::memory::builtin_mcp::PROVIDER {
         return Err(AppError::Mcp(
             "内置记忆工具需通过 Agent 工具执行器调用".into(),
+        ));
+    }
+    if provider == crate::schedule::builtin_mcp::PROVIDER {
+        return Err(AppError::Mcp(
+            "内置日程工具需通过 Agent 工具执行器调用".into(),
         ));
     }
     if provider != builtin_echo::PROVIDER {

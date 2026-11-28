@@ -72,6 +72,23 @@ pub async fn execute_tool(
         };
     }
 
+    if server_id == crate::schedule::BUILTIN_SCHEDULE_SERVER_ID {
+        // 内置日程在进程内执行，不经过 MCP 连接；删除时凭 data_dir 清理附件目录。
+        let db = &state.db;
+        let data_dir = &state.data_dir;
+        let outcome = tokio::time::timeout(TOOL_TIMEOUT, async {
+            crate::schedule::builtin_mcp::execute(db, data_dir, &tool_name, &arguments)
+        })
+        .await;
+        return match outcome {
+            Ok(Ok(text)) => ToolCallResult::success(truncate_tool_result(text)),
+            Ok(Err(message)) => ToolCallResult::failure(format!("工具执行失败: {message}")),
+            Err(_) => {
+                ToolCallResult::failure(format!("工具执行超时（{} 秒）", TOOL_TIMEOUT.as_secs()))
+            }
+        };
+    }
+
     let outcome = tokio::time::timeout(
         TOOL_TIMEOUT,
         state.mcp.call_tool(&row, &tool_name, arguments),

@@ -6,6 +6,7 @@ pub mod document;
 pub mod mcp;
 pub mod memory;
 pub mod model_config;
+pub mod schedule;
 pub mod streaming;
 
 use crate::AppState;
