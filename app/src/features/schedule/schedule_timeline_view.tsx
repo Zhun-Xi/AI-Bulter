@@ -1,0 +1,506 @@
+import { useEffect, useMemo, useRef } from "react";
+import { Bell } from "lucide-react";
+import { cn } from "@/shared/lib/cn";
+import { useBreakpoint } from "@/shared/lib/use_breakpoint";
+import type { ScheduleOccurrence } from "@/types/domain";
+import { SCHEDULE_KIND_STYLES, format_clock, weekday_label } from "./schedule_format";
+
+const START_HOUR = 0;
+const END_HOUR = 24;
+const HOUR_HEIGHT_PX = 56;
+const TIMELINE_HEIGHT_PX = (END_HOUR - START_HOUR) * HOUR_HEIGHT_PX;
+const HOURS = Array.from({ length: END_HOUR - START_HOUR }, (_, index) => START_HOUR + index);
+const MIN_BLOCK_HEIGHT_PX = 30;
+
+/** 与窗口相交、带展开列信息的条目。 */
+interface BlockItem {
+  occurrence: ScheduleOccurrence;
+  top: number;
+  height: number;
+  column: number;
+  columns: number;
+}
+
+/** 提醒时间点标记。 */
+interface MarkerItem {
+  occurrence: ScheduleOccurrence;
+  top: number;
+  column: number;
+  columns: number;
+}
+
+export interface ScheduleTimelineViewProps {
+  date: Date;
+  occurrences: ScheduleOccurrence[];
+  on_open: (occurrence: ScheduleOccurrence) => void;
+  on_toggle: (occurrence: ScheduleOccurrence) => void;
+}
+
+export function ScheduleTimelineView({
+  date,
+  occurrences,
+  on_open,
+  on_toggle,
+}: ScheduleTimelineViewProps) {
+  const breakpoint = useBreakpoint();
+  const scroll_ref = useRef<HTMLDivElement>(null);
+  const is_narrow = breakpoint === "narrow";
+
+  const now = Date.now();
+  const day_start = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const day_end = day_start + 86_400_000;
+  const now_minutes = new Date().getHours() * 60 + new Date().getMinutes();
+  const now_top = (now_minutes / 60) * HOUR_HEIGHT_PX;
+
+  // 挂载后滚动到当前时刻附近，避免用户从午夜开始翻。
+  useEffect(() => {
+    const container = scroll_ref.current;
+    if (!container) {
+      return;
+    }
+    const target = Math.max(0, now_top - 160);
+    container.scrollTo({ top: target });
+    // 仅在进入页面/换天时滚动一次。
+  }, [date]);
+
+  const { blocks, markers } = useMemo(
+    () => layout_occurrences(occurrences, day_start, day_end),
+    [occurrences, day_start, day_end],
+  );
+
+  const day_title = `${date.getMonth() + 1}月${date.getDate()}日 周${weekday_label(date)}`;
+
+  if (is_narrow) {
+    return (
+      <section className="overflow-hidden rounded-panel border border-line bg-bg shadow-card">
+        <TimelineHeader title={day_title} subtitle="按小时排列" />
+        <NarrowTimeline
+          blocks={blocks}
+          markers={markers}
+          now_minutes={now_minutes}
+          on_open={on_open}
+        />
+      </section>
+    );
+  }
+
+  return (
+    <section className="overflow-hidden rounded-panel border border-line bg-bg shadow-card">
+      <TimelineHeader title={day_title} subtitle="00:00–24:00 · 重叠日程自动分列" />
+      <div ref={scroll_ref} className="max-h-[calc(100vh-260px)] overflow-y-auto">
+        <div className="flex p-3 md:p-4">
+          <div className="relative w-14 shrink-0" style={{ height: TIMELINE_HEIGHT_PX }}>
+            {HOURS.map((hour) => (
+              <span
+                key={hour}
+                className="absolute right-2 -translate-y-1/2"
+                style={{ top: hour * HOUR_HEIGHT_PX }}
+              >
+                <span className="inline-flex rounded-full bg-canvas px-1.5 text-[10.5px] leading-5 text-muted">
+                  {String(hour).padStart(2, "0")}:00
+                </span>
+              </span>
+            ))}
+          </div>
+          <div
+            className="relative flex-1 border-l border-line"
+            style={{ height: TIMELINE_HEIGHT_PX }}
+          >
+            {HOURS.map((hour) => (
+              <div
+                key={hour}
+                className="absolute inset-x-0 border-t border-line/70"
+                style={{ top: hour * HOUR_HEIGHT_PX }}
+              />
+            ))}
+
+            {blocks.map((block) => (
+              <div
+                key={block.occurrence.occurrenceId}
+                className="absolute px-1"
+                style={{
+                  top: block.top,
+                  height: block.height,
+                  left: `${(block.column / block.columns) * 100}%`,
+                  width: `${(1 / block.columns) * 100}%`,
+                }}
+              >
+                <ScheduleBlockCard
+                  occurrence={block.occurrence}
+                  on_open={on_open}
+                  on_toggle={on_toggle}
+                />
+              </div>
+            ))}
+
+            {markers.map((marker) => (
+              <div
+                key={marker.occurrence.occurrenceId}
+                className="absolute px-1"
+                style={{
+                  top: marker.top,
+                  left: `${(marker.column / marker.columns) * 100}%`,
+                  width: `${(1 / marker.columns) * 100}%`,
+                }}
+              >
+                <ReminderMarker occurrence={marker.occurrence} on_open={on_open} />
+              </div>
+            ))}
+
+            {now_top >= 0 && now_top <= TIMELINE_HEIGHT_PX ? (
+              <div
+                className="pointer-events-none absolute inset-x-0 z-10"
+                style={{ top: now_top }}
+              >
+                <div className="relative h-px bg-fg/40">
+                  <span className="absolute -top-2 right-0 rounded-full bg-canvas px-2 text-[10px] leading-4 text-muted">
+                    现在 {format_clock(now)}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function TimelineHeader({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 px-4 py-3">
+      <div>
+        <h2 className="text-[15px] font-medium tracking-[-0.01em] text-fg">{title}</h2>
+        <p className="text-[11.5px] text-muted">{subtitle}</p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 区间图着色：把时间重叠的条目分到不同列。
+ * 事件/待办窗口进入 blocks；提醒进入 markers（点标记）。
+ */
+function layout_occurrences(
+  occurrences: ScheduleOccurrence[],
+  day_start: number,
+  day_end: number,
+): { blocks: BlockItem[]; markers: MarkerItem[] } {
+  const blocks: BlockItem[] = [];
+  const reminders: ScheduleOccurrence[] = [];
+
+  for (const occurrence of occurrences) {
+    const start = Math.max(occurrence.startAt, day_start);
+    const raw_end = occurrence.endAt ?? day_end;
+    const end = Math.min(raw_end, day_end);
+    if (start >= end && occurrence.kind !== "reminder") {
+      continue;
+    }
+    if (occurrence.kind === "reminder") {
+      if (occurrence.startAt < day_start || occurrence.startAt > day_end) {
+        continue;
+      }
+      reminders.push(occurrence);
+      continue;
+    }
+    const top = ((start - day_start) / 86_400_000) * 24 * HOUR_HEIGHT_PX;
+    const height = Math.max(((end - start) / 86_400_000) * 24 * HOUR_HEIGHT_PX, MIN_BLOCK_HEIGHT_PX);
+    blocks.push({
+      occurrence,
+      top,
+      height,
+      column: 0,
+      columns: 1,
+    });
+  }
+
+  assign_columns(blocks);
+  const markers = assign_marker_columns(reminders, day_start);
+  return { blocks, markers };
+}
+
+/** 贪心分列：按开始时间排序，重叠的依次放进新列。 */
+function assign_columns(blocks: BlockItem[]): void {
+  const sorted = [...blocks].sort((left, right) => left.top - right.top || right.height - left.height);
+  const cluster: BlockItem[] = [];
+  const flush = (): void => {
+    if (cluster.length === 0) {
+      return;
+    }
+    const column_ends: number[] = [];
+    for (const block of cluster) {
+      let placed = false;
+      for (let index = 0; index < column_ends.length; index += 1) {
+        if (block.top >= column_ends[index] - 2) {
+          block.column = index;
+          column_ends[index] = block.top + block.height;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        block.column = column_ends.length;
+        column_ends.push(block.top + block.height);
+      }
+    }
+    const columns = column_ends.length;
+    for (const block of cluster) {
+      block.columns = columns;
+    }
+    cluster.length = 0;
+  };
+  let cluster_end = -1;
+  for (const block of sorted) {
+    if (cluster.length > 0 && block.top >= cluster_end - 2) {
+      flush();
+      cluster_end = -1;
+    }
+    cluster.push(block);
+    cluster_end = Math.max(cluster_end, block.top + block.height);
+  }
+  flush();
+}
+
+/** 提醒标记分列：同一时刻附近的提醒横向错开。 */
+function assign_marker_columns(reminders: ScheduleOccurrence[], day_start: number): MarkerItem[] {
+  const sorted = [...reminders].sort((left, right) => left.startAt - right.startAt);
+  const markers: MarkerItem[] = [];
+  let cluster: ScheduleOccurrence[] = [];
+  const flush = (): void => {
+    if (cluster.length === 0) {
+      return;
+    }
+    cluster.forEach((occurrence, index) => {
+      const top = ((occurrence.startAt - day_start) / 86_400_000) * 24 * HOUR_HEIGHT_PX
+        + index * 24;
+      markers.push({ occurrence, top, column: 0, columns: 1 });
+    });
+    cluster = [];
+  };
+  let cluster_start = -1;
+  for (const occurrence of sorted) {
+    if (cluster.length > 0 && occurrence.startAt - cluster_start > 15 * 60_000) {
+      flush();
+      cluster_start = -1;
+    }
+    if (cluster.length === 0) {
+      cluster_start = occurrence.startAt;
+    }
+    cluster.push(occurrence);
+  }
+  flush();
+  return markers;
+}
+
+function NarrowTimeline({
+  blocks,
+  markers,
+  now_minutes,
+  on_open,
+}: {
+  blocks: BlockItem[];
+  markers: MarkerItem[];
+  now_minutes: number;
+  on_open: (occurrence: ScheduleOccurrence) => void;
+}) {
+  interface HourRow {
+    hour: number;
+    blocks: BlockItem[];
+    markers: MarkerItem[];
+  }
+  const rows: HourRow[] = HOURS.map((hour) => ({
+    hour,
+    blocks: [],
+    markers: [],
+  }));
+  for (const block of blocks) {
+    const hour = Math.floor(block.top / HOUR_HEIGHT_PX);
+    rows[Math.min(hour, rows.length - 1)]?.blocks.push(block);
+  }
+  for (const marker of markers) {
+    const hour = Math.floor(marker.top / HOUR_HEIGHT_PX);
+    rows[Math.min(hour, rows.length - 1)]?.markers.push(marker);
+  }
+  const now_row_hour = Math.min(Math.floor(now_minutes / 60), END_HOUR - 1);
+
+  return (
+    <div className="flex flex-col p-3 md:p-4">
+      {rows.map((row) => (
+        <div
+          key={row.hour}
+          className="flex min-h-8 gap-3 border-b border-line/60 py-1.5 last:border-b-0"
+        >
+          <span className="w-12 shrink-0 pt-0.5">
+            <span className="inline-flex rounded-full bg-canvas px-1.5 text-[10.5px] leading-5 text-muted">
+              {String(row.hour).padStart(2, "0")}:00
+            </span>
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            {row.hour === now_row_hour ? (
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 rounded-full bg-canvas px-2 text-[10px] leading-4 text-muted">
+                  现在 {format_clock(Date.now())}
+                </span>
+                <span className="h-px flex-1 bg-fg/40" />
+              </div>
+            ) : null}
+            {row.blocks.map((block) => (
+              <ScheduleBlockCard
+                key={block.occurrence.occurrenceId}
+                occurrence={block.occurrence}
+                on_open={on_open}
+                on_toggle={() => {}}
+              />
+            ))}
+            {row.markers.map((marker) => (
+              <ReminderMarker
+                key={marker.occurrence.occurrenceId}
+                occurrence={marker.occurrence}
+                on_open={on_open}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 时间轴上的日程块：事件/待办窗口。 */
+function ScheduleBlockCard({
+  occurrence,
+  on_open,
+  on_toggle,
+}: {
+  occurrence: ScheduleOccurrence;
+  on_open: (occurrence: ScheduleOccurrence) => void;
+  on_toggle: (occurrence: ScheduleOccurrence) => void;
+}) {
+  const style = SCHEDULE_KIND_STYLES[occurrence.kind];
+  const is_done = occurrence.status === "done";
+  const is_overdue = occurrence.status === "overdue";
+  const time_text = describe_time(occurrence);
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => on_open(occurrence)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          on_open(occurrence);
+        }
+      }}
+      className={cn(
+        "relative h-full cursor-pointer overflow-hidden rounded-card border bg-canvas/60 py-1.5 pl-3.5 pr-2.5",
+        "transition-[border-color,background-color] hover:border-line-strong hover:bg-canvas",
+        is_overdue ? "border-danger/40" : "border-line",
+        is_done && "opacity-60",
+      )}
+    >
+      <span className={cn("absolute inset-y-0 left-0 w-[3px]", style.bar_class)} />
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "shrink-0 rounded-full border px-2 text-[10.5px] leading-5",
+            style.tag_class,
+          )}
+        >
+          {style.label}
+        </span>
+        <span
+          className={cn(
+            "truncate text-[12px] font-medium",
+            is_done ? "text-muted line-through" : "text-fg",
+          )}
+        >
+          {occurrence.title}
+        </span>
+        {occurrence.kind === "todo" ? (
+          <button
+            type="button"
+            aria-label={is_done ? "标记未完成" : "标记完成"}
+            onClick={(event) => {
+              event.stopPropagation();
+              on_toggle(occurrence);
+            }}
+            className={cn(
+              "ml-auto flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px]",
+              is_done ? "border-line-strong bg-fg text-bg" : "border-line hover:border-line-strong",
+            )}
+          >
+            {is_done ? "✓" : ""}
+          </button>
+        ) : null}
+      </div>
+      <p className={cn("truncate text-[11px]", is_overdue ? "text-danger" : "text-muted")}>
+        {time_text}
+        {occurrence.subtasksTotal > 0
+          ? ` · 子任务 ${occurrence.subtasksDone}/${occurrence.subtasksTotal}`
+          : ""}
+        {occurrence.isRecurring ? " · 重复" : ""}
+      </p>
+      {occurrence.extraReminderTimes.length > 0 ? (
+        <p className="truncate text-[10.5px] text-[#8a6a2f]">
+          <Bell size={10} className="mr-1 inline" />
+          附加提醒 {occurrence.extraReminderTimes.map(format_clock).join("、")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** 时间轴上的提醒点标记。 */
+function ReminderMarker({
+  occurrence,
+  on_open,
+}: {
+  occurrence: ScheduleOccurrence;
+  on_open: (occurrence: ScheduleOccurrence) => void;
+}) {
+  const style = SCHEDULE_KIND_STYLES.reminder;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => on_open(occurrence)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          on_open(occurrence);
+        }
+      }}
+      className={cn(
+        "flex cursor-pointer items-center gap-1.5 rounded-card border py-1 pl-2.5 pr-2",
+        style.tag_class,
+        "bg-canvas/70 hover:bg-canvas",
+      )}
+    >
+      <Bell size={12} className="shrink-0" />
+      <span className="truncate text-[12px] font-medium">{occurrence.title}</span>
+      <span className="shrink-0 text-[10.5px] text-muted">{format_clock(occurrence.startAt)}</span>
+      {occurrence.reminderMethods.length > 0 ? (
+        <span className="shrink-0 text-[10px] text-muted">
+          {occurrence.reminderMethods
+            .map((method) => (method === "alarm" ? "闹钟" : "弹窗"))
+            .join("/")}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function describe_time(occurrence: ScheduleOccurrence): string {
+  const start = format_clock(occurrence.startAt);
+  if (occurrence.kind === "reminder") {
+    return start;
+  }
+  if (occurrence.endAt === null) {
+    return `${start} 起 · 无截止`;
+  }
+  const end_date = new Date(occurrence.endAt);
+  const start_date = new Date(occurrence.startAt);
+  const same_day = start_date.toDateString() === end_date.toDateString();
+  return same_day
+    ? `${start}–${format_clock(occurrence.endAt)}`
+    : `${start} – ${end_date.getMonth() + 1}/${end_date.getDate()} ${format_clock(occurrence.endAt)}`;
+}

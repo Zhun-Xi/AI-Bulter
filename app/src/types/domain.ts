@@ -486,3 +486,141 @@ export interface MemorySearchResult {
   /** 过门控后的真实命中数；`items` 已按 limit 截断。 */
   total: number;
 }
+
+// ---------------------------------------------------------------------------
+// 日程：待办(todo) / 提醒(reminder) / 事件(event)，与后端 schedule DTO 一一对应。
+// ---------------------------------------------------------------------------
+
+export type ScheduleKind = "todo" | "reminder" | "event";
+
+/** 基础状态；「已逾期」由后端派生为 occurrence 状态，不在此列。 */
+export type TodoStatus = "open" | "done";
+
+/** 展开后的单次状态：逾期按「该次已结束且未完成」派生。 */
+export type OccurrenceStatus = "open" | "done" | "overdue";
+
+export type TriggerDateKind =
+  | "absolute"
+  | "every_day"
+  | "weekday"
+  | "day_of_month"
+  | "month_day";
+
+export type ReminderMethod = "alarm" | "popup";
+
+export type RepeatKind = "daily" | "weekly" | "monthly" | "custom";
+
+export type RepeatUnit = "day" | "week" | "month";
+
+/** 重复的结束条件。 */
+export type RepeatEnd =
+  | { kind: "never" }
+  | { kind: "count"; count: number }
+  | { kind: "until"; date: string };
+
+/** 重复规则：库里只存一条，查询时动态展开。 */
+export interface RepeatRule {
+  kind: RepeatKind;
+  /** 仅 kind=custom 时使用。 */
+  unit?: RepeatUnit;
+  /** 仅 kind=custom 时使用，>=1。 */
+  interval?: number;
+  end: RepeatEnd;
+}
+
+/** 提醒触发时间：日期段 + 时刻两段保存。 */
+export interface TriggerSpec {
+  dateKind: TriggerDateKind;
+  /** absolute: 'YYYY-MM-DD'；weekday: '1'-'7'（周一~周日）；day_of_month: '1'-'31'；month_day: 'MM-DD'；every_day: 空串。 */
+  dateValue: string;
+  /** 'HH:MM:SS'。 */
+  timeOfDay: string;
+}
+
+export interface SubTask {
+  id: string;
+  title: string;
+  note: string;
+  done: boolean;
+}
+
+/** 新建/更新时提交的子任务；id 缺省时由服务端生成。 */
+export interface SubTaskInput {
+  id?: string | null;
+  title: string;
+  note?: string | null;
+}
+
+/** 附加提醒：内联在待办/事件上，字段同提醒但无标题；以父日程边界硬截止。 */
+export interface ExtraReminder {
+  trigger: TriggerSpec;
+  methods: ReminderMethod[];
+  repeatRule?: RepeatRule | null;
+}
+
+export interface ScheduleAttachment {
+  id: string;
+  name: string;
+  size: number;
+  /** 数据目录 raw/schedules/<日程id>/ 下的文件名。 */
+  storedName: string;
+  addedAt: number;
+}
+
+/** 一条日程的权威记录。 */
+export interface ScheduleRecord {
+  id: string;
+  kind: ScheduleKind;
+  title: string;
+  detail: string;
+  startAt: number | null;
+  endAt: number | null;
+  trigger: TriggerSpec | null;
+  repeatRule: RepeatRule | null;
+  reminderMethods: ReminderMethod[];
+  status: TodoStatus;
+  subtasks: SubTask[];
+  /** key 为该次开始的毫秒字符串；仅重复待办使用。 */
+  occurrenceOverrides: Record<string, boolean>;
+  extraReminder: ExtraReminder | null;
+  attachments: ScheduleAttachment[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 展开后的单次日程，供时间轴/列表渲染。 */
+export interface ScheduleOccurrence {
+  /** '<日程id>:<该次开始毫秒>'。 */
+  occurrenceId: string;
+  scheduleId: string;
+  kind: ScheduleKind;
+  title: string;
+  startAt: number;
+  endAt: number | null;
+  status: OccurrenceStatus;
+  subtasksTotal: number;
+  subtasksDone: number;
+  reminderMethods: ReminderMethod[];
+  /** 附加提醒在本次日程窗口内的触发时刻。 */
+  extraReminderTimes: number[];
+  isRecurring: boolean;
+}
+
+/** 新建/更新日程的统一入参；更新为整体替换（附件与按次状态不受影响）。 */
+export interface ScheduleInput {
+  kind: ScheduleKind;
+  title: string;
+  detail?: string | null;
+  startAt?: number | null;
+  endAt?: number | null;
+  trigger?: TriggerSpec | null;
+  repeatRule?: RepeatRule | null;
+  reminderMethods?: ReminderMethod[] | null;
+  subtasks?: SubTaskInput[] | null;
+  extraReminder?: ExtraReminder | null;
+}
+
+export interface DeleteScheduleResult {
+  id: string;
+  title: string;
+}

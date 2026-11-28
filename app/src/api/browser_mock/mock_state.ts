@@ -14,6 +14,7 @@ import type {
   ModelReasoningDialect,
   ModelReasoningEffort,
   ModelSetting,
+  ScheduleRecord,
   ToolApprovalDecision,
   ToolApprovalRequest,
 } from "@/types/domain";
@@ -25,6 +26,8 @@ export const BUILTIN_ECHO_SERVER_ID = "builtin-echo";
 export const BUILTIN_ECHO_SERVER_NAME = "内置 Echo（联调）";
 export const BUILTIN_MEMORY_SERVER_ID = "builtin-memory";
 export const BUILTIN_MEMORY_SERVER_NAME = "内置记忆库";
+export const BUILTIN_SCHEDULE_SERVER_ID = "builtin-schedule";
+export const BUILTIN_SCHEDULE_SERVER_NAME = "内置日程";
 
 export type MockArgs = Record<string, unknown>;
 export type MockHandler = (args: MockArgs) => unknown;
@@ -76,12 +79,13 @@ export interface MockMemoryEvidenceCleanup {
 }
 
 interface MockDatabase {
-  version: 3;
+  version: 4;
   conversations: MockConversationRecord[];
   folders: ConversationFolder[];
   model_configs: ModelConfigView[];
   mcp_servers: McpServerView[];
   tool_approval_rules: Record<string, MockToolApprovalPolicy>;
+  schedules: ScheduleRecord[];
   memories: MemoryRecord[];
   memory_evidence: MockMemoryEvidence[];
   memory_evidence_link: MockMemoryEvidenceLink[];
@@ -158,6 +162,19 @@ export function createBuiltinMemoryServer(now = Date.now()): McpServerView {
   };
 }
 
+/** 与后端 `0012_schedule.sql` 一致：内置日程随迁移预置且默认启用。 */
+export function createBuiltinScheduleServer(now = Date.now()): McpServerView {
+  return {
+    id: BUILTIN_SCHEDULE_SERVER_ID,
+    name: BUILTIN_SCHEDULE_SERVER_NAME,
+    transport: { kind: "builtin", provider: "schedule" },
+    enabled: true,
+    isBuiltin: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 /** `delete_memory` 强制逐次审批，不预置规则。 */
 const BUILTIN_MEMORY_ALLOW_TOOLS = [
   "search_memory",
@@ -174,6 +191,30 @@ function ensureBuiltinMemoryApprovalRules(
   let changed = false;
   for (const tool of BUILTIN_MEMORY_ALLOW_TOOLS) {
     const key = `${BUILTIN_MEMORY_SERVER_ID}__${tool}`;
+    if (!(key in rules)) {
+      rules[key] = "allow";
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** `delete_schedule` 强制逐次审批，不预置规则；与后端 `0012_schedule.sql` 一致。 */
+const BUILTIN_SCHEDULE_ALLOW_TOOLS = [
+  "search_schedules",
+  "list_schedule_occurrences",
+  "add_schedule",
+  "update_schedule",
+  "set_schedule_status",
+] as const;
+
+/** 补齐内置日程的 5 条默认放行规则；已有规则保持不变。 */
+function ensureBuiltinScheduleApprovalRules(
+  rules: Record<string, MockToolApprovalPolicy>,
+): boolean {
+  let changed = false;
+  for (const tool of BUILTIN_SCHEDULE_ALLOW_TOOLS) {
+    const key = `${BUILTIN_SCHEDULE_SERVER_ID}__${tool}`;
     if (!(key in rules)) {
       rules[key] = "allow";
       changed = true;
@@ -221,7 +262,7 @@ function buildSeedDatabase(): MockDatabase {
     parentId: question_node.id,
     role: "assistant",
     content:
-      "AI-Bulter 是一个以对话为核心的个人助手：会话以节点树保存，任意一条消息都能编辑或重新生成；内置记忆库可以让 AI 在对话中记住你的偏好与事实，日程与外部渠道仍在规划中。",
+      "AI-Bulter 是一个以对话为核心的个人助手：会话以节点树保存，任意一条消息都能编辑或重新生成；内置记忆库可以让 AI 在对话中记住你的偏好与事实，内置日程可以让 AI 直接帮你安排待办、提醒与事件。",
     reasoningContent: "",
     status: "complete",
     errorMessage: null,
@@ -257,14 +298,20 @@ function buildSeedDatabase(): MockDatabase {
 
   const tool_approval_rules: Record<string, MockToolApprovalPolicy> = {};
   ensureBuiltinMemoryApprovalRules(tool_approval_rules);
+  ensureBuiltinScheduleApprovalRules(tool_approval_rules);
 
   return {
-    version: 3,
+    version: 4,
     conversations: [first_conversation],
     folders: [],
     model_configs: [],
-    mcp_servers: [createBuiltinEchoServer(now), createBuiltinMemoryServer(now)],
+    mcp_servers: [
+      createBuiltinEchoServer(now),
+      createBuiltinMemoryServer(now),
+      createBuiltinScheduleServer(now),
+    ],
     tool_approval_rules,
+    schedules: [],
     memories: [],
     memory_evidence: [],
     memory_evidence_link: [],
@@ -395,7 +442,7 @@ function readStoredDatabase(): MockDatabase | null {
     const parsed = JSON.parse(raw) as Partial<MockDatabase>;
     const raw_version = (parsed as { version?: unknown }).version;
     if (
-      (raw_version !== 1 && raw_version !== 2 && raw_version !== 3) ||
+      (raw_version !== 1 && raw_version !== 2 && raw_version !== 3 && raw_version !== 4) ||
       !Array.isArray(parsed.conversations) ||
       !Array.isArray(parsed.model_configs)
     ) {
@@ -431,8 +478,9 @@ function readStoredDatabase(): MockDatabase | null {
       typeof parsed.memory_settings?.autoRecallEnabled === "boolean" &&
       isEvidencePolicy(parsed.memory_settings?.evidencePolicy);
     const needs_defaults =
-      raw_version !== 3 ||
+      raw_version !== 4 ||
       !memory_fields_present ||
+      !Array.isArray(parsed.schedules) ||
       !Array.isArray(parsed.mcp_servers) ||
       !parsed.tool_approval_rules ||
       model_configs_need_defaults;
@@ -456,12 +504,13 @@ function readStoredDatabase(): MockDatabase | null {
         : "all",
     };
     const database: MockDatabase = {
-      version: 3,
+      version: 4,
       conversations,
       folders: Array.isArray(parsed.folders) ? parsed.folders : [],
       model_configs,
       mcp_servers: Array.isArray(parsed.mcp_servers) ? parsed.mcp_servers : [],
       tool_approval_rules: sanitizeApprovalRules(parsed.tool_approval_rules),
+      schedules: Array.isArray(parsed.schedules) ? parsed.schedules : [],
       memories: (Array.isArray(parsed.memories) ? parsed.memories : []).map(
         normalizeMemoryRecord,
       ),
@@ -515,11 +564,12 @@ export function loadMockDatabase(): MockDatabase {
 }
 
 /**
- * 载入本地数据时做四件事：
+ * 载入本地数据时做五件事：
  * 1. 丢弃没有任何节点的空会话（空会话不应落库）；
  * 2. 把上次刷新/关闭时残留的流式节点标记为中断，工具调用同步标记为取消；
- * 3. 补齐内置 Echo 与内置记忆库条目，保证任一版本数据都有与后端一致的预置项；
- * 4. 补齐内置记忆库的 5 条默认放行审批规则（不覆盖用户已有的 deny）。
+ * 3. 补齐内置 Echo / 内置记忆库 / 内置日程条目，保证任一版本数据都有与后端一致的预置项；
+ * 4. 补齐内置记忆库与内置日程的默认放行审批规则（不覆盖用户已有的 deny）；
+ * 5. 旧版本数据补齐 schedules 空集合。
  */
 function repairStoredDatabase(database: MockDatabase): MockDatabase {
   let changed = false;
@@ -565,12 +615,27 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
     mcp_servers = [...mcp_servers, createBuiltinMemoryServer()];
     changed = true;
   }
+  if (!mcp_servers.some((server) => server.id === BUILTIN_SCHEDULE_SERVER_ID)) {
+    mcp_servers = [...mcp_servers, createBuiltinScheduleServer()];
+    changed = true;
+  }
   if (ensureBuiltinMemoryApprovalRules(database.tool_approval_rules)) {
+    changed = true;
+  }
+  if (ensureBuiltinScheduleApprovalRules(database.tool_approval_rules)) {
+    changed = true;
+  }
+  if (!Array.isArray(database.schedules)) {
     changed = true;
   }
 
   if (changed) {
-    const repaired: MockDatabase = { ...database, conversations, mcp_servers };
+    const repaired: MockDatabase = {
+      ...database,
+      conversations,
+      mcp_servers,
+      schedules: Array.isArray(database.schedules) ? database.schedules : [],
+    };
     writeStoredDatabase(repaired);
     return repaired;
   }
