@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Brain, ChevronRight, FileText, RefreshCw } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, FileText, RefreshCw, Wrench } from "lucide-react";
 import type {
   ConversationNode,
   ToolApprovalDecision,
@@ -69,6 +69,15 @@ export function MessageItem({
             text={node.reasoningContent}
             is_streaming={is_streaming}
             default_open={is_reasoning_only_stop}
+          />
+        ) : null}
+        {node.toolCalls.length > 0 ? (
+          <ToolCallsGroup
+            tool_calls={node.toolCalls}
+            is_node_streaming={is_streaming}
+            is_generating={is_generating}
+            pending_approval={pending_approval}
+            on_resolve_approval={on_resolve_approval}
           />
         ) : null}
         <div
@@ -140,25 +149,6 @@ export function MessageItem({
           </div>
         ) : null}
 
-        {node.toolCalls.map((tool_call) => (
-          // data 属性供 MessageList 定位审批卡并滚动到完整可见。
-          <div key={tool_call.id} data-tool-call-id={tool_call.id}>
-            <ToolCallCard
-              tool_call={tool_call}
-              on_resolve_approval={
-                pending_approval?.toolCallId === tool_call.id
-                  ? on_resolve_approval
-                  : undefined
-              }
-              approval_summary={
-                pending_approval?.toolCallId === tool_call.id
-                  ? pending_approval?.summary ?? null
-                  : null
-              }
-            />
-          </div>
-        ))}
-
         <div
           className={cn(
             "flex min-h-6 flex-wrap items-center gap-1.5",
@@ -186,6 +176,107 @@ export function MessageItem({
           />
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * 一条消息里的连续工具调用组。
+ *
+ * 生成过程中保持展开（实时看每个工具的执行状态）；回答结束后自动折叠成
+ * 一行摘要，用户点击摘要可随时展开/收起。有正在执行或待审批的调用时强制展开，
+ * 避免审批入口被折进摘要里。
+ */
+function ToolCallsGroup({
+  tool_calls,
+  is_node_streaming,
+  is_generating,
+  pending_approval,
+  on_resolve_approval,
+}: {
+  tool_calls: ConversationNode["toolCalls"];
+  is_node_streaming: boolean;
+  is_generating: boolean;
+  pending_approval: ToolApprovalRequest | null;
+  on_resolve_approval: (decision: ToolApprovalDecision) => Promise<boolean>;
+}) {
+  const has_active_call = tool_calls.some(
+    (tool_call) => tool_call.status === "running" || tool_call.status === "awaiting_approval",
+  );
+  const [expanded, setExpanded] = useState(
+    is_node_streaming || is_generating || has_active_call,
+  );
+  const error_count = tool_calls.filter((tool_call) => tool_call.status === "error").length;
+
+  // 回答结束（节点流式结束、无活跃调用、无待审批）时自动折叠；
+  // 出现待审批卡则立刻展开，保证审批入口可见。
+  useEffect(() => {
+    if (has_active_call || pending_approval) {
+      setExpanded(true);
+      return;
+    }
+    if (!is_node_streaming && !is_generating) {
+      setExpanded(false);
+    }
+  }, [has_active_call, pending_approval, is_node_streaming, is_generating]);
+
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        aria-expanded={false}
+        onClick={() => setExpanded(true)}
+        className={cn(
+          "flex items-center gap-1.5 self-start rounded-control border border-line bg-canvas px-2.5 py-1.5",
+          "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
+        )}
+      >
+        <Wrench size={12} className="shrink-0" />
+        <span>
+          {tool_calls.length} 次工具调用
+          {error_count > 0 ? <span className="text-danger"> · {error_count} 个失败</span> : null}
+        </span>
+        <ChevronRight size={13} className="shrink-0" />
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button
+        type="button"
+        aria-expanded={true}
+        onClick={() => setExpanded(false)}
+        className={cn(
+          "flex items-center gap-1.5 self-start rounded-control border border-line bg-canvas px-2.5 py-1.5",
+          "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
+        )}
+      >
+        <Wrench size={12} className="shrink-0" />
+        <span>
+          {tool_calls.length} 次工具调用
+          {error_count > 0 ? <span className="text-danger"> · {error_count} 个失败</span> : null}
+        </span>
+        <ChevronDown size={13} className="shrink-0" />
+      </button>
+      {tool_calls.map((tool_call) => (
+        // data 属性供 MessageList 定位审批卡并滚动到完整可见。
+        <div key={tool_call.id} data-tool-call-id={tool_call.id}>
+          <ToolCallCard
+            tool_call={tool_call}
+            on_resolve_approval={
+              pending_approval?.toolCallId === tool_call.id
+                ? on_resolve_approval
+                : undefined
+            }
+            approval_summary={
+              pending_approval?.toolCallId === tool_call.id
+                ? pending_approval?.summary ?? null
+                : null
+            }
+          />
+        </div>
+      ))}
     </div>
   );
 }
