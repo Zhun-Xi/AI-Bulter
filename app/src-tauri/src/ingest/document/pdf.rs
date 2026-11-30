@@ -47,16 +47,27 @@ pub(crate) fn extract(path: &Path, format: DocumentFormat) -> AppResult<Document
 }
 
 /// 按页提取文本；加密或解析失败时返回可读错误，不返回部分结果。
+///
+/// `pdf-extract` 遇到不支持的中文 CMap 编码（如 `UniGB-UTF16-H`）会直接 panic，
+/// 因此这里必须独立捕获，否则异常会穿透到 tokio worker，被上层包装成不可读的
+/// 「文档提取线程异常终止」。
 fn extract_page_texts(bytes: &[u8]) -> AppResult<Vec<DocumentTextSection>> {
-    let pages = pdf_extract::extract_text_from_mem_by_pages(bytes).map_err(|err| {
-        let message = err.to_string();
-        let lowered = message.to_ascii_lowercase();
-        if lowered.contains("encrypt") || lowered.contains("password") {
-            AppError::Document("PDF 已加密，暂不支持".into())
-        } else {
-            AppError::Document(format!("PDF 文本提取失败: {message}"))
+    let extracted = catch_unwind(AssertUnwindSafe(|| {
+        pdf_extract::extract_text_from_mem_by_pages(bytes)
+    }));
+
+    let pages = match extracted {
+        Ok(Ok(pages)) => pages,
+        Ok(Err(err)) => {
+            let message = err.to_string();
+            let lowered = message.to_ascii_lowercase();
+            if lowered.contains("encrypt") || lowered.contains("password") {
+                return Err(AppError::Document("PDF 已加密，暂不支持".into()));
+            }
+            return Err(AppError::Document(format!("PDF 文本提取失败: {message}")));
         }
-    })?;
+        Err(payload) => return Err(AppError::Document(unsupported_pdf_encoding_message(&payload))),
+    };
 
     Ok(pages
         .into_iter()
@@ -67,6 +78,47 @@ fn extract_page_texts(bytes: &[u8]) -> AppResult<Vec<DocumentTextSection>> {
             text,
         })
         .collect())
+}
+
+/// 从 panic 载荷里取出可读原因，拼成面向用户的中文提示。
+///
+/// 常见载荷是 `unsupported encoding UniGB-UTF16-H`：把编码名原样保留，
+/// 便于用户对照与反馈；同时给出可执行建议（另存为 PDF/A 或换格式）。
+fn unsupported_pdf_encoding_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    let reason = panic_payload_text(payload.as_ref());
+    let encoding = extract_unsupported_encoding(&reason);
+    match encoding {
+        Some(encoding) => format!(
+            "该 PDF 使用了暂不支持的中文编码（{encoding}），请用其他阅读器另存为 PDF/A 或换用 docx 后重试"
+        ),
+        None => format!(
+            "该 PDF 的文本层无法解析（{reason}），请另存为 PDF/A 或换用 docx 后重试"
+        ),
+    }
+}
+
+/// 把 panic 载荷转成字符串；`&str` 与 `String` 是 pdf-extract 的两种常见形态。
+fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        return (*text).to_string();
+    }
+    if let Some(text) = payload.downcast_ref::<String>() {
+        return text.clone();
+    }
+    "未知原因".to_string()
+}
+
+/// 从 `unsupported encoding UniGB-UTF16-H` 这类消息里抽出编码名。
+fn extract_unsupported_encoding(reason: &str) -> Option<&str> {
+    const MARKER: &str = "unsupported encoding";
+    let index = reason.find(MARKER)? + MARKER.len();
+    let rest = reason[index..].trim();
+    let encoding = rest.split_whitespace().next()?;
+    if encoding.is_empty() {
+        None
+    } else {
+        Some(encoding)
+    }
 }
 
 /// 逐页渲染为 PNG；单页失败写 warning 并继续，全部失败时返回错误。
@@ -302,5 +354,40 @@ mod tests {
                 .any(|warning| warning.contains("仅渲染前 1 页")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn unsupported_encoding_is_mapped_to_readable_chinese_error() {
+        // 真实中文 PDF 会触发 pdf-extract 内部 panic（如 UniGB-UTF16-H）。
+        // 这里直接构造同样的 panic 载荷，验证防护层把英文 panic 变成中文建议。
+        let payload: Box<dyn std::any::Any + Send> =
+            Box::new(String::from("unsupported encoding UniGB-UTF16-H"));
+        let message = unsupported_pdf_encoding_message(&payload);
+
+        assert!(message.contains("UniGB-UTF16-H"), "{message}");
+        assert!(message.contains("暂不支持的中文编码"), "{message}");
+        assert!(message.contains("PDF/A") || message.contains("docx"), "{message}");
+        assert!(!message.contains("内部错误"), "{message}");
+    }
+
+    #[test]
+    fn unknown_panic_payload_still_returns_document_style_hint() {
+        let payload: Box<dyn std::any::Any + Send> = Box::new(42u32);
+        let message = unsupported_pdf_encoding_message(&payload);
+        assert!(message.contains("另存为 PDF/A"), "{message}");
+        assert!(!message.contains("未知原因") || message.contains("PDF/A"), "{message}");
+    }
+
+    #[test]
+    fn extract_encoding_name_from_panic_message() {
+        assert_eq!(
+            extract_unsupported_encoding("unsupported encoding UniGB-UTF16-H"),
+            Some("UniGB-UTF16-H")
+        );
+        assert_eq!(
+            extract_unsupported_encoding("thread panicked: unsupported encoding UniJIS-UCS2-H at ..."),
+            Some("UniJIS-UCS2-H")
+        );
+        assert_eq!(extract_unsupported_encoding("something else"), None);
     }
 }

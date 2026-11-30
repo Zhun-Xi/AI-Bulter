@@ -252,7 +252,9 @@ export function ScheduleEditorDialog({
     const input: ScheduleInput = {
       kind,
       title: title.trim(),
-      detail: detail.trim() || null,
+      // 可选文本一律传空串而非 null：后端 DTO 是 String，
+      // 显式 null 会让反序列化失败（invalid type: null, expected a string）。
+      detail: detail.trim(),
       startAt: kind === "reminder" ? null : start_at,
       endAt: kind === "reminder" ? null : end_at,
       trigger: spec,

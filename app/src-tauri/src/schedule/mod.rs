@@ -387,7 +387,8 @@ pub struct ScheduleOccurrence {
 pub struct ScheduleInput {
     pub kind: ScheduleKind,
     pub title: String,
-    #[serde(default)]
+    /// 详情可为空；显式传 `null` 也按空串处理（旧前端会传 null）。
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
     pub detail: String,
     #[serde(default)]
     pub start_at: Option<i64>,
@@ -403,6 +404,15 @@ pub struct ScheduleInput {
     pub subtasks: Vec<SubTaskInput>,
     #[serde(default)]
     pub extra_reminder: Option<ExtraReminder>,
+}
+
+/// 可选文本字段的反序列化：`null` 按空串处理，缺失走 `#[serde(default)]`。
+fn deserialize_optional_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value.unwrap_or_default())
 }
 
 /// 删除日程的结果；`title` 用于审批卡与工具卡摘要。
@@ -1075,6 +1085,26 @@ mod tests {
     }
 
     #[test]
+    fn schedule_input_accepts_null_detail() {
+        // 旧前端会把空的详情序列化成 null；后端应宽容处理为空串。
+        let value = serde_json::json!({
+            "kind": "event",
+            "title": "只填标题",
+            "detail": null,
+            "startAt": null,
+            "endAt": null,
+            "trigger": null,
+            "repeatRule": null,
+            "reminderMethods": [],
+            "subtasks": [],
+            "extraReminder": null
+        });
+        let input: ScheduleInput =
+            serde_json::from_value(value).expect("detail=null 应能反序列化");
+        assert_eq!(input.detail, "");
+    }
+
+    #[test]
     fn trigger_value_ranges_are_validated() {
         let mut value = input(ScheduleKind::Reminder);
         value.trigger = Some(TriggerSpec {
@@ -1093,8 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_time_string_parses_to_local_millis() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).expect("日期必然合法");
+    fn tool_time_string_parses_to_local_millis() {        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).expect("日期必然合法");
 
         let full = parse_local_datetime_string("2026-12-01 15:30", today).expect("完整时间应合法");
         assert_eq!(
