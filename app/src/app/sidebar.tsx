@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
+import app_icon_url from "@/assets/app_icon.png";
 import {
   Brain,
   CalendarDays,
@@ -187,15 +188,17 @@ export function Sidebar({
               aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
               onClick={expand_toggle}
               className={cn(
-                "group relative flex shrink-0 items-center justify-center rounded-[8px]",
-                "border border-line-strong bg-bg font-semibold tracking-tight text-fg",
-                "transition-colors hover:border-fg/25",
-                collapsed ? "size-9 text-[11px]" : "size-7 text-[11px]",
+                "group relative flex shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
+                "transition-colors",
+                collapsed ? "size-9" : "size-7",
               )}
             >
-              <span className="transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0">
-                AI
-              </span>
+              <img
+                src={app_icon_url}
+                alt=""
+                aria-hidden="true"
+                className="size-full object-contain transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0"
+              />
               <span
                 aria-hidden="true"
                 className="absolute inset-0 flex items-center justify-center text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
@@ -207,12 +210,11 @@ export function Sidebar({
         ) : (
           <span
             className={cn(
-              "flex shrink-0 items-center justify-center rounded-[8px]",
-              "border border-line-strong bg-bg font-semibold tracking-tight text-fg",
-              collapsed ? "size-9 text-[11px]" : "size-7 text-[11px]",
+              "flex shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
+              collapsed ? "size-9" : "size-7",
             )}
           >
-            AI
+            <img src={app_icon_url} alt="AI-Bulter" className="size-full object-contain" />
           </span>
         )}
       </div>
