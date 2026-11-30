@@ -662,10 +662,14 @@ pub async fn list_available_models(
     if let Some(api_key) = api_key {
         request = request.bearer_auth(api_key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|err| AppError::Llm(format!("获取模型列表失败: {err}")))?;
+    let response = request.send().await.map_err(|err| {
+        // 与「测试模型」保持同一条中文转译路径：网络类错误给出
+        // 「无法连接模型服务（host），请检查网络…」而不是裸 reqwest 英文。
+        AppError::Llm(crate::llm::openai_compatible::friendly_model_error(
+            &format!("{}/models", base_url.trim_end_matches('/')),
+            &err.to_string(),
+        ))
+    })?;
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
@@ -778,10 +782,14 @@ pub async fn list_model_infos(
     if let Some(api_key) = api_key {
         request = request.bearer_auth(api_key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|err| AppError::Llm(format!("获取模型列表失败: {err}")))?;
+    let response = request.send().await.map_err(|err| {
+        // 与「测试模型」保持同一条中文转译路径：网络类错误给出
+        // 「无法连接模型服务（host），请检查网络…」而不是裸 reqwest 英文。
+        AppError::Llm(crate::llm::openai_compatible::friendly_model_error(
+            &format!("{}/models", base_url.trim_end_matches('/')),
+            &err.to_string(),
+        ))
+    })?;
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {

@@ -7,8 +7,9 @@ export interface SelectDropdownOption {
   label: string;
 }
 
+// 窄屏（max-md）补到 44px 触控热区；宽屏保持紧凑的 36px。
 const TRIGGER_CLASS =
-  "h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-line-strong focus:outline-none focus:ring-3 focus:ring-fg/10";
+  "h-9 max-md:h-11 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-line-strong focus:outline-none focus:ring-3 focus:ring-fg/10";
 
 /**
  * 自定义下拉：替换浏览器原生 `<select>` 的默认弹出样式。

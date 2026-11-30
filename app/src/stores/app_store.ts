@@ -127,9 +127,30 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 }));
 
+/** AppError 各变体的 Display 前缀，用户不需要看到这些技术措辞。 */
+const ERROR_MESSAGE_PREFIXES = [
+  "参数错误: ",
+  "未找到: ",
+  "内部错误: ",
+  "数据库操作失败: ",
+  "文件读写失败: ",
+  "MCP 操作失败: ",
+  "模型请求失败: ",
+  "文档解析失败: ",
+];
+
 export function readErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message) {
-    return error.message;
+    // 业务提示本身已经足够清楚（如「已存在相同的记忆内容，请直接编辑那条记忆」），
+    // 去掉后端 Display 拼上的技术前缀，避免「参数错误: …」这类口吻。
+    let message = error.message;
+    for (const prefix of ERROR_MESSAGE_PREFIXES) {
+      if (message.startsWith(prefix)) {
+        message = message.slice(prefix.length);
+        break;
+      }
+    }
+    return message;
   }
   return fallback;
 }

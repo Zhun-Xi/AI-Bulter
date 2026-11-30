@@ -289,7 +289,11 @@ export function ScheduleEditorDialog({
                 key={value}
                 type="button"
                 disabled={Boolean(initial)}
-                onClick={() => setKind(value)}
+                onClick={() => {
+                  setKind(value);
+                  // 切换类型时清掉上一类型留下的错误，避免红字跨 tab 残留。
+                  setError(null);
+                }}
                 className={cn(
                   "flex-1 rounded-control border px-3 py-2 text-[12.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-60",
                   kind === value
@@ -312,7 +316,7 @@ export function ScheduleEditorDialog({
 
           {kind === "todo" ? (
             <div className="grid grid-cols-2 gap-3">
-              <Field label="开始时间（可选）">
+              <Field label="开始时间（可选，留空则从创建时刻开始）">
                 <input
                   type="datetime-local"
                   value={todo_start}
@@ -416,12 +420,36 @@ export function ScheduleEditorDialog({
           </Field>
 
           {error ? <p className="text-[12px] text-danger">{error}</p> : null}
+          {/*
+            D-14：按钮变灰时必须说明「为什么」以及「怎么改」。
+            校验文案本身已在对应控件下方常驻，这里再给一条汇总提示，
+            避免用户只看到禁用态却不知道去哪里改。
+          */}
+          {!can_submit && (repeat_error || extra_error) ? (
+            <p className="rounded-control border border-danger/30 bg-danger/5 px-2.5 py-2 text-[11.5px] text-danger">
+              {repeat_error ?? extra_error}
+              <span className="ml-1 text-danger/80">
+                （修改上方对应的重复规则或触发时间后即可保存）
+              </span>
+            </p>
+          ) : null}
         </DialogBody>
         <DialogFooter>
           <Button variant="ghost" onClick={on_close}>
             取消
           </Button>
-          <Button variant="primary" disabled={!can_submit} onClick={() => void submit()}>
+          <Button
+            variant="primary"
+            disabled={!can_submit}
+            title={
+              can_submit
+                ? initial
+                  ? "保存"
+                  : "创建"
+                : (repeat_error ?? extra_error ?? (title.trim() === "" ? "请先填写标题" : undefined))
+            }
+            onClick={() => void submit()}
+          >
             {initial ? "保存" : "创建"}
           </Button>
         </DialogFooter>

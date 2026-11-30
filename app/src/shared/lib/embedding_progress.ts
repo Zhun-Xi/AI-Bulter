@@ -91,11 +91,16 @@ export function describeCollapsedStatus(status: MemoryEmbeddingStatus | null): {
         : "正在获取模型信息…";
     return { text: `向量模型下载中 ${detail}`, tone: "normal" };
   }
+  // 措辞与展开面板的状态徽标保持一致，避免折叠行说「已缓存」、
+  // 面板说「未加载」看起来互相矛盾。
   if (status.state === "notLoaded" && status.cacheReady) {
-    return { text: "向量模型已缓存，展开可加载", tone: "normal" };
+    return { text: "向量模型已缓存（未加载），展开可加载", tone: "normal" };
   }
   if (status.state === "notLoaded") {
     return { text: "向量模型尚未下载，展开可准备", tone: "normal" };
+  }
+  if (status.state === "ready") {
+    return { text: "向量模型已就绪", tone: "normal" };
   }
   return null;
 }

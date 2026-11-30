@@ -86,6 +86,10 @@ export function ChatComposer({
   const is_controlled = draft_text !== undefined;
   const draft = is_controlled ? draft_text : inner_draft;
   const trimmed = draft.trim();
+  // 没有任何模型配置时，发送必然失败（后端返回 notConfigured）。
+  // 与其让用户点了才知道，不如把按钮换成「去配置模型」。
+  const has_model_config = configs.length > 0;
+  const needs_model_config = !has_model_config && (Boolean(trimmed) || attachments.length > 0);
   const can_send =
     (Boolean(trimmed) || attachments.length > 0) && !is_generating && !is_extracting;
 
@@ -461,6 +465,15 @@ export function ChatComposer({
               )}
             >
               <Square size={11} fill="currentColor" />
+            </button>
+          ) : needs_model_config ? (
+            <button
+              type="button"
+              title="尚未配置模型，点击前往设置"
+              onClick={on_manage_configs}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[9px] border border-line bg-canvas px-2.5 text-[12px] text-fg transition-colors hover:border-line-strong hover:bg-hover max-md:h-11"
+            >
+              去配置模型
             </button>
           ) : (
             <button

@@ -201,9 +201,21 @@ function describeBuiltinServer(server: McpServerView): string {
 }
 
 function sortServers(servers: McpServerView[]): McpServerView[] {
+  // 自定义服务器优先展示（用户真正要管理的东西）；
+  // 内置条目里 Echo 是联调设施，排到最后；记忆库与日程在中间。
+  const builtin_rank = (server: McpServerView): number => {
+    if (!server.isBuiltin) {
+      return 0;
+    }
+    if (server.id === "builtin-echo") {
+      return 2;
+    }
+    return 1;
+  };
   return [...servers].sort((left, right) => {
-    if (left.isBuiltin !== right.isBuiltin) {
-      return left.isBuiltin ? -1 : 1;
+    const rank_delta = builtin_rank(left) - builtin_rank(right);
+    if (rank_delta !== 0) {
+      return rank_delta;
     }
     return left.createdAt - right.createdAt;
   });

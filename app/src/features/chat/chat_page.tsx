@@ -434,7 +434,7 @@ function ChatHero({
       <div className="fade-rise w-full max-w-[780px]">
         <div className="mb-8 text-center md:mb-10">
           <h1 className="text-[27px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]">
-            记录点点滴滴
+            开始一段对话
           </h1>
         </div>
         {is_temp ? (

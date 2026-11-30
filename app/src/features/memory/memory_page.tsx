@@ -669,12 +669,8 @@ export function MemoryPage() {
 
   function selectMemory(memory_id: string): void {
     setSelectedId(memory_id);
-    if (window.innerWidth >= 768 && is_settings_expanded) {
-      restore_expanded_ref.current = null;
-      auto_expanded_ref.current = false;
-      setSettingsExpanded(false);
-      writeSettingsExpandedPreference(false);
-    }
+    // 详情已改为弹窗，不再需要为它让出右栏高度；
+    // 保持设置区（含统计数字）原状，避免「看完数字点开详情就消失」。
   }
 
   function reloadList(): void {
@@ -1812,9 +1808,10 @@ function MemoryDetailPanel({
   }
 
   const memory = detail.memory;
-  const source_text = memory.sourceConversationTitle
-    ? `${SOURCE_LABELS[memory.source]} · ${memory.sourceConversationTitle}`
-    : SOURCE_LABELS[memory.source];
+  // D-5：「来源」只表达来源类型；会话标题（首条消息前 20 字）单独作为一行，
+  // 避免在来源字段里塞一段对话原文，把该行撑破。
+  const source_text = SOURCE_LABELS[memory.source];
+  const source_conversation = memory.sourceConversationTitle;
   const sorted_history = [...detail.history].sort(
     (left, right) => left.createdAt - right.createdAt,
   );
@@ -1873,6 +1870,17 @@ function MemoryDetailPanel({
       <dl className="mt-3 divide-y divide-line/70 text-[12.5px]">
         <DetailRow label="分类" value={CATEGORY_LABELS[memory.category]} />
         <DetailRow label="来源" value={source_text} />
+        {source_conversation ? (
+          // 会话标题取自首条消息前 20 字，可能较长；截断显示并保留全文提示。
+          <DetailRow
+            label="来自会话"
+            value={
+              source_conversation.length > 18
+                ? `${source_conversation.slice(0, 18)}…`
+                : source_conversation
+            }
+          />
+        ) : null}
         <DetailRow label="创建时间" value={formatDateTime(memory.createdAt)} />
         <DetailRow label="更新时间" value={formatDateTime(memory.updatedAt)} />
         <div className="flex items-start justify-between gap-4 py-2">

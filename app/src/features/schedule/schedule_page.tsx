@@ -140,10 +140,19 @@ export function SchedulePage() {
                 { label: "甘特", icon: ChartBar },
               ] as { label: string; icon: LucideIcon }[]
             ).map((option) => (
-              <Button key={option.label} size="sm" variant="secondary" disabled>
-                <option.icon size={14} />
-                {option.label}
-              </Button>
+              // disabled 按钮在多数浏览器不触发原生 tooltip，
+              // 用外层 span 承载 title，并给按钮补 aria-label。
+              <span key={option.label} title={`${option.label}视图即将上线`}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled
+                  aria-label={`${option.label}视图即将上线`}
+                >
+                  <option.icon size={14} />
+                  {option.label}
+                </Button>
+              </span>
             ))}
             <span className="text-[11.5px] text-muted">即将上线</span>
 
