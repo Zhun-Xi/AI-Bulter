@@ -50,7 +50,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 calamine = "0.38"
 quick-xml = "0.42"
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
-pdf-extract = "0.12"
+# PDF：文本与页面图都走 hayro 一条链路。
+# 不再依赖 pdf-extract——它对非 Identity-H 的预定义 CMap（中文常见
+# UniGB-UTF16-H）会直接 panic，且无法还原中文文本。
 hayro = "0.9"
 tempfile = "3"
 

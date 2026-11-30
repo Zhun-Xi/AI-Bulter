@@ -83,8 +83,8 @@ pub struct DocumentMaterial {
 /// 这是模块唯一公开入口：PDF 渲染、LibreOffice 转换与解压都是同步重活，
 /// 直接在 tokio worker 上执行会阻塞运行时，因此统一丢到阻塞线程池。
 ///
-/// 各解析器内部的 panic 已在各自入口用 `catch_unwind` 转成 `Document` 错误；
-/// 这里的兜底只处理「还没被拦下的」panic，同样归为文档错误而非内部错误，
+/// PDF 解释器对单页字体异常会 panic，已在 `pdf.rs` 内按页兜住并退化为空文本；
+/// 这里的兜底只处理其它解析器尚未拦下的 panic，归为文档错误而非内部错误，
 /// 避免用户看到「内部错误」这类无法处置的措辞。
 pub async fn extract_document(path: &Path) -> AppResult<DocumentMaterial> {
     let path = path.to_path_buf();
@@ -92,7 +92,7 @@ pub async fn extract_document(path: &Path) -> AppResult<DocumentMaterial> {
         .await
         .map_err(|err| {
             AppError::Document(format!(
-                "文档解析中断：该文件可能使用了暂不支持的编码或结构，请另存为 PDF/A 或换用 docx 后重试（{err}）"
+                "文档解析中断：该文件可能结构异常或超出支持范围，请另存为其他格式后重试（{err}）"
             ))
         })?
 }
