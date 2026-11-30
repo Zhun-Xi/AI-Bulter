@@ -68,5 +68,8 @@ fastembed = { version = "7.8", default-features = false, features = [
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# 不能用 panic = "abort"：文档解析依赖 catch_unwind 兜住第三方库的 panic
+# （如 pdf-extract 对 UniGB-UTF16-H 直接 panic）。abort 会让 catch_unwind 失效，
+# 正式构建下这类文件会直接杀掉整个应用进程。
+panic = "unwind"
 strip = true

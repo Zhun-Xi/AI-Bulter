@@ -513,13 +513,44 @@ function TriggerTimeEditor({
           />
         ) : null}
         {value.date_kind === "weekday" ? (
-          <div className="w-28">
-            <SelectDropdown
-              aria_label="周几"
-              value={value.date_value || "1"}
-              options={WEEKDAY_OPTIONS}
-              onChange={(next) => on_change({ ...value, date_value: next })}
-            />
+          // 多选：一条规则可同时指定多个星期几（每周一三五）。
+          <div className="flex flex-wrap gap-1" role="group" aria-label="周几（可多选）">
+            {WEEKDAY_OPTIONS.map((option) => {
+              const selected = value.date_value
+                .split(",")
+                .map((item) => item.trim())
+                .filter(Boolean)
+                .includes(option.value);
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    const current = value.date_value
+                      .split(",")
+                      .map((item) => item.trim())
+                      .filter(Boolean);
+                    const next = selected
+                      ? current.filter((item) => item !== option.value)
+                      : [...current, option.value];
+                    if (next.length === 0) {
+                      return;
+                    }
+                    next.sort((left, right) => Number(left) - Number(right));
+                    on_change({ ...value, date_value: next.join(",") });
+                  }}
+                  className={cn(
+                    "rounded-full border px-2.5 text-[12px] leading-7 transition-colors",
+                    selected
+                      ? "border-line-strong bg-canvas font-medium text-fg"
+                      : "border-line bg-bg text-muted hover:border-line-strong hover:text-fg",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
           </div>
         ) : null}
         {value.date_kind === "day_of_month" ? (

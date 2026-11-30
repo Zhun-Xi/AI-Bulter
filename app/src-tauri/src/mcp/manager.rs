@@ -152,7 +152,7 @@ impl McpManager {
             },
             Err(err) => McpServerTestResult {
                 ok: false,
-                message: err.to_string(),
+                message: humanize_mcp_error(server, &err.to_string()),
                 latency_ms: started.elapsed().as_millis() as u64,
                 tools: Vec::new(),
             },
@@ -211,8 +211,78 @@ impl McpManager {
     }
 }
 
-fn builtin_tools(provider: &str) -> AppResult<Vec<McpToolInfo>> {
-    if provider == crate::memory::builtin_mcp::PROVIDER {
+/// 把 MCP 底层错误翻译成用户能处置的中文，并剥离 Rust 泛型类型名。
+///
+/// rmcp 的 `Transport::name()` 默认返回 `std::any::type_name::<Self>()`，
+/// 于是错误链里会出现 `WorkerTransport<StreamableHttpClientWorker<Client>>`
+/// 这类对用户毫无意义的长串。这里按失败类型给出可执行建议。
+fn humanize_mcp_error(server: &McpServerRow, raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    let target = describe_server_target(server);
+
+    let is_connect_issue = ["error sending request", "connection", "connect", "dns", "timed out"]
+        .iter()
+        .any(|marker| lower.contains(marker));
+    if is_connect_issue {
+        return format!("无法连接 {target}，请检查地址是否可达、网络是否正常后重试");
+    }
+    if lower.contains("401") || lower.contains("unauthorized") {
+        return format!("连接 {target} 被拒绝（401），请检查请求头里的鉴权信息");
+    }
+    if lower.contains("403") || lower.contains("forbidden") {
+        return format!("连接 {target} 被拒绝（403），请确认账号权限");
+    }
+    if lower.contains("404") {
+        return format!("{target} 没有找到 MCP 端点（404），请确认地址路径是否正确");
+    }
+
+    format!("连接 {target} 失败：{}", strip_rust_type_names(raw))
+}
+
+/// 服务器对人类可读的定位描述：名称 + 地址/命令。
+fn describe_server_target(server: &McpServerRow) -> String {
+    match crate::mcp::config::parse_transport_json(&server.transport_json) {
+        Ok(crate::mcp::config::McpTransport::Http { url, .. }) => {
+            format!("「{}」（{url}）", server.name)
+        }
+        Ok(crate::mcp::config::McpTransport::Stdio { command, .. }) => {
+            format!("「{}」（命令 {command}）", server.name)
+        }
+        _ => format!("「{}」", server.name),
+    }
+}
+
+/// 去掉 `WorkerTransport<...>`、`[rmcp::...]` 这类 Rust 类型与模块路径噪音。
+fn strip_rust_type_names(raw: &str) -> String {
+    // 1) 去掉方括号内的 transport 全名。
+    let mut text = String::new();
+    let mut depth = 0usize;
+    for character in raw.chars() {
+        match character {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            _ => text.push(character),
+        }
+    }
+    // 2) 去掉带尖括号的泛型片段（可能嵌套，按深度扫描）。
+    let mut cleaned = String::new();
+    let mut generic_depth = 0usize;
+    for character in text.chars() {
+        match character {
+            '<' => generic_depth += 1,
+            '>' => generic_depth = generic_depth.saturating_sub(1),
+            _ if generic_depth > 0 => {}
+            _ => cleaned.push(character),
+        }
+    }
+    // 3) 去掉残留的连续空白与首尾的冒号/逗号。
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.trim_matches(|c: char| c == ':' || c == ',' || c.is_whitespace())
+        .to_string()
+}
+
+fn builtin_tools(provider: &str) -> AppResult<Vec<McpToolInfo>> {    if provider == crate::memory::builtin_mcp::PROVIDER {
         return Ok(crate::memory::builtin_mcp::tool_infos());
     }
     if provider == crate::schedule::builtin_mcp::PROVIDER {
@@ -575,6 +645,34 @@ mod tests {
         let manager = McpManager::new();
         manager.shutdown_all().await;
         assert!(manager.connections.lock().await.is_empty());
+    }
+
+    #[test]
+    fn humanize_mcp_error_strips_rust_generics_and_guides_user() {
+        let row = McpServerRow {
+            id: "srv".into(),
+            name: "测试服务器".into(),
+            transport_json: "{\"kind\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\"}".into(),
+            enabled: true,
+            is_builtin: false,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let raw = "MCP 操作失败: 连接 MCP 服务器「测试服务器」失败: Send message error                    Transport [rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<reqwest::async_impl::client::Client>>]                    error: Client error: error sending request for url (http://127.0.0.1:9/mcp),                    when send initialize request";
+        let message = humanize_mcp_error(&row, raw);
+
+        assert!(!message.contains("WorkerTransport"), "{message}");
+        assert!(!message.contains("reqwest"), "{message}");
+        assert!(message.contains("127.0.0.1:9"), "应保留地址帮助定位: {message}");
+        assert!(message.contains("请检查"), "应给出可执行建议: {message}");
+    }
+
+    #[test]
+    fn strip_rust_type_names_removes_generics_and_brackets() {
+        assert_eq!(
+            strip_rust_type_names("Transport [Foo<Bar<Baz>>] error: boom"),
+            "Transport error: boom"
+        );
     }
 
     #[test]

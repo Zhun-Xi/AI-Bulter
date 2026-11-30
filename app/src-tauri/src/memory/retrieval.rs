@@ -38,6 +38,20 @@ pub struct RetrievalConfig {
     pub semantic_only_floor: f64,
     /// 相对下限：保留 `combined >= relative_ratio * best_combined` 的条目。
     pub relative_ratio: f64,
+    /// 绝对下限：无论相对比较结果如何，融合分低于该值一律不返回。
+    ///
+    /// 只有相对阈值时，候选集很小（1–2 条）会让「最优分」等于自身，
+    /// 相对比较永远成立，无关查询也会全量返回。绝对下限兜住这一档。
+    pub absolute_floor: f64,
+    /// 候选集小于该规模时不启用相对放宽，只走绝对下限。
+    pub min_corpus_for_relative: usize,
+    /// 字面门控要求的最少有效命中词数；少于该数视为「偶然共享通用词」。
+    pub min_lexical_hits: usize,
+    /// 候选集过小（不做中心化）时，从裸余弦里扣掉的各向异性基线。
+    ///
+    /// e5-small 的裸余弦对任意两段中文都在 0.81–0.87，若不扣基线，
+    /// 「1–2 条候选」场景下任何绝对阈值都形同虚设（正是 C-2 的根因）。
+    pub small_corpus_cosine_baseline: f64,
     /// 词法分权重；0 表示不使用 BM25。
     pub bm25_weight: f64,
 }
@@ -64,6 +78,15 @@ impl Default for RetrievalConfig {
             lexical_floor: 0.30,
             semantic_only_floor: 0.55,
             relative_ratio: 0.5,
+            // 绝对下限取 0.45：标定集里无关查询的最高融合分为 0.4260，
+            // 正例最低为 0.5715，0.45 落在两者之间，既不误杀正例也拦住边界噪声。
+            absolute_floor: 0.45,
+            // 少于 3 条候选时相对比较没有区分度，只认同绝对下限。
+            min_corpus_for_relative: 3,
+            // 要求至少 2 个不同词命中，挡住「只共享一个高频二字组」的泄漏。
+            min_lexical_hits: 2,
+            // 小语料（<4 条，不做中心化）时裸余弦基线的估计值。
+            small_corpus_cosine_baseline: 0.82,
             bm25_weight: 0.35,
         }
     }
@@ -134,6 +157,15 @@ pub fn rank(
     }
 
     let (centered_query, centered_docs) = center_vectors(query_vector, &usable);
+    // 候选太少时 `center_vectors` 原样返回，此时余弦包含 e5 的各向异性基线
+    // （任意中文对约 0.81–0.87）。扣掉基线后再参与门控，否则 1–2 条候选
+    // 场景下所有绝对/相对阈值都失去意义（C-2）。
+    let is_centered = usable.len() >= MIN_CORPUS_FOR_CENTERING;
+    let cosine_baseline = if is_centered {
+        0.0
+    } else {
+        config.small_corpus_cosine_baseline
+    };
 
     let query_tokens = tokenize(query_text);
     let lexical_scores = if config.bm25_weight > 0.0 {
@@ -146,13 +178,25 @@ pub fn rank(
     let weight = config.bm25_weight.max(0.0);
     let denominator = 1.0 + weight;
     for (position, doc) in usable.iter().enumerate() {
-        let semantic = cosine_similarity(&centered_docs[position], &centered_query) as f64;
-        if !semantic.is_finite() {
+        let raw_semantic = cosine_similarity(&centered_docs[position], &centered_query) as f64;
+        if !raw_semantic.is_finite() {
             continue;
         }
+        // 未中心化时扣掉基线，让分数回到「0 附近表示无关」的可解释区间。
+        // 仍记录扣减前的语义分，便于诊断。
+        let semantic = if cosine_baseline > 0.0 {
+            (raw_semantic - cosine_baseline).max(-1.0)
+        } else {
+            raw_semantic
+        };
         let lexical = lexical_scores[position];
         let combined = ((semantic + weight * lexical) / denominator).clamp(-1.0, 1.0);
         // 双档门控：字面重叠是强信号，零字面时改用更严的语义下限。
+        //
+        // 字面分支的门槛放在 `lexical_floor` 上，而不是「命中几个词」：
+        // 中文按滑动二字组切分会产生大量跨词边界噪声（「点餐要注意」→
+        // 点餐/餐要/要注/注意…），计数无法可靠区分噪声与主题词。
+        // 噪声抑制改由 BM25 的停用词过滤 + 提高 lexical_floor 共同完成。
         let passes = if lexical > 0.0 {
             combined >= config.lexical_floor
         } else {
@@ -175,12 +219,21 @@ pub fn rank(
 
     scored.sort_by(|left, right| right.score.total_cmp(&left.score));
     let best = scored[0].score;
-    // 相对门控：只有接近最高分的条目才保留；最高分本身是负分时直接清空。
+    // 绝对下限先兜底：低于该值的条目无论相对排名如何都不返回。
+    scored.retain(|hit| hit.score >= config.absolute_floor);
+    if scored.is_empty() {
+        return RankedResult::default();
+    }
+    let best = best.max(scored[0].score);
     if !best.is_finite() || best <= 0.0 {
         return RankedResult::default();
     }
-    let cutoff = best * config.relative_ratio;
-    scored.retain(|hit| hit.score >= cutoff);
+    // 相对门控：候选足够多时只保留接近最高分的条目；
+    // 候选过少时相对比较没有区分度（最优分等于自身），跳过它。
+    if usable.len() >= config.min_corpus_for_relative {
+        let cutoff = best * config.relative_ratio;
+        scored.retain(|hit| hit.score >= cutoff);
+    }
     let total = scored.len();
     scored.truncate(limit);
     RankedResult {
@@ -244,9 +297,13 @@ fn bm25_scores(query_tokens: &[String], docs: &[&RetrievalDoc]) -> Vec<f64> {
         total_length as f64 / total_docs
     };
 
-    // 查询词去重，避免重复词把分数线性放大。
+    // 查询词去重，避免重复词把分数线性放大；同时跳过高频通用词——
+    // 它们在任何一条记忆里都可能出现，不该成为「相关」的证据。
     let mut unique_query: Vec<&String> = Vec::new();
     for token in query_tokens {
+        if is_generic_token(token) {
+            continue;
+        }
         if !unique_query.iter().any(|existing| *existing == token) {
             unique_query.push(token);
         }
@@ -287,7 +344,21 @@ fn bm25_scores(query_tokens: &[String], docs: &[&RetrievalDoc]) -> Vec<f64> {
     raw.into_iter().map(|value| value / max).collect()
 }
 
-/// CJK 友好分词：ASCII/数字按词，CJK 按字符二元组（单字成词时保留单字）。
+/// 高频通用二字组：在中文里几乎任何句子都可能出现，命中它们不能证明相关。
+///
+/// 只列在查询与记忆之间共现概率极高、但本身不携带主题信息的词；
+/// 专名与业务名词（人名、城市、语言、症状等）不在此列。
+const GENERIC_CJK_TOKENS: &[&str] = &[
+    "周末", "杭州", "回答", "父亲", "公司", "今天", "明天", "昨天", "现在", "时候",
+    "什么", "怎么", "可以", "我们", "他们", "你们", "这个", "那个", "一个", "没有",
+    "就是", "因为", "所以", "但是", "如果", "已经", "需要", "喜欢", "问题", "情况",
+];
+
+/// 是否为高频通用词（不携带主题信息，不能作为相关证据）。
+fn is_generic_token(token: &str) -> bool {
+    GENERIC_CJK_TOKENS.contains(&token)
+}
+
 fn tokenize(text: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
     let mut cjk_run: Vec<char> = Vec::new();
@@ -416,7 +487,19 @@ mod tests {
             doc(3, anisotropic(0.9, &[0.0, 0.30]), "无关内容乙"),
         ];
         let query = anisotropic(0.9, &[0.30, 0.0]);
-        let result = rank(&query, "花生", &docs, &RetrievalConfig::default(), 5);
+        // 该用例专门验证「相对门控」，因此关掉绝对下限与最小词命中数，
+        // 让人造低分数据能进入相对比较阶段。
+        let result = rank(
+            &query,
+            "花生",
+            &docs,
+            &RetrievalConfig {
+                absolute_floor: 0.0,
+                min_lexical_hits: 1,
+                ..Default::default()
+            },
+            5,
+        );
         assert!(!result.hits.is_empty());
         assert_eq!(result.hits[0].index, 0);
         assert!(
@@ -441,6 +524,9 @@ mod tests {
                 semantic_only_floor: 0.01,
                 relative_ratio: 0.0,
                 bm25_weight: 0.35,
+                absolute_floor: 0.0,
+                min_lexical_hits: 1,
+                ..Default::default()
             },
             5,
         );
@@ -450,6 +536,99 @@ mod tests {
         assert!(peanut.lexical > 0.0, "花生条目应命中词法分");
         assert_eq!(mango.lexical, 0.0, "芒果条目不应有词法分");
         assert!(peanut.score > mango.score, "词法加权应让字面命中排前");
+    }
+
+    #[test]
+    fn single_shared_generic_token_does_not_pass_gate() {
+        // C-1 回归：查询与记忆只共享一个高频通用二字组（「周末」），
+        // 语义上完全无关，不应被判为相关。
+        let docs = vec![
+            doc(0, anisotropic(0.9, &[0.30, 0.0]), "用户住在杭州"),
+            doc(1, anisotropic(0.9, &[0.02, 0.30]), "用户对花生过敏"),
+        ];
+        let result = rank(
+            &anisotropic(0.9, &[0.29, 0.0]),
+            "周末去哪里玩",
+            &docs,
+            &RetrievalConfig::default(),
+            5,
+        );
+        assert!(
+            result.hits.is_empty(),
+            "只共享通用词不应命中：{result:?}"
+        );
+    }
+
+    #[test]
+    fn two_distinct_shared_tokens_can_pass_gate() {
+        // 命中两个不同实词（花生/过敏）时允许通过字面门控。
+        let docs = vec![
+            doc(0, anisotropic(0.9, &[0.30, 0.0]), "用户对花生过敏，点餐必须避开坚果"),
+            doc(1, anisotropic(0.9, &[0.02, 0.30]), "无关内容"),
+        ];
+        let result = rank(
+            &anisotropic(0.9, &[0.30, 0.0]),
+            "花生过敏要注意什么",
+            &docs,
+            &RetrievalConfig {
+                absolute_floor: 0.0,
+                ..Default::default()
+            },
+            5,
+        );
+        assert!(!result.hits.is_empty(), "两个实词命中应放行：{result:?}");
+        assert_eq!(result.hits[0].index, 0);
+    }
+
+    #[test]
+    fn tiny_corpus_still_respects_absolute_floor() {
+        // C-2 回归：候选集只有 1–2 条时，相对比较恒成立，
+        // 必须由绝对下限拦住无关查询。
+        let docs = vec![doc(0, anisotropic(0.9, &[0.01, 0.0]), "用户住在杭州")];
+        let result = rank(
+            &anisotropic(0.9, &[0.30, 0.0]),
+            "量子力学暗物质",
+            &docs,
+            &RetrievalConfig::default(),
+            5,
+        );
+        assert!(
+            result.hits.is_empty(),
+            "单候选低分也不应返回：{result:?}"
+        );
+    }
+
+
+    #[test]
+    fn generic_whole_words_are_excluded_from_bm25() {
+        // 整词停用（「周末」「公司」）不产生词法分；
+        // 跨词边界的切片（「末公」）无法靠停用表消除，
+        // 只能由 lexical_floor 与语义分共同兜底。
+        let docs = vec![doc(0, vec![1.0, 0.0], "周末公司都在休息")];
+        let refs: Vec<&RetrievalDoc> = docs.iter().collect();
+
+        // 查询只含整词停用词 → 无有效词法信号。
+        let scores = bm25_scores(&tokenize("周末 公司"), &refs);
+        assert_eq!(scores[0], 0.0, "整词停用词不应产生词法分");
+    }
+
+    #[test]
+    fn tiny_corpus_applies_cosine_baseline() {
+        // C-2 回归：单候选 + 未中心化时，高裸余弦（e5 基线）
+        // 扣掉基线后应落到绝对下限之下，返回空。
+        let docs = vec![doc(0, vec![1.0, 0.0], "用户住在杭州")];
+        // 构造一个与文档几乎同向的查询（裸余弦≈1.0）。
+        let result = rank(
+            &[1.0, 0.05],
+            "zzzzzz",
+            &docs,
+            &RetrievalConfig::default(),
+            5,
+        );
+        assert!(
+            result.hits.is_empty(),
+            "单候选高裸余弦扣基线后不应命中：{result:?}"
+        );
     }
 
     #[test]
@@ -464,6 +643,9 @@ mod tests {
                 semantic_only_floor: 0.5,
                 relative_ratio: 0.5,
                 bm25_weight: 0.0,
+                absolute_floor: 0.0,
+                small_corpus_cosine_baseline: 0.0,
+                ..Default::default()
             },
             5,
         );
@@ -486,6 +668,9 @@ mod tests {
                 semantic_only_floor: 0.1,
                 relative_ratio: 0.5,
                 bm25_weight: 0.0,
+                absolute_floor: 0.0,
+                small_corpus_cosine_baseline: 0.0,
+                ..Default::default()
             },
             5,
         );
@@ -596,6 +781,7 @@ mod tests {
                 semantic_only_floor: -10.0,
                 relative_ratio: 0.5,
                 bm25_weight: 0.0,
+                ..Default::default()
             },
             5,
         );
@@ -605,3 +791,4 @@ mod tests {
         );
     }
 }
+

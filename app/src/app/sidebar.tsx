@@ -573,8 +573,11 @@ function NewSessionButton({
   const resetDraftMode = useComposeDraftStore((state) => state.resetDraftMode);
   const is_new_session_page = location.pathname === "/chat";
   const is_temp_draft = is_new_session_page && draft_mode === "temp";
-  const label = is_new_session_page && !is_temp_draft ? "临时会话" : "新建会话";
-  const is_dashed = label === "临时会话";
+  // 标签表达「当前处于什么模式」而不是「点一下会切到什么」：
+  // 旧文案把「临时会话」当成动作名，用户看到「新建会话」会以为自己在普通模式，
+  // 直接打字后消息落进临时会话，关闭应用即丢失。
+  const label = is_temp_draft ? "临时会话模式" : "新建会话";
+  const is_dashed = is_temp_draft;
   const SessionIcon = is_dashed ? MessageCircleDashed : MessageCirclePlus;
 
   function handleClick(): void {
@@ -603,17 +606,25 @@ function NewSessionButton({
   }
 
   return (
-    <Button
-      variant="secondary"
-      onClick={handleClick}
-      className={cn(
-        "w-full justify-start gap-2 px-2 text-[13px] shadow-[0_1px_1px_rgba(16,24,40,.03)]",
-        is_dashed && "border-dashed border-line-strong",
-      )}
-    >
-      <SessionIcon size={17} />
-      {label}
-    </Button>
+    <div className="flex flex-col gap-1">
+      <Button
+        variant="secondary"
+        onClick={handleClick}
+        className={cn(
+          "w-full justify-start gap-2 px-2 text-[13px] shadow-[0_1px_1px_rgba(16,24,40,.03)]",
+          is_dashed && "border-dashed border-line-strong",
+        )}
+      >
+        <SessionIcon size={17} />
+        {label}
+      </Button>
+      {/* 临时模式必须显式提示「不保存」：否则用户以为只是普通新建。 */}
+      {is_temp_draft ? (
+        <p className="px-2 text-[10.5px] leading-4 text-[#8a6a2f]">
+          临时会话不会保存，点此可切回普通模式
+        </p>
+      ) : null}
+    </div>
   );
 }
 

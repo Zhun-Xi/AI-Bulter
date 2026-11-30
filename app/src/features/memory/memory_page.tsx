@@ -399,8 +399,12 @@ export function MemoryPage() {
   }, [refreshEvidenceUsage, refreshPending]);
 
   // 下载/加载期间轮询状态，实时展示进度；就绪或失败后自动停止。
+  //
+  // 退出条件只能看「已就绪 / 已失败」：此前用 `state !== "loading"` 短路，
+  // 进页面时读到的是 `notLoaded`（后端其实已在后台下载），条件不成立 →
+  // 永远不启动轮询 → 一直停在「尚未下载」，只有刷新页面才恢复。
   useEffect(() => {
-    if (!is_embedding_loading && embedding?.state !== "loading") {
+    if (embedding?.state === "ready" || embedding?.state === "failed") {
       return;
     }
     let is_cancelled = false;
@@ -419,7 +423,7 @@ export function MemoryPage() {
       is_cancelled = true;
       window.clearInterval(timer);
     };
-  }, [is_embedding_loading, embedding?.state]);
+  }, [embedding?.state]);
 
   // 搜索输入 300ms 防抖。
   useEffect(() => {
@@ -502,7 +506,6 @@ export function MemoryPage() {
         if (trimmed_keyword) {
           // 搜索态：语义搜索最多返回 50 条，失败时降级为关键词检索。
           let next_records: MemoryRecord[] = [];
-          let next_total = 0;
           let used_fallback = false;
           try {
             const result = await searchMemories({
@@ -517,7 +520,6 @@ export function MemoryPage() {
             }
             next_records = result.items.map((hit) => hit.memory);
             // 后端门控后的真实命中数，不是「返回数组长度」。
-            next_total = result.total;
           } catch {
             if (is_stale()) {
               return;
@@ -533,7 +535,6 @@ export function MemoryPage() {
               return;
             }
             next_records = result.items;
-            next_total = result.total;
             used_fallback = true;
           }
 
@@ -546,7 +547,10 @@ export function MemoryPage() {
             return;
           }
           setRecords(filtered);
-          setListTotal(next_total);
+          // 计数必须与实际渲染的列表一致：后端 total 是门控前的命中数，
+          // 前端还会按状态与时间段再过滤一次；直接用 total 会出现
+          // 「显示命中 N 条、列表却是空的」。
+          setListTotal(filtered.length);
           setFallbackSearch(used_fallback);
         } else {
           // 列表态：后端已按状态与时间过滤，首页只取一页。

@@ -474,18 +474,22 @@ export function McpPage() {
                     {test_result.latencyMs > 0 ? ` · ${test_result.latencyMs}ms` : ""}
                   </p>
                   {test_result.tools.length > 0 ? (
-                    <ul className="mt-1.5 flex flex-col gap-1">
-                      {test_result.tools.map((tool) => (
-                        <li key={tool.name} className="flex flex-col gap-0.5">
-                          <code className="font-mono text-[11.5px] text-fg">
-                            {tool.name}
-                          </code>
-                          <span className="text-[11.5px] text-muted">
-                            {tool.description}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    // 默认只列工具名：description 里是发给模型的提示词原文，
+                    // 整段铺在设置页既冗长又暴露内部指令，改为按需展开。
+                    <details className="mt-1.5">
+                      <summary className="cursor-pointer text-[11.5px] text-muted hover:text-fg">
+                        共 {test_result.tools.length} 个工具 · 查看工具名
+                      </summary>
+                      <ul className="mt-1.5 flex flex-col gap-1">
+                        {test_result.tools.map((tool) => (
+                          <li key={tool.name} className="flex flex-col gap-0.5">
+                            <code className="font-mono text-[11.5px] text-fg">
+                              {tool.name}
+                            </code>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
                   ) : null}
                 </div>
               ) : null}

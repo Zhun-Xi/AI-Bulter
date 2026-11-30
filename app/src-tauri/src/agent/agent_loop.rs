@@ -518,7 +518,17 @@ async fn drive_agent(
                     outcome.status = NodeStatus::Interrupted;
                     break;
                 }
-                if bypass_only && !content_is_empty {
+                // 有工具被拒绝或执行失败时，即使全是旁路工具也不能直接结束本轮：
+                // 模型需要拿到「已拒绝 / 失败」的事实，才能给用户一个明确的回执，
+                // 否则正文会停在「准备删除…」，用户误以为已经执行。
+                let round_ids: std::collections::HashSet<&str> =
+                    tool_calls.iter().map(|call| call.id.as_str()).collect();
+                let has_unsettled_call = outcome
+                    .tool_calls
+                    .iter()
+                    .filter(|view| round_ids.contains(view.id.as_str()))
+                    .any(|view| view.status == ToolCallStatus::Denied);
+                if bypass_only && !content_is_empty && !has_unsettled_call {
                     outcome.status = NodeStatus::Complete;
                     break;
                 }
@@ -1355,6 +1365,20 @@ mod tests {
             .db
             .with_conn(|conn| {
                 tool_approval_store::upsert_tool_approval_policy(conn, ECHO_MODEL_NAME, "deny")
+            })
+            .expect("写入审批规则失败");
+    }
+
+    /// 用长期 deny 规则模拟「用户拒绝」，避免走强制审批的交互等待。
+    fn deny_memory(state: &AppState) {
+        state
+            .db
+            .with_conn(|conn| {
+                tool_approval_store::upsert_tool_approval_policy(
+                    conn,
+                    "builtin-memory__add_memory",
+                    "deny",
+                )
             })
             .expect("写入审批规则失败");
     }
@@ -2436,6 +2460,53 @@ mod tests {
         assert_eq!(outcome.content, "好的，已记住。");
         assert_eq!(outcome.tool_calls.len(), 1, "旁路工具应执行一次");
         assert_eq!(provider.remaining_steps(), 1, "正文非空时不应发起第二轮");
+    }
+
+    #[tokio::test]
+    async fn bypass_memory_tool_denied_still_requests_second_round() {
+        // B-2 回归：旁路工具被拒绝时，正文不能停在「准备删除…」，
+        // 必须再请求一轮让模型基于拒绝结果给出回执。
+        let state = test_state();
+        deny_memory(&state);
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+        let provider = FakeProvider::new(vec![
+            memory_tool_round(
+                "call_add",
+                0,
+                Some("准备记住这条信息。"),
+                "add_memory",
+                r#"{"content":"用户喜欢跑步"}"#,
+            ),
+            text_round("已按你的要求取消，没有写入任何记忆。"),
+        ]);
+        let registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &registry,
+        )
+        .await;
+
+        assert_eq!(outcome.status, NodeStatus::Complete);
+        assert_eq!(
+            outcome.content, "已按你的要求取消，没有写入任何记忆。",
+            "被拒后应基于工具结果补一条回执"
+        );
+        assert_eq!(provider.remaining_steps(), 0, "应发起第二轮生成回执");
+        assert!(
+            outcome
+                .tool_calls
+                .iter()
+                .any(|view| view.status == ToolCallStatus::Denied),
+            "工具轨迹里应记录 denied"
+        );
     }
 
     #[tokio::test]

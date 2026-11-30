@@ -57,6 +57,12 @@ pub async fn search_memories(
     status: Option<String>,
     limit: Option<u32>,
 ) -> AppResult<MemorySearchResult> {
+    let status_value = parse_status(status)?;
+    // `only_active` 与显式 status 必须一致：
+    // - 未指定 status 或指定 Active → 只在活跃记忆里检索；
+    // - 指定 Archived → 必须在归档集合里检索，否则「归档 + 关键词」会退化成
+    //   「取全部再按 status 过滤」，关键词被旁路掉。
+    let only_active = !matches!(status_value, Some(MemoryStatus::Archived));
     let outcome = state
         .memory
         .search(
@@ -64,8 +70,8 @@ pub async fn search_memories(
             &query,
             parse_category(category)?,
             parse_source(source)?,
-            parse_status(status)?,
-            false,
+            status_value,
+            only_active,
             limit.unwrap_or(20) as usize,
         )
         .await?;

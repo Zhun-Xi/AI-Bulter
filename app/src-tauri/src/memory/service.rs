@@ -536,7 +536,12 @@ impl MemoryService {
 
         // 只取行，不在持有连接锁的情况下做向量计算。
         let rows = db.with_conn(|conn| store::list_memory_rows_for_search(conn, !only_active))?;
-        let config = retrieval::RetrievalConfig::for_model(EMBEDDING_MODEL_ID);
+        // 基线扣减只对带各向异性的真实模型启用：测试替身的向量没有公共分量，
+        // 套用真实基线会把正确命中一起扣掉。
+        let mut config = retrieval::RetrievalConfig::for_model(EMBEDDING_MODEL_ID);
+        if !self.embedder.has_anisotropic_baseline() {
+            config.small_corpus_cosine_baseline = 0.0;
+        }
 
         let docs: Vec<retrieval::RetrievalDoc> = rows
             .iter()

@@ -504,6 +504,35 @@ pub fn validate_schedule_input(input: &ScheduleInput, now: i64) -> AppResult<()>
     Ok(())
 }
 
+/// 解析周几列表："3" / "1,3,5" / "1 3 5" 都接受；去重并升序。
+///
+/// 多值语义：同一条提醒在这些星期几各触发一次。`trigger_value` 本就是 TEXT，
+/// 因此多值不需要改表结构，旧单值数据也照常解析。
+pub fn parse_weekday_list(value: &str) -> AppResult<Vec<u32>> {
+    let mut weekdays: Vec<u32> = Vec::new();
+    for part in value.split([',', ' ', '，', '、']) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Ok(weekday) = part.parse::<u32>() else {
+            return Err(AppError::InvalidInput(format!(
+                "周几取值必须是 1-7（1 表示周一）：{part}"
+            )));
+        };
+        if !(1..=7).contains(&weekday) {
+            return Err(AppError::InvalidInput(
+                "周几取值必须是 1-7（1 表示周一）".into(),
+            ));
+        }
+        if !weekdays.contains(&weekday) {
+            weekdays.push(weekday);
+        }
+    }
+    weekdays.sort_unstable();
+    Ok(weekdays)
+}
+
 /// 校验触发时间两段值的格式与取值范围。
 pub fn validate_trigger_spec(trigger: &TriggerSpec) -> AppResult<()> {
     parse_time_of_day(&trigger.time_of_day)?;
@@ -515,13 +544,9 @@ pub fn validate_trigger_spec(trigger: &TriggerSpec) -> AppResult<()> {
             // 每天循环不使用日期值。
         }
         TriggerDateKind::Weekday => {
-            let value = trigger.date_value.trim();
-            let Ok(weekday) = value.parse::<u32>() else {
-                return Err(AppError::InvalidInput(
-                    "周几取值必须是 1-7（1 表示周一）".into(),
-                ));
-            };
-            if !(1..=7).contains(&weekday) {
+            // 支持多值「1,3,5」：一次指定多个星期几，仍存同一条规则。
+            let weekdays = parse_weekday_list(&trigger.date_value)?;
+            if weekdays.is_empty() {
                 return Err(AppError::InvalidInput(
                     "周几取值必须是 1-7（1 表示周一）".into(),
                 ));

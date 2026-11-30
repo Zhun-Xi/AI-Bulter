@@ -127,8 +127,17 @@ export function describe_trigger(spec: TriggerSpec | null): string {
       return `${spec.dateValue} ${time}`;
     case "every_day":
       return `每天 ${time}`;
-    case "weekday":
-      return `每周${WEEKDAY_LABELS[Number(spec.dateValue) % 7]} ${time}`;
+    case "weekday": {
+      // 支持多值「1,3,5」：显示为「每周一、三、五」。
+      const weekdays = spec.dateValue
+        .split(",")
+        .map((item) => Number(item.trim()))
+        .filter((value) => value >= 1 && value <= 7);
+      const labels = weekdays
+        .map((value) => WEEKDAY_LABELS[value % 7])
+        .join("、");
+      return labels ? `每周${labels} ${time}` : `每周 ${time}`;
+    }
     case "day_of_month":
       return `每月 ${Number(spec.dateValue)} 号 ${time}`;
     case "month_day":
@@ -219,6 +228,7 @@ export function validate_repeat_rule(
         }
         return null;
       case "weekday":
+        // 多值（每周一三五）与单值一样：只允许每周或 7 的倍数天。
         if (rule.kind === "weekly") {
           return null;
         }

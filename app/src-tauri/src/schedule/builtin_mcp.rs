@@ -212,7 +212,7 @@ fn schedule_input_schema(for_create: bool) -> Value {
                     },
                     "dateValue": {
                         "type": "string",
-                        "description": "absolute: 'YYYY-MM-DD'；weekday: '1'-'7'（周一~周日）；day_of_month: '1'-'31'；month_day: 'MM-DD'；every_day: 留空"
+                        "description": "absolute: 'YYYY-MM-DD'；weekday: '1'-'7'（周一~周日），可逗号分隔多个如 '1,3,5' 表示每周一三五；day_of_month: '1'-'31'；month_day: 'MM-DD'；every_day: 留空"
                     },
                     "timeOfDay": { "type": "string", "description": "'HH:MM:SS'" }
                 },

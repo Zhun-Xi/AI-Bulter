@@ -62,6 +62,16 @@ pub trait Embedder: Send + Sync {
 
     fn status(&self) -> MemoryEmbeddingStatus;
 
+    /// 该 embedder 产出的向量是否带 e5 家族的各向异性基线。
+    ///
+    /// 真实 `multilingual-e5-small` 对任意两段中文的裸余弦在 0.81–0.87，
+    /// 检索层在「候选太少、无法中心化」时需要扣掉这个基线；测试替身
+    /// （`FakeEmbedder`）的向量没有这个性质，扣减反而会把正确命中扣没。
+    /// 默认按生产模型返回 `true`，测试替身覆写为 `false`。
+    fn has_anisotropic_baseline(&self) -> bool {
+        true
+    }
+
     /// 显式下载（或确认已缓存）并加载模型。
     ///
     /// 只有用户主动点击「下载」时才应该走到这里；对话路径绝不能调用它，
@@ -725,6 +735,11 @@ impl Embedder for FakeEmbedder {
             current_file: None,
             percent: 0.0,
         }
+    }
+
+    fn has_anisotropic_baseline(&self) -> bool {
+        // 假向量按文本哈希生成，没有 e5 的公共分量，基线扣减不适用。
+        false
     }
 
     fn ensure_downloaded(

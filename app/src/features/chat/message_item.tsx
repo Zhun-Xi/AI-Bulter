@@ -207,6 +207,7 @@ function ToolCallsGroup({
     is_node_streaming || is_generating || has_active_call,
   );
   const error_count = tool_calls.filter((tool_call) => tool_call.status === "error").length;
+  const denied_count = tool_calls.filter((tool_call) => tool_call.status === "denied").length;
 
   // 回答结束（节点流式结束、无活跃调用、无待审批）时自动折叠；
   // 出现待审批卡则立刻展开，保证审批入口可见。
@@ -220,6 +221,18 @@ function ToolCallsGroup({
     }
   }, [has_active_call, pending_approval, is_node_streaming, is_generating]);
 
+  // 摘要行共用：失败与被拒绝都要在折叠态可见，避免用户以为全部成功。
+  const summary = (
+    <>
+      <Wrench size={12} className="shrink-0" />
+      <span>
+        {tool_calls.length} 次工具调用
+        {error_count > 0 ? <span className="text-danger"> · {error_count} 个失败</span> : null}
+        {denied_count > 0 ? <span className="text-danger"> · {denied_count} 个已拒绝</span> : null}
+      </span>
+    </>
+  );
+
   if (!expanded) {
     return (
       <button
@@ -231,11 +244,7 @@ function ToolCallsGroup({
           "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
         )}
       >
-        <Wrench size={12} className="shrink-0" />
-        <span>
-          {tool_calls.length} 次工具调用
-          {error_count > 0 ? <span className="text-danger"> · {error_count} 个失败</span> : null}
-        </span>
+        {summary}
         <ChevronRight size={13} className="shrink-0" />
       </button>
     );
@@ -252,11 +261,7 @@ function ToolCallsGroup({
           "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
         )}
       >
-        <Wrench size={12} className="shrink-0" />
-        <span>
-          {tool_calls.length} 次工具调用
-          {error_count > 0 ? <span className="text-danger"> · {error_count} 个失败</span> : null}
-        </span>
+        {summary}
         <ChevronDown size={13} className="shrink-0" />
       </button>
       {tool_calls.map((tool_call) => (

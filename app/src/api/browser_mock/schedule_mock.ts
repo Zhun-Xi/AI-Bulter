@@ -123,9 +123,19 @@ function validate_trigger(trigger: TriggerSpec): void {
     case "every_day":
       break;
     case "weekday": {
-      const value = Number(trigger.dateValue);
-      if (!Number.isInteger(value) || value < 1 || value > 7) {
+      // 支持多值「1,3,5」：逐项校验，至少一项。
+      const parts = trigger.dateValue
+        .split(/[,，、\s]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (parts.length === 0) {
         throw createMockError("invalidInput", "周几取值必须是 1-7（1 表示周一）");
+      }
+      for (const part of parts) {
+        const value = Number(part);
+        if (!Number.isInteger(value) || value < 1 || value > 7) {
+          throw createMockError("invalidInput", "周几取值必须是 1-7（1 表示周一）");
+        }
       }
       break;
     }
