@@ -9,7 +9,8 @@ use crate::error::AppError;
 use crate::mcp::config::McpToolInfo;
 use crate::schedule::service;
 use crate::schedule::{
-    ScheduleInput, ScheduleKind, TodoStatus, BUILTIN_SCHEDULE_SERVER_ID,
+    format_local_datetime_string, parse_local_datetime_string, today_local_date, ScheduleInput,
+    ScheduleKind, TodoStatus, BUILTIN_SCHEDULE_SERVER_ID,
 };
 use crate::store::db::Database;
 use crate::tools::definitions::{ToolDefinition, ToolSource};
@@ -59,18 +60,20 @@ pub fn tool_infos() -> Vec<McpToolInfo> {
         McpToolInfo {
             name: TOOL_LIST_SCHEDULE_OCCURRENCES.to_string(),
             description: "展开某时间段内的日程 occurrences：重复日程按规则动态展开为一次次具体安排。\
-回答「这周有什么安排」「明天要做什么」时调用。from/to 为毫秒时间戳。"
+回答「这周有什么安排」「明天要做什么」时调用。\
+from/to 用本地时间字符串，格式 'YYYY-MM-DD HH:MM'（精确到分，不要带秒），如 '2026-12-01 00:00'；\
+只写日期 'YYYY-MM-DD' 表示当天 00:00。"
                 .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "from": {
-                        "type": "integer",
-                        "description": "窗口起点（毫秒时间戳，含）"
+                        "type": "string",
+                        "description": "窗口起点，本地时间 'YYYY-MM-DD HH:MM'（含），如 '2026-12-01 00:00'"
                     },
                     "to": {
-                        "type": "integer",
-                        "description": "窗口终点（毫秒时间戳，含）；窗口最长 366 天"
+                        "type": "string",
+                        "description": "窗口终点，本地时间 'YYYY-MM-DD HH:MM'（含），如 '2026-12-07 23:59'；窗口最长 366 天"
                     },
                     "kind": {
                         "type": "string",
@@ -107,9 +110,10 @@ impl McpInfo {
 todo=待办（时间窗口，startAt 缺省为创建时刻，endAt 缺省为无限截止；只有设置 endAt 才支持 repeatRule）；\
 reminder=提醒（必须传 trigger 触发时间；startAt/endAt 不用）；\
 event=事件（startAt/endAt 必填，可跨天）。\
+startAt/endAt 一律用本地时间字符串 'YYYY-MM-DD HH:MM'（精确到分，不要带秒），如 '2026-12-01 15:30'；\
+禁止使用毫秒时间戳。相对表达请先按系统提示里的当前本地日期换算出具体日期。\
 重复规则受约束：待办/事件的持续时间不能超过重复间隔（如每天重复则时长≤1天）；\
 提醒的绝对触发时间不支持重复；周几触发仅支持每周或 7 的倍数天；几号触发仅按月；几月几号触发仅按年。\
-相对时间（如「每周三」）请先换算为具体毫秒时间戳或 trigger 结构。\
 subtasks 可带子任务；extraReminder 可为待办/事件内联一个附加提醒（待办在其截止前、事件在其开始前触发）。"
                 .to_string(),
             parameters: schedule_input_schema(true),
@@ -131,7 +135,8 @@ subtasks 可带子任务；extraReminder 可为待办/事件内联一个附加�
         McpToolInfo {
             name: TOOL_SET_SCHEDULE_STATUS.to_string(),
             description: "切换待办完成状态。重复待办必须同时传 occurrenceStartAt \
-（某一次展开结果的 startAt）来标记那一次完成；普通待办直接传 id 与 status。"
+（某一次展开结果的 startAt，本地时间字符串 'YYYY-MM-DD HH:MM'）来标记那一次完成；\
+普通待办直接传 id 与 status。"
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -143,8 +148,8 @@ subtasks 可带子任务；extraReminder 可为待办/事件内联一个附加�
                         "description": "open=未完成 done=已完成"
                     },
                     "occurrenceStartAt": {
-                        "type": "integer",
-                        "description": "重复待办的某一次开始毫秒时间戳；普通待办不传"
+                        "type": "string",
+                        "description": "重复待办的某一次开始时间，本地 'YYYY-MM-DD HH:MM'（原样复制展开结果里的 startAt）；普通待办不传"
                     }
                 },
                 "required": ["id", "status"],
@@ -189,12 +194,12 @@ fn schedule_input_schema(for_create: bool) -> Value {
             "title": { "type": "string", "description": "标题" },
             "detail": { "type": "string", "description": "详情备注" },
             "startAt": {
-                "type": "integer",
-                "description": "开始毫秒时间戳；待办可缺省（创建时刻），事件必填，提醒不传"
+                "type": "string",
+                "description": "开始时间，本地 'YYYY-MM-DD HH:MM'（精确到分，禁带秒）；待办可缺省（=创建时刻），事件必填，提醒不传"
             },
             "endAt": {
-                "type": "integer",
-                "description": "结束毫秒时间戳；待办缺省表示无截止，事件必填，提醒不传"
+                "type": "string",
+                "description": "结束时间，本地 'YYYY-MM-DD HH:MM'（精确到分，禁带秒）；待办缺省=无截止，事件必填，提醒不传"
             },
             "trigger": {
                 "type": "object",
@@ -376,11 +381,11 @@ fn execute_search_schedules(db: &Database, object: &Map<String, Value>) -> Resul
                 "id": record.id,
                 "kind": record.kind.as_str(),
                 "title": record.title,
-                "startAt": record.start_at,
-                "endAt": record.end_at,
+                "startAt": record.start_at.map(format_local_datetime_string),
+                "endAt": record.end_at.map(format_local_datetime_string),
                 "status": record.status.as_str(),
                 "isRecurring": record.repeat_rule.is_some(),
-                "updatedAt": record.updated_at,
+                "updatedAt": format_local_datetime_string(record.updated_at),
             })
         })
         .collect();
@@ -388,8 +393,11 @@ fn execute_search_schedules(db: &Database, object: &Map<String, Value>) -> Resul
 }
 
 fn execute_list_occurrences(db: &Database, object: &Map<String, Value>) -> Result<Value, String> {
-    let from = required_i64(object, "from")?;
-    let to = required_i64(object, "to")?;
+    let today = today_local_date();
+    let from_raw = required_string(object, "from")?;
+    let to_raw = required_string(object, "to")?;
+    let from = parse_local_datetime_string(&from_raw, today).map_err(err_to_string)?;
+    let to = parse_local_datetime_string(&to_raw, today).map_err(err_to_string)?;
     let kind = match optional_string(object, "kind")? {
         Some(raw) => Some(ScheduleKind::from_db(&raw)
             .ok_or_else(|| format!("参数 kind 取值非法: {raw}"))?),
@@ -405,7 +413,32 @@ fn execute_list_occurrences(db: &Database, object: &Map<String, Value>) -> Resul
     let mut occurrences = service::list_occurrences(db, from, to, kind).map_err(err_to_string)?;
     let total = occurrences.len();
     occurrences.truncate(limit);
-    Ok(json!({ "occurrences": occurrences, "total": total }))
+
+    // 返回给模型的时间同样是本地字符串：模型可直接原样复用到后续调用。
+    let items: Vec<Value> = occurrences
+        .iter()
+        .map(|occurrence| {
+            json!({
+                "occurrenceId": occurrence.occurrence_id,
+                "scheduleId": occurrence.schedule_id,
+                "kind": occurrence.kind.as_str(),
+                "title": occurrence.title,
+                "startAt": format_local_datetime_string(occurrence.start_at),
+                "endAt": occurrence.end_at.map(format_local_datetime_string),
+                "status": occurrence.status.as_str(),
+                "subtasksTotal": occurrence.subtasks_total,
+                "subtasksDone": occurrence.subtasks_done,
+                "reminderMethods": occurrence.reminder_methods,
+                "extraReminderTimes": occurrence
+                    .extra_reminder_times
+                    .iter()
+                    .map(|millis| format_local_datetime_string(*millis))
+                    .collect::<Vec<_>>(),
+                "isRecurring": occurrence.is_recurring,
+            })
+        })
+        .collect();
+    Ok(json!({ "occurrences": items, "total": total }))
 }
 
 fn execute_add_schedule(db: &Database, object: &Map<String, Value>) -> Result<Value, String> {
@@ -434,7 +467,12 @@ fn execute_set_status(db: &Database, object: &Map<String, Value>) -> Result<Valu
     let status_raw = required_string(object, "status")?;
     let status = TodoStatus::from_db(&status_raw)
         .ok_or_else(|| format!("参数 status 取值非法: {status_raw}"))?;
-    let occurrence_start_at = optional_i64(object, "occurrenceStartAt")?;
+    let occurrence_start_at = match optional_string(object, "occurrenceStartAt")? {
+        Some(raw) => Some(
+            parse_local_datetime_string(&raw, today_local_date()).map_err(err_to_string)?,
+        ),
+        None => None,
+    };
     let record = service::set_schedule_status(db, &id, status, occurrence_start_at)
         .map_err(err_to_string)?;
     // 重复待办按次覆盖时，基础 status 不变；响应里返回被操作那次的实际状态。
@@ -469,9 +507,36 @@ fn execute_delete_schedule(
 // 参数解析辅助
 // ---------------------------------------------------------------------------
 
-/// 从参数对象反序列化日程输入；kind/title 缺失等 serde 错误转成可读消息。
+/// 从参数对象反序列化日程输入。
+///
+/// 工具接口的 `startAt` / `endAt` 是本地时间字符串（'YYYY-MM-DD HH:MM'），
+/// 内部 DTO 是毫秒整数：这里先取出字符串换算成毫秒再交给 serde。
+/// 传数字（毫秒时间戳）直接拒绝，避免模型继续猜大数字。
 fn parse_schedule_input(object: &Map<String, Value>) -> Result<ScheduleInput, String> {
-    serde_json::from_value(Value::Object(object.clone()))
+    let today = today_local_date();
+    let mut normalized = object.clone();
+    for key in ["startAt", "endAt"] {
+        match normalized.get(key) {
+            None | Some(Value::Null) => {
+                normalized.remove(key);
+            }
+            Some(Value::String(raw)) => {
+                let millis = parse_local_datetime_string(raw, today).map_err(err_to_string)?;
+                normalized.insert(key.to_string(), json!(millis));
+            }
+            Some(Value::Number(_)) => {
+                return Err(format!(
+                    "参数 {key} 不要用毫秒时间戳，请用本地时间字符串 'YYYY-MM-DD HH:MM'"
+                ));
+            }
+            Some(_) => {
+                return Err(format!(
+                    "参数 {key} 必须是本地时间字符串 'YYYY-MM-DD HH:MM'"
+                ));
+            }
+        }
+    }
+    serde_json::from_value(Value::Object(normalized))
         .map_err(|err| format!("日程字段解析失败: {err}"))
 }
 
@@ -501,25 +566,6 @@ fn required_string(object: &Map<String, Value>, key: &str) -> Result<String, Str
         return Err(format!("参数 {key} 不能为空"));
     }
     Ok(text.to_string())
-}
-
-fn required_i64(object: &Map<String, Value>, key: &str) -> Result<i64, String> {
-    let value = object
-        .get(key)
-        .ok_or_else(|| format!("缺少必需参数 {key}"))?;
-    value
-        .as_i64()
-        .ok_or_else(|| format!("参数 {key} 必须是整数"))
-}
-
-fn optional_i64(object: &Map<String, Value>, key: &str) -> Result<Option<i64>, String> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_i64()
-            .map(Some)
-            .ok_or_else(|| format!("参数 {key} 必须是整数")),
-    }
 }
 
 fn optional_limit(
@@ -615,7 +661,6 @@ mod tests {
     #[test]
     fn add_update_delete_round_trip() {
         let db = fixture();
-        let start = 1_760_000_000_000i64;
 
         let added = run(
             &db,
@@ -623,8 +668,8 @@ mod tests {
             &json!({
                 "kind": "event",
                 "title": "项目周会",
-                "startAt": start,
-                "endAt": start + 3_600_000,
+                "startAt": "2026-12-01 09:00",
+                "endAt": "2026-12-01 10:00",
                 "detail": "会议室 A"
             }),
         )
@@ -640,13 +685,22 @@ mod tests {
                 "id": id,
                 "kind": "event",
                 "title": "项目周会（改期）",
-                "startAt": start,
-                "endAt": start + 7_200_000
+                "startAt": "2026-12-01 09:00",
+                "endAt": "2026-12-01 11:00"
             }),
         )
         .expect("更新应成功");
         let updated = parse_result(&updated);
         assert_eq!(updated["event"], "UPDATE");
+
+        // 检索返回的时间也是字符串，可直接复用。
+        let found = parse_result(
+            &run(&db, TOOL_SEARCH_SCHEDULES, &json!({ "query": "改期" }))
+                .expect("检索应成功"),
+        );
+        let results = found["results"].as_array().expect("应有 results");
+        assert_eq!(results[0]["startAt"], "2026-12-01 09:00");
+        assert_eq!(results[0]["endAt"], "2026-12-01 11:00");
 
         let deleted = parse_result(
             &run(&db, TOOL_DELETE_SCHEDULE, &json!({ "id": id }))
@@ -659,6 +713,23 @@ mod tests {
                 .expect("应返回摘要")
                 .contains("改期")
         );
+    }
+
+    #[test]
+    fn millisecond_timestamps_are_rejected() {
+        let db = fixture();
+        let rejected = run(
+            &db,
+            TOOL_ADD_SCHEDULE,
+            &json!({
+                "kind": "event",
+                "title": "时间戳事件",
+                "startAt": 1_760_000_000_000i64,
+                "endAt": 1_760_003_600_000i64
+            }),
+        )
+        .expect_err("毫秒时间戳应被拒绝");
+        assert!(rejected.contains("不要用毫秒时间戳"), "{rejected}");
     }
 
     #[test]
@@ -677,15 +748,14 @@ mod tests {
         assert!(rejected.is_err());
 
         // 合法：有截止时间的每日待办。
-        let start = 1_760_000_000_000i64;
         let added = run(
             &db,
             TOOL_ADD_SCHEDULE,
             &json!({
                 "kind": "todo",
                 "title": "每天写日志",
-                "startAt": start,
-                "endAt": start + 3_600_000,
+                "startAt": "2026-12-01 09:00",
+                "endAt": "2026-12-01 10:00",
                 "repeatRule": { "kind": "daily", "end": { "kind": "count", "count": 5 } },
                 "subtasks": [{ "title": "整理要点" }]
             }),
@@ -700,15 +770,20 @@ mod tests {
         let listed = run(
             &db,
             TOOL_LIST_SCHEDULE_OCCURRENCES,
-            &json!({ "from": start, "to": start + 30 * 86_400_000i64 }),
+            &json!({ "from": "2026-12-01 00:00", "to": "2026-12-31 23:59" }),
         )
         .expect("展开应成功");
         let listed = parse_result(&listed);
         let occurrences = listed["occurrences"].as_array().expect("应有 occurrences");
         assert_eq!(occurrences.len(), 5, "次数结束条件应限制展开为 5 次");
+        assert_eq!(occurrences[0]["startAt"], "2026-12-01 09:00");
+        assert_eq!(occurrences[1]["startAt"], "2026-12-02 09:00");
 
-        // 按次标记完成。
-        let first_start = occurrences[0]["startAt"].as_i64().expect("应有开始时间");
+        // 按次标记完成：原样复用返回的字符串时间。
+        let first_start = occurrences[0]["startAt"]
+            .as_str()
+            .expect("应返回字符串开始时间")
+            .to_string();
         let set = run(
             &db,
             TOOL_SET_SCHEDULE_STATUS,
@@ -718,7 +793,6 @@ mod tests {
         assert_eq!(parse_result(&set)["status"], "done");
 
         // 非待办不允许切换完成状态。
-        let event_start = start + 86_400_000i64;
         let event = parse_result(
             &run(
                 &db,
@@ -726,8 +800,8 @@ mod tests {
                 &json!({
                     "kind": "event",
                     "title": "会议",
-                    "startAt": event_start,
-                    "endAt": event_start + 3_600_000
+                    "startAt": "2026-12-02 09:00",
+                    "endAt": "2026-12-02 10:00"
                 }),
             )
             .expect("新增事件应成功"),
@@ -768,7 +842,6 @@ mod tests {
     #[test]
     fn search_schedules_finds_created_record() {
         let db = fixture();
-        let start = 1_760_000_000_000i64;
         run(
             &db,
             TOOL_ADD_SCHEDULE,
@@ -794,6 +867,5 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0]["kind"], "reminder");
         assert_eq!(results[0]["title"], "提交周报");
-        let _ = start;
     }
 }

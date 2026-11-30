@@ -801,6 +801,85 @@ pub fn parse_time_of_day(value: &str) -> AppResult<chrono::NaiveTime> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// 工具接口（MCP）用的人类可读时间字符串
+//
+// 工具参数与返回值不使用毫秒时间戳：大数字容易被模型算错。统一为本地时间
+// 字符串，**最多精确到分**（秒一律不允许出现），由后端换算成内部毫秒。
+// ---------------------------------------------------------------------------
+
+/// 工具接口时间格式说明，供错误消息与 Schema 描述复用。
+pub const TOOL_TIME_FORMAT_HINT: &str = "'YYYY-MM-DD HH:MM'（本地时间，精确到分）";
+
+/// 解析工具接口的 'YYYY-MM-DD HH:MM' / 'YYYY-MM-DD' / 'HH:MM' 本地时间。
+///
+/// - 完整日期时间：按本地时区换算成毫秒；
+/// - 只给日期：取当天 00:00；
+/// - 只给时刻：取 `today` 那一天（由调用方按「当前本地日期」传入）。
+///
+/// 显式拒绝带秒的输入（'HH:MM:SS'），避免调用方把「精确到分」当建议而非约束。
+pub fn parse_local_datetime_string(value: &str, today: chrono::NaiveDate) -> AppResult<i64> {
+    let raw = value.trim();
+    if raw.is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "时间不能为空，应为 {TOOL_TIME_FORMAT_HINT}"
+        )));
+    }
+
+    // 日期 + 时刻（用空格或 T 分隔都接受）。
+    let normalized = raw.replace('T', " ");
+    let parts: Vec<&str> = normalized.split_whitespace().collect();
+    let (date, time) = match parts.len() {
+        2 => (Some(parts[0]), Some(parts[1])),
+        1 if parts[0].contains(':') => (None, Some(parts[0])),
+        1 => (Some(parts[0]), None),
+        _ => (None, None),
+    };
+
+    let parsed_date = match date {
+        Some(text) => parse_date(text)?,
+        None => today,
+    };
+    let parsed_time = match time {
+        Some(text) => {
+            if text.matches(':').count() > 1 {
+                return Err(AppError::InvalidInput(format!(
+                    "时间不要精确到秒：{raw}，应为 {TOOL_TIME_FORMAT_HINT}"
+                )));
+            }
+            chrono::NaiveTime::parse_from_str(text, "%H:%M").map_err(|_| {
+                AppError::InvalidInput(format!(
+                    "时刻格式非法：{raw}，应为 {TOOL_TIME_FORMAT_HINT}"
+                ))
+            })?
+        }
+        None => chrono::NaiveTime::from_hms_opt(0, 0, 0).expect("零点必然合法"),
+    };
+
+    Ok(repeat::local_naive_to_millis(
+        parsed_date.and_time(parsed_time),
+    ))
+}
+
+/// 毫秒 → 工具接口的 'YYYY-MM-DD HH:MM'（本地时间，精确到分）。
+pub fn format_local_datetime_string(millis: i64) -> String {
+    use chrono::TimeZone;
+    match chrono::Local.timestamp_millis_opt(millis).earliest() {
+        Some(value) => value.format("%Y-%m-%d %H:%M").to_string(),
+        None => String::new(),
+    }
+}
+
+/// 当前本地日期，供「只给时刻」的参数补日期。
+pub fn today_local_date() -> chrono::NaiveDate {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(crate::session::now_millis())
+        .earliest()
+        .map(|value| value.date_naive())
+        .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("纪元日期必然存在"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1011,5 +1090,48 @@ mod tests {
         value.trigger.as_mut().expect("已设置").date_kind = TriggerDateKind::Absolute;
         value.trigger.as_mut().expect("已设置").date_value = "2026/03/05".to_string();
         assert!(validate_schedule_input(&value, 0).is_err(), "日期格式非法");
+    }
+
+    #[test]
+    fn tool_time_string_parses_to_local_millis() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).expect("日期必然合法");
+
+        let full = parse_local_datetime_string("2026-12-01 15:30", today).expect("完整时间应合法");
+        assert_eq!(
+            format_local_datetime_string(full),
+            "2026-12-01 15:30",
+            "往返格式化应保持一致"
+        );
+
+        // 'T' 分隔同样接受。
+        let with_t = parse_local_datetime_string("2026-12-01T09:05", today).expect("T 分隔应合法");
+        assert_eq!(format_local_datetime_string(with_t), "2026-12-01 09:05");
+
+        // 只给日期 → 当天 00:00。
+        let date_only = parse_local_datetime_string("2026-12-01", today).expect("纯日期应合法");
+        assert_eq!(format_local_datetime_string(date_only), "2026-12-01 00:00");
+
+        // 只给时刻 → 补今天。
+        let time_only = parse_local_datetime_string("08:15", today).expect("纯时刻应合法");
+        assert_eq!(format_local_datetime_string(time_only), "2026-11-30 08:15");
+    }
+
+    #[test]
+    fn tool_time_string_rejects_seconds_and_bad_input() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).expect("日期必然合法");
+
+        let with_seconds =
+            parse_local_datetime_string("2026-12-01 15:30:00", today).expect_err("带秒应拒绝");
+        assert!(with_seconds.to_string().contains("不要精确到秒"));
+
+        assert!(parse_local_datetime_string("", today).is_err(), "空值应拒绝");
+        assert!(
+            parse_local_datetime_string("2026/12/01 15:30", today).is_err(),
+            "斜杠日期应拒绝"
+        );
+        assert!(
+            parse_local_datetime_string("2026-12-01 25:00", today).is_err(),
+            "非法时刻应拒绝"
+        );
     }
 }

@@ -62,7 +62,8 @@ fn weekday_from_number(value: u32) -> Option<Weekday> {
     }
 }
 
-/// 日期 → 周几数值（1=周一 … 7=周日）。
+/// 日期 → 周几数值（1=周一 … 7=周日）。仅测试断言使用。
+#[cfg(test)]
 fn weekday_number(date: NaiveDate) -> u32 {
     date.weekday().number_from_monday()
 }
