@@ -14,6 +14,7 @@ import { EmbeddingStatusBadge } from "@/features/memory/embedding_status_badge";
 import { useEmbeddingDownloadPrompt } from "@/features/memory/use_embedding_download_prompt";
 import { Sidebar } from "./sidebar";
 import { SidebarResizeHandle } from "./sidebar_resize_handle";
+import { TITLEBAR_HEIGHT, TitleBar } from "./title_bar";
 
 /**
  * 应用壳：三档响应式。
@@ -98,41 +99,49 @@ export function AppShell() {
   }, [is_overlay_open, closeOverlay]);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-canvas text-fg">
-      {breakpoint !== "narrow" ? (
-        <aside
-          className={cn(
-            "relative h-full shrink-0 overflow-hidden border-r border-line bg-sidebar transition-[width] duration-200",
-            breakpoint === "wide" && (is_sidebar_collapsed ? "w-16" : null),
-            breakpoint === "medium" && "w-16",
-          )}
-          style={
-            breakpoint === "wide" && !is_sidebar_collapsed
-              ? { width: sidebar_width, transitionDuration: is_resizing_sidebar ? "0s" : undefined }
-              : undefined
-          }
-        >
-          <Sidebar
-            collapsed={breakpoint === "medium" ? true : is_sidebar_collapsed}
-            variant={sidebar_variant}
-            onToggleCollapse={breakpoint === "wide" ? toggleSidebarCollapsed : undefined}
-            onExpand={breakpoint === "medium" ? openMediumOverlay : undefined}
-            onNavigate={breakpoint === "medium" ? closeMediumOverlay : undefined}
-          />
-          {breakpoint === "wide" && !is_sidebar_collapsed ? (
-            <SidebarResizeHandle
-              width={sidebar_width}
-              on_resize={setSidebarWidth}
-              on_commit={commitSidebarWidth}
-              on_drag_start={() => setResizingSidebar(true)}
-              on_drag_end={() => setResizingSidebar(false)}
-            />
-          ) : null}
-        </aside>
-      ) : null}
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-canvas text-fg">
+      {/* 系统标题栏已关闭（decorations: false），由这里自绘。 */}
+      <TitleBar />
 
-      <div className="flex min-w-0 flex-1 flex-col bg-bg">
-        <Outlet />
+      <div className="flex min-h-0 w-full flex-1 overflow-hidden">
+        {breakpoint !== "narrow" ? (
+          <aside
+            className={cn(
+              "relative h-full shrink-0 overflow-hidden border-r border-line bg-sidebar transition-[width] duration-200",
+              breakpoint === "wide" && (is_sidebar_collapsed ? "w-16" : null),
+              breakpoint === "medium" && "w-16",
+            )}
+            style={
+              breakpoint === "wide" && !is_sidebar_collapsed
+                ? {
+                    width: sidebar_width,
+                    transitionDuration: is_resizing_sidebar ? "0s" : undefined,
+                  }
+                : undefined
+            }
+          >
+            <Sidebar
+              collapsed={breakpoint === "medium" ? true : is_sidebar_collapsed}
+              variant={sidebar_variant}
+              onToggleCollapse={breakpoint === "wide" ? toggleSidebarCollapsed : undefined}
+              onExpand={breakpoint === "medium" ? openMediumOverlay : undefined}
+              onNavigate={breakpoint === "medium" ? closeMediumOverlay : undefined}
+            />
+            {breakpoint === "wide" && !is_sidebar_collapsed ? (
+              <SidebarResizeHandle
+                width={sidebar_width}
+                on_resize={setSidebarWidth}
+                on_commit={commitSidebarWidth}
+                on_drag_start={() => setResizingSidebar(true)}
+                on_drag_end={() => setResizingSidebar(false)}
+              />
+            ) : null}
+          </aside>
+        ) : null}
+
+        <div className="flex min-w-0 flex-1 flex-col bg-bg">
+          <Outlet />
+        </div>
       </div>
 
       <EvidenceCleanupDialog />
@@ -168,7 +177,8 @@ export function AppShell() {
       )}
 
       {is_overlay_open ? (
-        <div className="fixed inset-0 z-40">
+        // 抽屉从标题栏下沿开始，避免盖住窗口控制按钮。
+        <div className="fixed inset-x-0 bottom-0 z-40" style={{ top: TITLEBAR_HEIGHT }}>
           <div
             className="absolute inset-0 bg-[#101828]/20"
             onClick={closeOverlay}
