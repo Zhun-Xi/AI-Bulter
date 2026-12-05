@@ -3,8 +3,6 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
 import app_icon_url from "@/assets/app_icon.png";
 import {
-  Brain,
-  CalendarDays,
   ChevronRight,
   Ellipsis,
   Folder,
@@ -16,12 +14,11 @@ import {
   PanelLeftOpen,
   Pencil,
   Search,
-  Settings,
   Trash2,
 } from "lucide-react";
 import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
-import { isMobilePlatform } from "@/shared/lib/platform";
+import { PRIMARY_NAV_ENTRIES, type PrimaryNavEntry } from "@/shared/lib/nav_entries";
 import { SETTINGS_NAV_ENTRIES } from "@/shared/lib/settings_entries";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
@@ -48,9 +45,19 @@ import { useSessionStore } from "@/stores/session_store";
 /** 侧栏形态：对话页带会话列表，设置页只留设置导航。 */
 export type SidebarVariant = "chat" | "settings";
 
+/** 「记忆」「日程」入口：数据来自顶级导航的唯一数据源。 */
+const CONTENT_NAV_ENTRIES: PrimaryNavEntry[] = PRIMARY_NAV_ENTRIES.filter(
+  (entry) => entry.to !== "/chat" && !entry.to.startsWith("/settings"),
+);
+const SETTINGS_NAV_ENTRY: PrimaryNavEntry = PRIMARY_NAV_ENTRIES.find((entry) =>
+  entry.to.startsWith("/settings"),
+)!;
+
 export interface SidebarProps {
   collapsed: boolean;
   variant?: SidebarVariant;
+  /** 是否显示记忆 / 日程 / 设置等顶级入口；窄屏有底部标签栏时关掉，抽屉只管会话。 */
+  show_destinations?: boolean;
   /** 宽屏折叠/展开。 */
   onToggleCollapse?: () => void;
   /** 中等宽度下展开覆盖层。 */
@@ -63,13 +70,12 @@ export interface SidebarProps {
 export function Sidebar({
   collapsed,
   variant = "chat",
+  show_destinations = true,
   onToggleCollapse,
   onExpand,
   onNavigate,
 }: SidebarProps) {
   const conversations = useSessionStore((state) => state.conversations);
-  // 移动端与桌面端的入口布局不同：手机上设置入口上移到顶部（贴底够不到）。
-  const is_mobile = isMobilePlatform();
   const folders = useSessionStore((state) => state.folders);
   const query = useSessionStore((state) => state.query);
   const setQuery = useSessionStore((state) => state.setQuery);
@@ -251,33 +257,24 @@ export function Sidebar({
       ) : collapsed ? (
         <div className="flex flex-col items-center gap-1 px-2 pt-1">
           <NewSessionButton collapsed onNavigate={onNavigate} />
-          <div className="my-1 h-px w-6 bg-line" />
-          <RailEntry icon={Brain} label="记忆" to="/memory" onNavigate={onNavigate} />
-          <RailEntry
-            icon={CalendarDays}
-            label="日程"
-            to="/schedule"
-            onNavigate={onNavigate}
-          />
+          {show_destinations ? (
+            <>
+              <div className="my-1 h-px w-6 bg-line" />
+              {CONTENT_NAV_ENTRIES.map((entry) => (
+                <RailEntry
+                  key={entry.to}
+                  icon={entry.icon}
+                  label={entry.label}
+                  to={entry.to}
+                  onNavigate={onNavigate}
+                />
+              ))}
+            </>
+          ) : null}
         </div>
       ) : (
         <div className="px-2 pt-1">
           <NewSessionButton onNavigate={onNavigate} />
-          {/*
-           * 移动端把「设置」放在顶部：手机屏幕高，贴底的入口拇指够不到。
-           * 桌面端仍保留底部入口（那里靠鼠标，位置不是问题）。
-           */}
-          {is_mobile ? (
-            <NavLink
-              to="/settings/model"
-              onClick={onNavigate}
-              className="mt-1 flex min-h-10 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
-            >
-              <Settings size={15} />
-              <span className="flex-1 text-left">设置</span>
-              <ChevronRight size={13} className="text-muted" />
-            </NavLink>
-          ) : null}
           <div className="relative mt-1.5 flex items-center gap-1">
             <div className="relative min-w-0 flex-1">
               <Search
@@ -289,7 +286,7 @@ export function Sidebar({
                 placeholder="搜索会话"
                 aria-label="搜索会话"
                 className={cn(
-                  "h-8 w-full rounded-control border border-transparent bg-transparent pl-8 pr-2 text-[12.5px] text-fg",
+                  "h-8 touch:min-h-11 touch:text-[16px] w-full rounded-control border border-transparent bg-transparent pl-8 pr-2 text-[12.5px] text-fg",
                   "placeholder:text-muted hover:bg-white/60",
                   "focus:border-line focus:bg-bg focus:outline-none",
                 )}
@@ -312,15 +309,19 @@ export function Sidebar({
             </Tooltip>
           </div>
 
-          <div className="mt-2 flex flex-col gap-0.5">
-            <NavEntry icon={Brain} label="记忆" to="/memory" onNavigate={onNavigate} />
-            <NavEntry
-              icon={CalendarDays}
-              label="日程"
-              to="/schedule"
-              onNavigate={onNavigate}
-            />
-          </div>
+          {show_destinations ? (
+            <div className="mt-2 flex flex-col gap-0.5">
+              {CONTENT_NAV_ENTRIES.map((entry) => (
+                <NavEntry
+                  key={entry.to}
+                  icon={entry.icon}
+                  label={entry.label}
+                  to={entry.to}
+                  onNavigate={onNavigate}
+                />
+              ))}
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -387,95 +388,95 @@ export function Sidebar({
         </>
       )}
 
-      <div
-        className={cn(
-          // 移动端设置入口已上移到内容区顶部（贴在新建会话下），底栏不再需要。
-          is_mobile && variant !== "settings" && "hidden",
-          "border-t border-line/80",
-          collapsed ? "flex flex-col items-center gap-1 p-2" : "p-2",
-        )}
-      >
-        {variant === "settings" ? (
-          collapsed ? (
-            <Tooltip content="返回对话" side="right">
+      {show_destinations ? (
+        <div
+          className={cn(
+            "border-t border-line/80",
+            collapsed ? "flex flex-col items-center gap-1 p-2" : "p-2",
+          )}
+        >
+          {variant === "settings" ? (
+            collapsed ? (
+              <Tooltip content="返回对话" side="right">
+                <NavLink
+                  to="/chat"
+                  onClick={onNavigate}
+                  aria-label="返回对话"
+                  className="inline-flex size-11 items-center justify-center rounded-control text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
+                >
+                  <MessageCircle size={16} />
+                </NavLink>
+              </Tooltip>
+            ) : (
               <NavLink
                 to="/chat"
                 onClick={onNavigate}
-                aria-label="返回对话"
-                className="inline-flex size-11 items-center justify-center rounded-control text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
+                className="flex min-h-8 touch:min-h-11 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
               >
-                <MessageCircle size={16} />
+                <MessageCircle size={15} />
+                <span className="flex-1 text-left">返回对话</span>
               </NavLink>
-            </Tooltip>
+            )
+          ) : collapsed ? (
+            <RailEntry
+              icon={SETTINGS_NAV_ENTRY.icon}
+              label={SETTINGS_NAV_ENTRY.label}
+              to={SETTINGS_NAV_ENTRY.to}
+              onNavigate={onNavigate}
+            />
           ) : (
-            <NavLink
-              to="/chat"
-              onClick={onNavigate}
-              className="flex min-h-8 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
-            >
-              <MessageCircle size={15} />
-              <span className="flex-1 text-left">返回对话</span>
-            </NavLink>
-          )
-        ) : collapsed ? (
-          <RailEntry
-            icon={Settings}
-            label="设置"
-            to="/settings/model"
-            onNavigate={onNavigate}
-          />
-        ) : (
-          <>
-            <div
-              className={cn(
-                "flex items-center rounded-control",
-                is_settings_active && "bg-bg shadow-[0_1px_1px_rgba(16,24,40,.04)]",
-              )}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigate?.();
-                  navigate("/settings/model");
-                }}
+            <>
+              <div
                 className={cn(
-                  "flex min-h-8 flex-1 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] transition-colors",
-                  is_settings_active
-                    ? "font-medium text-fg"
-                    : "text-[#3f444b] hover:bg-hover hover:text-fg",
+                  "flex items-center rounded-control",
+                  is_settings_active && "bg-bg shadow-[0_1px_1px_rgba(16,24,40,.04)]",
                 )}
               >
-                <Settings size={15} />
-                <span className="flex-1 text-left">设置</span>
-              </button>
-              <IconButton
-                label={is_settings_expanded ? "收起设置子项" : "展开设置子项"}
-                size="sm"
-                onClick={() => setSettingsExpanded((value) => !value)}
-              >
-                <ChevronRight
-                  size={13}
-                  className={cn("transition-transform", is_settings_expanded && "rotate-90")}
-                />
-              </IconButton>
-            </div>
-            {is_settings_expanded ? (
-              <div className="mb-1 mt-0.5 flex flex-col gap-0.5 pl-2">
-                {SETTINGS_NAV_ENTRIES.map((entry) => (
-                  <NavEntry
-                    key={entry.to}
-                    icon={entry.icon}
-                    label={entry.label}
-                    to={entry.to}
-                    onNavigate={onNavigate}
-                    small
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate?.();
+                    navigate(SETTINGS_NAV_ENTRY.to);
+                  }}
+                  className={cn(
+                    "flex min-h-8 touch:min-h-11 flex-1 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] transition-colors",
+                    is_settings_active
+                      ? "font-medium text-fg"
+                      : "text-[#3f444b] hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  <SETTINGS_NAV_ENTRY.icon size={15} />
+                  <span className="flex-1 text-left">{SETTINGS_NAV_ENTRY.label}</span>
+                </button>
+                <IconButton
+                  label={is_settings_expanded ? "收起设置子项" : "展开设置子项"}
+                  size="sm"
+                  onClick={() => setSettingsExpanded((value) => !value)}
+                >
+                  <ChevronRight
+                    size={13}
+                    className={cn("transition-transform", is_settings_expanded && "rotate-90")}
                   />
-                ))}
+                </IconButton>
               </div>
-            ) : null}
-          </>
-        )}
-      </div>
+              {is_settings_expanded ? (
+                <div className="mb-1 mt-0.5 flex flex-col gap-0.5 pl-2">
+                  {SETTINGS_NAV_ENTRIES.map((entry) => (
+                    <NavEntry
+                      key={entry.to}
+                      icon={entry.icon}
+                      label={entry.label}
+                      to={entry.to}
+                      onNavigate={onNavigate}
+                      small
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : null}
 
       <Dialog open={is_create_folder_open} onOpenChange={setCreateFolderOpen}>
         <DialogContent>
@@ -790,7 +791,7 @@ function NavEntry({
       className={({ isActive }) =>
         cn(
           "flex items-center gap-2 rounded-control px-2 py-1.5 transition-colors",
-          small ? "min-h-8 text-[12px]" : "min-h-9 text-[13px]",
+          small ? "min-h-8 touch:min-h-11 text-[12px]" : "min-h-9 touch:min-h-11 text-[13px]",
           isActive
             ? is_flat
               ? "bg-hover font-medium text-fg"

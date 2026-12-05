@@ -398,11 +398,11 @@ export function ChatPage() {
 }
 
 function HeroTopBar() {
-  const openMobileDrawer = useAppStore((state) => state.openMobileDrawer);
+  const openSidebarOverlay = useAppStore((state) => state.openSidebarOverlay);
 
   return (
     <div className="flex h-[52px] shrink-0 items-center px-3 md:hidden">
-      <IconButton label="打开侧边栏" onClick={openMobileDrawer}>
+      <IconButton label="打开侧边栏" onClick={openSidebarOverlay}>
         <Menu size={18} />
       </IconButton>
     </div>

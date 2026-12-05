@@ -25,7 +25,7 @@ export function ChatHeader({
   on_open_branch_tree,
   is_branch_tree_available,
 }: ChatHeaderProps) {
-  const openMobileDrawer = useAppStore((state) => state.openMobileDrawer);
+  const openSidebarOverlay = useAppStore((state) => state.openSidebarOverlay);
   const convertTemp = useSessionStore((state) => state.convertTemp);
   const navigate = useNavigate();
   const [is_converting, setConverting] = useState(false);
@@ -46,7 +46,7 @@ export function ChatHeader({
 
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-1.5 border-b border-line/70 px-3 md:px-6">
-      <IconButton label="打开侧边栏" onClick={openMobileDrawer} className="md:hidden">
+      <IconButton label="打开侧边栏" onClick={openSidebarOverlay} className="md:hidden">
         <Menu size={18} />
       </IconButton>
 

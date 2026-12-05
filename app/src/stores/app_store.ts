@@ -44,8 +44,8 @@ function readStoredSidebarWidth(): number {
 interface AppState {
   app_meta: AppMeta | null;
   is_sidebar_collapsed: boolean;
-  is_medium_overlay_open: boolean;
-  is_mobile_drawer_open: boolean;
+  /** 侧栏以覆盖层形式展开（中屏展开层 / 窄屏抽屉）；同一时刻只会有一种形态。 */
+  is_sidebar_overlay_open: boolean;
   sidebar_width: number;
   /** 软键盘正在弹出（可视视口明显矮于布局视口）；由 useAppViewport 维护。 */
   is_keyboard_open: boolean;
@@ -57,10 +57,8 @@ interface AppState {
   setSidebarWidth: (width: number) => void;
   /** 拖拽结束时把当前宽度写入 localStorage。 */
   commitSidebarWidth: () => void;
-  openMediumOverlay: () => void;
-  closeMediumOverlay: () => void;
-  openMobileDrawer: () => void;
-  closeMobileDrawer: () => void;
+  openSidebarOverlay: () => void;
+  closeSidebarOverlay: () => void;
   setKeyboardOpen: (is_open: boolean) => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (toast_id: string) => void;
@@ -69,8 +67,7 @@ interface AppState {
 export const useAppStore = create<AppState>()((set, get) => ({
   app_meta: null,
   is_sidebar_collapsed: false,
-  is_medium_overlay_open: false,
-  is_mobile_drawer_open: false,
+  is_sidebar_overlay_open: false,
   sidebar_width: readStoredSidebarWidth(),
   is_keyboard_open: false,
   toasts: [],
@@ -100,17 +97,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 写不进就只当本次会话有效。
     }
   },
-  openMediumOverlay: () => {
-    set({ is_medium_overlay_open: true });
+  openSidebarOverlay: () => {
+    set({ is_sidebar_overlay_open: true });
   },
-  closeMediumOverlay: () => {
-    set({ is_medium_overlay_open: false });
-  },
-  openMobileDrawer: () => {
-    set({ is_mobile_drawer_open: true });
-  },
-  closeMobileDrawer: () => {
-    set({ is_mobile_drawer_open: false });
+  closeSidebarOverlay: () => {
+    set({ is_sidebar_overlay_open: false });
   },
   setKeyboardOpen: (is_open) => {
     set({ is_keyboard_open: is_open });
