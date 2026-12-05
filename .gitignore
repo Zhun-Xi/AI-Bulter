@@ -8,6 +8,11 @@ dist-ssr/
 target/
 app/src-tauri/target/
 
+# Android 生成工程（tauri android init 产物，含本机签名密钥）
+app/src-tauri/gen/android/
+# 打包产物归档
+dist_build/
+
 # 日志
 *.log
 npm-debug.log*

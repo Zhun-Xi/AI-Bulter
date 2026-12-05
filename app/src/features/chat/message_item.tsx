@@ -13,6 +13,7 @@ import { MarkdownContent } from "@/shared/ui/markdown_content";
 import { BranchSwitcher } from "./branch_switcher";
 import { MessageActions } from "./message_actions";
 import type { ChatModelSelection } from "./model_selector";
+import { collectSavedItems, SavedItemsCards } from "./saved_items_card";
 import { ToolCallCard } from "./tool_call_card";
 
 export interface MessageItemProps {
@@ -41,6 +42,10 @@ export function MessageItem({
   const has_reasoning = is_assistant && (node.reasoningContent ?? "").trim().length > 0;
   const has_tool_calls = node.toolCalls.length > 0;
   const has_error_message = node.status === "error" && Boolean(node.errorMessage);
+  // 本次对话新增的记忆 / 日程；由工具结果解析而来，无需额外请求。
+  // 流式过程中工具结果还在变，确实定稿后再算，避免卡片闪烁。
+  const saved_items =
+    is_assistant && !is_streaming ? collectSavedItems(node.toolCalls) : [];
   // 只有思考、没有正文时被停止：展开思考区，明确告知未生成正文。
   const is_reasoning_only_stop =
     node.status === "interrupted" && !has_content && has_reasoning;
@@ -80,6 +85,7 @@ export function MessageItem({
             on_resolve_approval={on_resolve_approval}
           />
         ) : null}
+        {saved_items.length > 0 ? <SavedItemsCards items={saved_items} /> : null}
         <div
           className={cn(
             "max-w-full break-words text-[14px] leading-[1.75]",

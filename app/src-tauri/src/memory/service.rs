@@ -758,6 +758,15 @@ impl MemoryService {
         self.embedder.status()
     }
 
+    /// 从压缩包或目录导入向量模型文件，并立即尝试加载。
+    ///
+    /// 离线场景（如手机从电脑拷贝）用它替代下载；返回导入后的真实状态，
+    /// 让前端能直接看到是否加载成功。
+    pub async fn import_embedding_model(&self, source: std::path::PathBuf) -> AppResult<MemoryEmbeddingStatus> {
+        self.embedder.import_model(source).await?;
+        Ok(self.embedder.status())
+    }
+
     /// 触发一次向量推理以完成首次加载；无论成功失败都返回当前状态。
     /// 显式下载并加载向量模型；由「下载」按钮或记忆设置触发。
     ///

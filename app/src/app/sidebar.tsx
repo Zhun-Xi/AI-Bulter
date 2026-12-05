@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { isMobilePlatform } from "@/shared/lib/platform";
 import { SETTINGS_NAV_ENTRIES } from "@/shared/lib/settings_entries";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
@@ -67,6 +68,8 @@ export function Sidebar({
   onNavigate,
 }: SidebarProps) {
   const conversations = useSessionStore((state) => state.conversations);
+  // 移动端与桌面端的入口布局不同：手机上设置入口上移到顶部（贴底够不到）。
+  const is_mobile = isMobilePlatform();
   const folders = useSessionStore((state) => state.folders);
   const query = useSessionStore((state) => state.query);
   const setQuery = useSessionStore((state) => state.setQuery);
@@ -260,6 +263,21 @@ export function Sidebar({
       ) : (
         <div className="px-2 pt-1">
           <NewSessionButton onNavigate={onNavigate} />
+          {/*
+           * 移动端把「设置」放在顶部：手机屏幕高，贴底的入口拇指够不到。
+           * 桌面端仍保留底部入口（那里靠鼠标，位置不是问题）。
+           */}
+          {is_mobile ? (
+            <NavLink
+              to="/settings/model"
+              onClick={onNavigate}
+              className="mt-1 flex min-h-10 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-[#3f444b] transition-colors hover:bg-hover hover:text-fg"
+            >
+              <Settings size={15} />
+              <span className="flex-1 text-left">设置</span>
+              <ChevronRight size={13} className="text-muted" />
+            </NavLink>
+          ) : null}
           <div className="relative mt-1.5 flex items-center gap-1">
             <div className="relative min-w-0 flex-1">
               <Search
@@ -372,6 +390,8 @@ export function Sidebar({
 
       <div
         className={cn(
+          // 移动端设置入口已上移到内容区顶部（贴在新建会话下），底栏不再需要。
+          is_mobile && variant !== "settings" && "hidden",
           "border-t border-line/80",
           collapsed ? "flex flex-col items-center gap-1 p-2" : "p-2",
         )}

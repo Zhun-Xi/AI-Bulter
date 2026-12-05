@@ -372,10 +372,8 @@ export function ChatPage() {
       ) : (
         <>
           <MessageList model_selection={model_selection} />
-          <div
-            className="shrink-0"
-            style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-          >
+          {/* 底部安全区由 AppShell 根容器统一处理，这里不再重复叠加。 */}
+          <div className="shrink-0">
             <div className="mx-auto w-full max-w-[780px] px-3 pb-3 pt-1 md:px-6 md:pb-5">
               {embedding_status?.state === "loading" ? (
                 <EmbeddingProgressBanner status={embedding_status} />
@@ -430,10 +428,11 @@ function ChatHero({
   is_temp?: boolean;
 }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-12 pt-4 md:pb-20">
+    // 桌面端垂直居中（视觉平衡）；手机上内容靠上，避免输入框被推到屏幕中部、拇指够不到。
+    <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 pb-12 pt-4 md:justify-center md:pb-20">
       <div className="fade-rise w-full max-w-[780px]">
-        <div className="mb-8 text-center md:mb-10">
-          <h1 className="text-[27px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]">
+        <div className="mb-5 text-center md:mb-10">
+          <h1 className="text-[22px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]">
             开始一段对话
           </h1>
         </div>

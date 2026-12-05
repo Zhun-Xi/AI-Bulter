@@ -70,6 +70,8 @@
     line-height: 1.65;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    /* 移动端不随内容横向漂移；避免下拉整页橡皮筋把顶部栏推出视野。 */
+    overscroll-behavior: none;
   }
 
   h1,

@@ -53,6 +53,20 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // 显式给窗口设置图标：dev 模式直接跑 exe 时，Windows 任务栏按窗口图标显示，
+            // 不设置会落到系统默认占位（空白方块）。`default_window_icon` 取自
+            // `bundle.icon` 配置，因此与打包后的图标同源。
+            //
+            // 仅桌面平台：`set_icon` 在 Android/iOS 上不存在（图标由系统从 manifest 读）。
+            #[cfg(desktop)]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    if let Err(error) = window.set_icon(icon.clone()) {
+                        tracing::warn!(error = %error, "设置窗口图标失败，任务栏可能显示默认图标");
+                    }
+                }
+            }
+
             let data_dir = paths::resolve_app_data_dir(app.handle());
             paths::ensure_data_dir(&data_dir)?;
             paths::ensure_raw_dir(&data_dir)?;
@@ -82,7 +96,9 @@ pub fn run() {
                 db,
                 temp_sessions: TempSessionStore::new(),
                 generation: GenerationRegistry::new(),
-                secrets: SecretStore::new(),
+                // Key 统一存应用私有目录的加密文件（桌面与移动端同一套实现）：
+                // Key 统一存应用私有目录的加密文件（桌面与移动端同一套实现）。
+                secrets: SecretStore::new(&data_dir),
                 approvals: ApprovalRegistry::new(),
                 mcp: McpManager::new(),
                 compaction_cache: CompactionCache::new(),
@@ -142,6 +158,7 @@ pub fn run() {
             commands::memory::save_memory_settings,
             commands::memory::get_memory_embedding_status,
             commands::memory::load_memory_embedding,
+            commands::memory::import_memory_embedding,
             commands::memory::open_evidence_folder,
             commands::memory::list_pending_evidence_cleanups,
             commands::memory::resolve_evidence_cleanup,

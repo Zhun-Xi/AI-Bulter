@@ -32,6 +32,10 @@ const DEFAULT_LIST_LIMIT: usize = 20;
 const MAX_LIST_LIMIT: usize = 50;
 const EVIDENCE_SEARCH_LIMIT: usize = 20;
 const SCORE_DECIMALS: f64 = 10_000.0;
+/// 写入前疑似重复检索取回的条数上限。
+const SUSPECTED_DUPLICATE_LIMIT: usize = 5;
+/// 疑似重复的最低相似度：低于此分不提示，避免把无关记忆当成重复。
+const SUSPECTED_DUPLICATE_MIN_SCORE: f64 = 0.80;
 
 /// 六个记忆工具的目录信息：顺序稳定，供注册表与设置页展示。
 pub fn tool_infos() -> Vec<McpToolInfo> {
@@ -129,13 +133,11 @@ pub fn tool_infos() -> Vec<McpToolInfo> {
         },
         McpToolInfo {
             name: TOOL_ADD_MEMORY.to_string(),
-            description: "新增一条长期记忆。内容要自包含且上下文完整：把事实连同对象、时间、背景一起写清，\
-变化的描述要写明「从什么变成什么、为什么」；专名、数字、日期按原样保留，相对日期换算成绝对日期；\
-用户提问时顺带提到的个人信息也要记；助手只是复述用户的话时不要重复记。\
-写入前先调用 search_memory 查重，能更新已有记忆就不要新增；若返回 event=NONE 说明内容已存在，需要改分类时改用 update_memory。\
-原始依据的保存由用户在记忆页设置的策略决定；策略为「交给 AI」时，只有当前提示词/本轮附件确实是被提取信息的来源才传 saveEvidence=true。\
-从附件提取时把实际使用的文件名放入 evidenceFiles；用户说不要记时不要调用；\
-不要写入召回块或系统提示内容。"
+            description: "新增一条长期记忆。内容的质量标准（完整性、专名、日期换算、该不该记）\
+见系统提示词中的「长期记忆使用规则」，此处只说明接口行为：\
+写入前先调用 search_memory 查重；本工具执行时还会自动检索相似记忆，\
+结果放在返回值的 suspectedDuplicates 里——若其中某条确实是同一件事，改用 update_memory 更新它。\
+saveEvidence 与 evidenceFiles 仅在记忆页策略为「交给 AI 判断」时生效。"
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -166,11 +168,9 @@ pub fn tool_infos() -> Vec<McpToolInfo> {
         },
         McpToolInfo {
             name: TOOL_UPDATE_MEMORY.to_string(),
-            description: "更新一条已有记忆。用户纠正旧事实、或补充细节时先检索再更新；\
-内容同样要自包含且上下文完整，变化的描述要写明「从什么变成什么、为什么」；专名、数字、日期按原样保留；\
-原始依据的保存由用户在记忆页设置的策略决定；策略为「交给 AI」时，只有确实需要溯源才传 saveEvidence=true；\
-从附件提取时把实际使用的文件名放入 evidenceFiles；\
-不要写入召回块或系统提示内容。"
+            description: "更新一条已有记忆。内容的质量标准见系统提示词中的「长期记忆使用规则」，\
+此处只说明接口行为：先用 search_memory 找到目标，再整体替换 content；\
+未传 content 时只改分类。saveEvidence 与 evidenceFiles 仅在记忆页策略为「交给 AI 判断」时生效。"
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -373,6 +373,13 @@ async fn execute_add_memory(
     let category = optional_enum(object, "category", MemoryCategory::from_db)?;
     let save_evidence = optional_bool(object, "saveEvidence", false)?;
     let evidence_files = optional_string_array(object, "evidenceFiles")?;
+
+    // 写入前自动做一次相似检索，把「疑似重复」一并返回给模型。
+    // 本产品没有 Mem0 那种把旧记忆强制喂进抽取提示词的机制，
+    // 模型可能跳过 search_memory 直接写入，因此在这里做代码级兜底。
+    // 检索失败不影响写入：向量模型不可用时只是没有重复提示。
+    let suspected = find_suspected_duplicates(service, db, &content).await;
+
     let effective_save = effective_save_evidence(service, db, save_evidence);
     let (evidence, mut warnings) =
         build_evidence_input(context, effective_save, &evidence_files);
@@ -408,6 +415,11 @@ async fn execute_add_memory(
         "event": event,
         "evidenceSaved": !outcome.record.evidence.is_empty(),
         "evidenceWarnings": warnings,
+        "suspectedDuplicates": suspected,
+        // 供前端在对话里渲染「已新增记忆」卡片：内容与分类直接给出，避免再查一次。
+        "content": outcome.record.content,
+        "category": outcome.record.category,
+        "categoryLabel": memory_category_label(outcome.record.category),
     });
     if let Some(existing_category) = outcome.existing_category {
         result["existingCategory"] = json!(existing_category);
@@ -417,6 +429,61 @@ async fn execute_add_memory(
         }
     }
     to_json(result)
+}
+
+/// 记忆分类的中文标签，供卡片展示。
+fn memory_category_label(category: MemoryCategory) -> &'static str {
+    match category {
+        MemoryCategory::Profile => "个人资料",
+        MemoryCategory::Preference => "偏好",
+        MemoryCategory::Plan => "计划",
+        MemoryCategory::Procedure => "流程",
+        MemoryCategory::Fact => "事实",
+        MemoryCategory::Other => "其他",
+    }
+}
+
+/// 写入前的「疑似重复」检索：返回与待写入内容语义最接近的既有记忆。///
+/// 这是对 Mem0「把旧记忆喂进抽取提示词」的等价替代——本产品由模型自行决定
+/// 是否调用 `search_memory`，可能跳过查重直接写入，因此在工具执行侧补一次。
+/// 检索失败（向量模型未就绪等）只让提示为空，绝不影响写入本身。
+async fn find_suspected_duplicates(
+    service: &MemoryService,
+    db: &Database,
+    content: &str,
+) -> Vec<Value> {
+    let outcome = match service
+        .search(
+            db,
+            content,
+            None,
+            None,
+            None,
+            true, // 只看活跃记忆
+            SUSPECTED_DUPLICATE_LIMIT,
+        )
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            tracing::debug!(error = %err, "写入前疑似重复检索失败，跳过提示");
+            return Vec::new();
+        }
+    };
+
+    outcome
+        .items
+        .iter()
+        .filter(|hit| hit.score >= SUSPECTED_DUPLICATE_MIN_SCORE)
+        .map(|hit| {
+            json!({
+                "id": hit.memory.id,
+                "content": hit.memory.content,
+                "category": hit.memory.category,
+                "score": round_score(hit.score),
+            })
+        })
+        .collect()
 }
 
 async fn execute_update_memory(
@@ -723,7 +790,10 @@ mod tests {
         assert_eq!(add["required"], json!(["content"]));
         assert_eq!(add["properties"]["saveEvidence"]["default"], false);
         assert_eq!(add["properties"]["evidenceFiles"]["type"], "array");
-        assert!(infos[3].description.contains("召回块"));
+        // 质量要求由系统提示词承载，工具描述只讲接口行为并指向它。
+        assert!(infos[3].description.contains("长期记忆使用规则"));
+        assert!(infos[3].description.contains("suspectedDuplicates"));
+        assert!(infos[4].description.contains("长期记忆使用规则"));
         assert_eq!(infos[4].parameters["properties"]["saveEvidence"]["default"], false);
 
         let delete = &infos[5].parameters;
@@ -1035,5 +1105,83 @@ mod tests {
         )
         .await;
         assert!(not_found.is_err());
+    }
+
+    /// `add_memory` 应把最相似的既有记忆放进 `suspectedDuplicates`。
+    #[tokio::test]
+    async fn add_memory_reports_suspected_duplicates() {
+        let fx = fixture();
+        let ctx = context("记住我对花生过敏");
+
+        execute(
+            &fx.service,
+            &fx.db,
+            &ctx,
+            TOOL_ADD_MEMORY,
+            &json!({ "content": "用户对花生过敏" }),
+        )
+        .await
+        .expect("首次写入应成功");
+
+        // 近义改写：与既有记忆高度相似，应作为疑似重复提示出来。
+        let second = execute(
+            &fx.service,
+            &fx.db,
+            &ctx,
+            TOOL_ADD_MEMORY,
+            &json!({ "content": "用户对花生过敏反应明显" }),
+        )
+        .await
+        .expect("第二次写入应成功");
+        let second = parse_result(&second);
+        let suspects = second["suspectedDuplicates"]
+            .as_array()
+            .expect("应始终返回 suspectedDuplicates 数组");
+        assert!(
+            !suspects.is_empty(),
+            "近义内容应至少命中一条疑似重复，实际：{suspects:?}"
+        );
+        assert!(
+            suspects[0]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("花生"),
+            "疑似重复应指向花生那条：{suspects:?}"
+        );
+    }
+
+    /// 语义无关的新内容不应被标记为疑似重复。
+    #[tokio::test]
+    async fn add_memory_skips_unrelated_as_duplicate() {
+        let fx = fixture();
+        let ctx = context("记住我的爱好");
+
+        execute(
+            &fx.service,
+            &fx.db,
+            &ctx,
+            TOOL_ADD_MEMORY,
+            &json!({ "content": "用户对花生过敏" }),
+        )
+        .await
+        .expect("首次写入应成功");
+
+        let unrelated = execute(
+            &fx.service,
+            &fx.db,
+            &ctx,
+            TOOL_ADD_MEMORY,
+            &json!({ "content": "用户每周三晚上打羽毛球" }),
+        )
+        .await
+        .expect("写入应成功");
+        let unrelated = parse_result(&unrelated);
+        let suspects = unrelated["suspectedDuplicates"]
+            .as_array()
+            .expect("应始终返回数组");
+        assert!(
+            suspects.is_empty(),
+            "无关内容不应被判为疑似重复：{suspects:?}"
+        );
     }
 }

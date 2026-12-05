@@ -25,10 +25,12 @@ import {
   getMemoryEvidenceUsage,
   getMemorySettings,
   getMemoryStats,
+  importMemoryEmbedding,
   listMemories,
   listPendingEvidenceCleanups,
   loadMemoryEmbedding,
   openEvidenceFolder,
+  pickMemoryModelSource,
   saveMemorySettings,
   searchMemories,
   setMemoryStatus,
@@ -740,8 +742,40 @@ export function MemoryPage() {
     }
   }
 
-  async function handleToggleAutoRecall(next_enabled: boolean): Promise<void> {
-    if (!settings || is_settings_saving) {
+  /** 从压缩包导入向量模型：离线场景替代下载（例如从电脑拷到手机）。 */
+  async function handleImportEmbedding(): Promise<void> {
+    if (is_embedding_loading || embedding?.state === "loading") {
+      return;
+    }
+    let source: string | null = null;
+    try {
+      source = await pickMemoryModelSource();
+    } catch (error) {
+      pushToast(readErrorMessage(error, "打开文件选择器失败"), "error");
+      return;
+    }
+    if (!source) {
+      return;
+    }
+    setEmbeddingLoading(true);
+    try {
+      const status = await importMemoryEmbedding(source);
+      setEmbedding(status);
+      if (status.state === "ready") {
+        pushToast("向量模型已导入并加载完成");
+      } else if (status.state === "failed") {
+        pushToast(status.error ?? "模型文件已导入，但加载失败", "error");
+      } else {
+        pushToast("模型文件已导入");
+      }
+    } catch (error) {
+      pushToast(readErrorMessage(error, "导入向量模型失败"), "error");
+    } finally {
+      setEmbeddingLoading(false);
+    }
+  }
+
+  async function handleToggleAutoRecall(next_enabled: boolean): Promise<void> {    if (!settings || is_settings_saving) {
       return;
     }
     const previous = settings;
@@ -1097,20 +1131,33 @@ export function MemoryPage() {
                 </p>
               ) : null}
             </div>
-            <Button
-              size="sm"
-              className="max-md:min-h-11 max-md:w-full md:shrink-0"
-              disabled={is_embedding_loading || embedding?.state === "loading"}
-              onClick={() => void handleLoadEmbedding()}
-            >
-              {is_embedding_loading || embedding?.state === "loading"
-                ? "加载中…"
-                : embedding?.state === "ready"
-                  ? "重新加载"
-                  : embedding?.state === "failed"
-                    ? "重试加载"
-                    : "加载向量模型"}
-            </Button>
+            <div className="flex shrink-0 flex-col gap-2 max-md:w-full md:items-end">
+              <Button
+                size="sm"
+                className="max-md:min-h-11 max-md:w-full md:shrink-0"
+                disabled={is_embedding_loading || embedding?.state === "loading"}
+                onClick={() => void handleLoadEmbedding()}
+              >
+                {is_embedding_loading || embedding?.state === "loading"
+                  ? "加载中…"
+                  : embedding?.state === "ready"
+                    ? "重新加载"
+                    : embedding?.state === "failed"
+                      ? "重试加载"
+                      : "加载向量模型"}
+              </Button>
+              {/* 离线导入：从电脑拷贝 zip 到手机后，用它替代 465MB 联网下载。 */}
+              <Button
+                size="sm"
+                variant="secondary"
+                className="max-md:min-h-11 max-md:w-full md:shrink-0"
+                disabled={is_embedding_loading || embedding?.state === "loading"}
+                title="从压缩包（zip）或文件夹导入模型文件，无需联网下载"
+                onClick={() => void handleImportEmbedding()}
+              >
+                从文件导入
+              </Button>
+            </div>
           </div>
 
           {is_embedding_loading || embedding?.state === "loading" ? (

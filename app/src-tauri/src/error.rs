@@ -89,12 +89,6 @@ impl Serialize for AppError {
     }
 }
 
-impl From<keyring::Error> for AppError {
-    fn from(err: keyring::Error) -> Self {
-        AppError::Secret(err.to_string())
-    }
-}
-
 impl From<reqwest::Error> for AppError {
     fn from(err: reqwest::Error) -> Self {
         AppError::Llm(err.to_string())

@@ -53,6 +53,7 @@ import { TextInput } from "@/shared/ui/text_input";
 import { Switch } from "@/shared/ui/switch";
 import { EmptyState } from "@/shared/ui/empty_state";
 import { SectionHeader } from "@/shared/ui/section_header";
+import { isMobilePlatform } from "@/shared/lib/platform";
 import {
   Dialog,
   DialogBody,
@@ -748,10 +749,14 @@ function ProviderCard({
           <FieldRow label="API Key">
             <div className="relative min-w-0">
               <TextInput
-                type={revealed_key !== null ? "text" : "password"}
+                // 移动端固定 text：password 会触发系统安全键盘，那个键盘常无粘贴按钮。
+                type={isMobilePlatform() || revealed_key !== null ? "text" : "password"}
                 value={key_value}
                 aria-label="API Key"
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 readOnly={config.hasApiKey}
                 placeholder={config.hasApiKey ? "" : "sk-…"}
                 className="pr-9 font-mono"
@@ -1777,11 +1782,19 @@ function NewProviderDialog({
             />
           </FieldRow>
           <FieldRow label="API Key">
+            {/*
+             * 移动端用 text 而非 password：系统会给 password 输入框弹「安全键盘」，
+             * 那个键盘常常没有粘贴按钮——而 API Key 是长串随机字符，必须能粘贴。
+             * 桌面端仍用 password + 眼睛按钮切换明文。
+             */}
             <TextInput
-              type="password"
+              type={isMobilePlatform() ? "text" : "password"}
               value={api_key}
               aria-label="API Key"
               autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               placeholder="sk-…（可留空）"
               className="font-mono"
               onChange={(event) => setApiKey(event.target.value)}

@@ -103,7 +103,7 @@ mod tests {
             db: database,
             temp_sessions: TempSessionStore::new(),
             generation: GenerationRegistry::new(),
-            secrets: SecretStore::new(),
+            secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
             compaction_cache: crate::llm::compaction::CompactionCache::new(),

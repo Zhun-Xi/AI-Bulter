@@ -39,6 +39,9 @@ const TOOL_USAGE_PROMPT: &str = "工具使用约定：\
 ///
 /// 日期只精确到天：system 前缀逐分钟变化会击穿厂商的 prompt 前缀缓存，
 /// 而「把召回移出 system」的初衷正是保持前缀稳定。日期仍保留，供相对时间换算。
+/// 星期必须用中文：`chrono` 的 `%A` 输出英文（Thursday），模型需要额外做中英转换
+/// 与日期推算，实测会把它标成错误的星期（2026-12-04 被写成「周四」）。
+/// 直接给出中文星期可消除这一层转换。
 /// `memory_enabled` 决定追加记忆使用规则还是停用说明。
 pub fn build_system_prompt(memory_enabled: bool) -> String {
     let now = Local::now();
@@ -48,9 +51,24 @@ pub fn build_system_prompt(memory_enabled: bool) -> String {
         MEMORY_DISABLED_PROMPT
     };
     format!(
-        "{DEFAULT_SYSTEM_PROMPT}\n\n当前本地日期：{}。\n\n{TOOL_USAGE_PROMPT}\n\n{memory_prompt}",
-        now.format("%Y-%m-%d %A")
+        "{DEFAULT_SYSTEM_PROMPT}\n\n当前本地日期：{} {}。\n\n{TOOL_USAGE_PROMPT}\n\n{memory_prompt}",
+        now.format("%Y-%m-%d"),
+        weekday_zh(now.format("%A").to_string().as_str())
     )
+}
+
+/// 英文星期名转中文；无法识别时原样返回，避免日期信息丢失。
+fn weekday_zh(english: &str) -> &'static str {
+    match english {
+        "Monday" => "周一",
+        "Tuesday" => "周二",
+        "Wednesday" => "周三",
+        "Thursday" => "周四",
+        "Friday" => "周五",
+        "Saturday" => "周六",
+        "Sunday" => "周日",
+        _ => "星期未知",
+    }
 }
 
 /// 无压缩装配入口：从活跃路径派生请求消息，首条固定为系统提示词。
@@ -294,7 +312,42 @@ mod tests {
         assert!(system.contains("不要臆造工具结果"));
         assert!(system.contains("长期记忆使用规则"));
         assert!(system.contains("search_memory"));
-        assert_eq!(DEFAULT_PROMPT_VERSION, "memory-v2");
+        assert_eq!(DEFAULT_PROMPT_VERSION, "memory-v3");
+    }
+
+    /// 日期里的星期必须是中文：英文星期会让模型多做一层转换并出错。
+    #[test]
+    fn system_prompt_uses_chinese_weekday() {
+        let system = build_system_prompt(true);
+        assert!(
+            system.contains("周一")
+                || system.contains("周二")
+                || system.contains("周三")
+                || system.contains("周四")
+                || system.contains("周五")
+                || system.contains("周六")
+                || system.contains("周日"),
+            "系统提示词应包含中文星期，实际：{system:.200}"
+        );
+        for english in ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] {
+            assert!(
+                !system.contains(english),
+                "系统提示词不应残留英文星期：{english}"
+            );
+        }
+    }
+
+    #[test]
+    fn weekday_zh_maps_all_english_names() {
+        assert_eq!(weekday_zh("Monday"), "周一");
+        assert_eq!(weekday_zh("Tuesday"), "周二");
+        assert_eq!(weekday_zh("Wednesday"), "周三");
+        assert_eq!(weekday_zh("Thursday"), "周四");
+        assert_eq!(weekday_zh("Friday"), "周五");
+        assert_eq!(weekday_zh("Saturday"), "周六");
+        assert_eq!(weekday_zh("Sunday"), "周日");
+        // 未知输入不得 panic，也不得丢失日期占位。
+        assert_eq!(weekday_zh("Funday"), "星期未知");
     }
 
     #[test]

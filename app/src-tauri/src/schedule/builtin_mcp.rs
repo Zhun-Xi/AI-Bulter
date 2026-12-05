@@ -448,7 +448,47 @@ fn execute_add_schedule(db: &Database, object: &Map<String, Value>) -> Result<Va
         "id": record.id,
         "event": "ADD",
         "summary": summarize_record(&record),
+        // 供前端在对话里渲染「已新增日程」卡片：标题与时间直接给出，避免再查一次。
+        "title": record.title,
+        "kind": record.kind,
+        "kindLabel": schedule_kind_label(record.kind),
+        "startAt": record.start_at,
+        "endAt": record.end_at,
+        "timeLabel": schedule_time_label(&record),
     }))
+}
+
+/// 日程类型的中文标签，供卡片展示。
+fn schedule_kind_label(kind: ScheduleKind) -> &'static str {
+    match kind {
+        ScheduleKind::Todo => "待办",
+        ScheduleKind::Reminder => "提醒",
+        ScheduleKind::Event => "事件",
+    }
+}
+
+/// 人类可读的时间描述：事件/待办给出起止，提醒给出触发时间。
+fn schedule_time_label(record: &crate::schedule::ScheduleRecord) -> String {
+    fn fmt(ms: Option<i64>) -> Option<String> {
+        ms.filter(|value| *value != 0)
+            .map(crate::schedule::format_local_datetime_string)
+    }
+    match record.kind {
+        ScheduleKind::Reminder => {
+            let trigger = record
+                .trigger
+                .as_ref()
+                .map(|t| format!("{} {}", t.date_value, t.time_of_day))
+                .unwrap_or_else(|| "未设置".to_string());
+            format!("触发：{trigger}")
+        }
+        _ => match (fmt(record.start_at), fmt(record.end_at)) {
+            (Some(start), Some(end)) => format!("{start} ~ {end}"),
+            (Some(start), None) => format!("{start} 起"),
+            (None, Some(end)) => format!("截止 {end}"),
+            (None, None) => "未设置时间".to_string(),
+        },
+    }
 }
 
 fn execute_update_schedule(db: &Database, object: &Map<String, Value>) -> Result<Value, String> {

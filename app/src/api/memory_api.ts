@@ -160,6 +160,33 @@ export function loadMemoryEmbedding(): Promise<MemoryEmbeddingStatus> {
   return invokeCommand<MemoryEmbeddingStatus>("load_memory_embedding");
 }
 
+/**
+ * 从压缩包或目录导入向量模型（离线场景：从电脑拷贝到手机）。
+ *
+ * `source_path` 可以是 zip 文件，或包含 5 个模型文件的目录。
+ */
+export function importMemoryEmbedding(source_path: string): Promise<MemoryEmbeddingStatus> {
+  return invokeCommand<MemoryEmbeddingStatus>("import_memory_embedding", {
+    sourcePath: source_path,
+  });
+}
+
+/**
+ * 弹出文件对话框选择向量模型压缩包 / 目录。
+ *
+ * 返回选中的绝对路径；用户取消时返回 null。目录也允许选——
+ * 有些平台（Android 的 SAF）挑目录比挑 zip 更自然。
+ */
+export async function pickMemoryModelSource(): Promise<string | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "向量模型压缩包", extensions: ["zip"] }],
+  });
+  return typeof selected === "string" && selected.trim() ? selected : null;
+}
+
 export function openEvidenceFolder(evidence_id: string): Promise<void> {
   return invokeCommand<void>("open_evidence_folder", { evidenceId: evidence_id });
 }

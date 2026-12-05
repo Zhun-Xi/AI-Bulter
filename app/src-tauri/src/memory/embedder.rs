@@ -5,6 +5,7 @@
 //! 模型按需懒加载，加载与推理都在 `spawn_blocking` 中执行；
 //! 首次初始化由单一异步锁串行化，失败后可再次尝试（配合「在记忆页重试加载」）。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -79,6 +80,20 @@ pub trait Embedder: Send + Sync {
     fn ensure_downloaded(
         &self,
     ) -> Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>>;
+
+    /// 从压缩包/目录导入模型文件并尝试加载。
+    ///
+    /// 测试替身没有真实模型文件，默认实现直接报「不支持」，避免测试误用。
+    fn import_model(
+        &self,
+        _source: std::path::PathBuf,
+    ) -> Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>> {
+        Box::pin(async {
+            Err(AppError::InvalidInput(
+                "当前向量模型不支持从文件导入".to_string(),
+            ))
+        })
+    }
 }
 
 /// 模型状态：`Ready` 里的实例用 `StdMutex` 包裹，因为 fastembed 的 `embed` 需要 `&mut self`。
@@ -228,12 +243,23 @@ impl LocalEmbedder {
         *self.lock_model() = LoadedModel::Failed(message);
     }
 
+    /// 忘了当前已加载的模型：文件被外部替换（导入）后需要重新加载。
+    /// 只清内存态，不删磁盘文件。
+    fn reset_loaded_state(&self) {
+        *self.lock_model() = LoadedModel::NotLoaded;
+        finish_download_progress(&self.progress);
+    }
+
+    /// 导入模型后立即加载（只读缓存，不下载）。导入已保证文件齐备，失败只影响状态。
+    pub async fn load_imported_cached(&self) -> AppResult<()> {
+        self.load_cached_model().await.map(|_| ())
+    }
+
     /// 只加载**已缓存**的模型；缺文件直接报错，绝不触发下载。
     ///
     /// 对话路径走这里：用户没同意下载时，一次 embedding 请求不应该悄悄拉 465MB。
     /// 下载只能由 `load_memory_embedding` 命令显式发起。
-    async fn load_cached_model(&self) -> AppResult<Arc<StdMutex<TextEmbedding>>> {
-        if let Some(model) = self.find_ready_model() {
+    async fn load_cached_model(&self) -> AppResult<Arc<StdMutex<TextEmbedding>>> {        if let Some(model) = self.find_ready_model() {
             return Ok(model);
         }
 
@@ -327,6 +353,70 @@ impl LocalEmbedder {
             missing.join("、")
         ))
     }
+
+    /// 从压缩包或目录导入向量模型文件。
+    ///
+    /// 支持的输入：
+    /// - `.zip` 压缩包：递归扫描条目，按文件名认出 5 个必需文件
+    ///   （`model.onnx` / `tokenizer.json` / `config.json` /
+    ///   `special_tokens_map.json` / `tokenizer_config.json`）；
+    /// - 目录：递归查找同样的 5 个文件（适合从电脑上已下载好的缓存目录直接拷）。
+    ///
+    /// 只搬运这 5 个必需文件到 `<cache>/<model_id>/`，其余条目忽略——
+    /// 用户从 HuggingFace 整包下载的仓库里还会带 `.gitattributes`、README 等无关文件。
+    /// 全部找齐后才落盘（先写临时目录再整体替换），避免留下半套模型。
+    pub fn import_model_from(&self, source: &Path) -> AppResult<Vec<String>> {
+        let dir = model_dir(&self.cache_dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let specs = model_file_specs();
+        let required: Vec<&'static str> = specs.iter().map(|(_, local)| *local).collect();
+        // 先收到内存里：模型文件最大约 90MB，可接受；好处是「找齐才写」，失败无残留。
+        let mut collected: BTreeMap<&'static str, Vec<u8>> = BTreeMap::new();
+
+        if source.is_dir() {
+            collect_model_files_from_dir(source, &required, &mut collected)?;
+        } else {
+            collect_model_files_from_zip(source, &required, &mut collected)?;
+        }
+
+        let missing: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|name| !collected.contains_key(name))
+            .collect();
+        if !missing.is_empty() {
+            return Err(AppError::InvalidInput(format!(
+                "压缩包/目录里缺少向量模型文件：{}。需要的是 HuggingFace 仓库里的 {}",
+                missing.join("、"),
+                required.join(" / ")
+            )));
+        }
+
+        // 整体写入：先写进临时目录，成功后逐个 rename 到目标位置。
+        let staging = self.cache_dir.join(format!(".import-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&staging)?;
+        for (name, bytes) in &collected {
+            if let Err(error) = std::fs::write(staging.join(name), bytes) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(AppError::Io(error));
+            }
+        }
+        for name in &required {
+            let from = staging.join(name);
+            let to = dir.join(name);
+            if let Err(error) = std::fs::rename(&from, &to) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(AppError::Io(error));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+
+        // 文件换了就要重新加载：清掉旧状态，让下次 ensure_ready 走加载路径。
+        self.reset_loaded_state();
+
+        Ok(required.iter().map(|name| (*name).to_string()).collect())
+    }
 }
 
 impl Embedder for LocalEmbedder {
@@ -383,6 +473,18 @@ impl Embedder for LocalEmbedder {
         Box::pin(async move {
             // 统一返回 ()：状态与进度都从 `status()` 读，调用方不关心实例。
             self.download_and_load_model().await.map(|_| ())
+        })
+    }
+
+    fn import_model(
+        &self,
+        source: std::path::PathBuf,
+    ) -> Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>> {
+        Box::pin(async move {
+            self.import_model_from(&source)?;
+            // 导入已保证文件齐备；加载失败会写进状态，由前端从 status 看到。
+            let _ = self.load_imported_cached().await;
+            Ok(())
         })
     }
 }
@@ -459,6 +561,91 @@ fn add_downloaded_bytes(progress: &StdMutex<DownloadProgress>, bytes: u64) {
 /// 文件完成或整体失败后清空进度，避免展示过期的下载状态。
 fn finish_download_progress(progress: &StdMutex<DownloadProgress>) {
     *lock_progress(progress) = DownloadProgress::default();
+}
+
+/// 需要在导入时认出的模型文件名，按「扁平化后的本地名」匹配。
+fn collect_model_files_from_dir(
+    root: &Path,
+    required: &[&'static str],
+    collected: &mut BTreeMap<&'static str, Vec<u8>>,
+) -> AppResult<()> {
+    // 广度优先：先看根目录，再逐层深入；找到即停（同名文件只取第一个）。
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if collected.len() == required.len() {
+            return Ok(());
+        }
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // 单个子目录无权限不应中断整体导入。
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let Some(slot) = required.iter().find(|want| **want == name) else {
+                continue;
+            };
+            if collected.contains_key(slot) {
+                continue;
+            }
+            let bytes = std::fs::read(&path)?;
+            if bytes.is_empty() {
+                continue;
+            }
+            collected.insert(slot, bytes);
+        }
+    }
+    Ok(())
+}
+
+fn collect_model_files_from_zip(
+    archive_path: &Path,
+    required: &[&'static str],
+    collected: &mut BTreeMap<&'static str, Vec<u8>>,
+) -> AppResult<()> {
+    let file = std::fs::File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|err| {
+        AppError::InvalidInput(format!("无法读取压缩包（仅支持 zip）：{err}"))
+    })?;
+    for index in 0..archive.len() {
+        if collected.len() == required.len() {
+            break;
+        }
+        let mut entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        // 压缩包内可能带目录前缀（如 `multilingual-e5-small-main/model.onnx`），只看文件名。
+        let name = entry
+            .enclosed_name()
+            .and_then(|path| path.file_name().map(|value| value.to_owned()))
+            .and_then(|value| value.to_str().map(str::to_string));
+        let Some(name) = name else {
+            continue;
+        };
+        let Some(slot) = required.iter().find(|want| **want == name) else {
+            continue;
+        };
+        if collected.contains_key(slot) {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        if std::io::copy(&mut entry, &mut bytes).is_err() || bytes.is_empty() {
+            continue;
+        }
+        collected.insert(slot, bytes);
+    }
+    Ok(())
 }
 
 /// 模型文件在缓存目录中的专属子目录。
@@ -939,8 +1126,68 @@ mod tests {
     }
 
     #[test]
-    fn missing_model_detail_lists_files_without_downloading() {
-        let data_dir = tempfile::tempdir().expect("临时目录创建失败");
+    fn import_copies_required_files_from_directory() {
+        let source = tempfile::tempdir().expect("源目录创建失败");
+        // 模拟 HuggingFace 仓库结构：onnx/ 子目录 + 根目录若干 json + 无关文件。
+        std::fs::create_dir_all(source.path().join("onnx")).unwrap();
+        std::fs::write(source.path().join("onnx/model.onnx"), b"onnx-bytes").unwrap();
+        for name in [
+            "tokenizer.json",
+            "config.json",
+            "special_tokens_map.json",
+            "tokenizer_config.json",
+        ] {
+            std::fs::write(source.path().join(name), b"json-bytes").unwrap();
+        }
+        std::fs::write(source.path().join("README.md"), b"ignore me").unwrap();
+
+        let data_dir = tempfile::tempdir().expect("目标目录创建失败");
+        let embedder = LocalEmbedder::new(data_dir.path());
+        let copied = embedder
+            .import_model_from(source.path())
+            .expect("目录导入应成功");
+
+        assert_eq!(copied.len(), 5);
+        let dir = model_dir(&embedder.cache_dir());
+        for name in [
+            "model.onnx",
+            "tokenizer.json",
+            "config.json",
+            "special_tokens_map.json",
+            "tokenizer_config.json",
+        ] {
+            let path = dir.join(name);
+            assert!(path.is_file(), "{name} 应已导入");
+            assert!(std::fs::metadata(&path).unwrap().len() > 0, "{name} 不应为空");
+        }
+        // 无关文件不导入；导入后缓存完整。
+        assert!(!dir.join("README.md").exists());
+        assert!(embedder.missing_model_detail().is_none(), "导入后不应再报缺失");
+    }
+
+    #[test]
+    fn import_rejects_incomplete_directory() {
+        let source = tempfile::tempdir().expect("源目录创建失败");
+        // 只给一个文件：必须报错且不落盘，避免留下半套模型。
+        std::fs::write(source.path().join("tokenizer.json"), b"{}").unwrap();
+
+        let data_dir = tempfile::tempdir().expect("目标目录创建失败");
+        let embedder = LocalEmbedder::new(data_dir.path());
+        let error = embedder
+            .import_model_from(source.path())
+            .expect_err("缺文件时应报错");
+        let message = error.to_string();
+        assert!(message.contains("model.onnx"), "应指出缺失文件：{message}");
+
+        let dir = model_dir(&embedder.cache_dir());
+        let produced = std::fs::read_dir(&dir)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(produced, 0, "缺文件时不应写入任何内容");
+    }
+
+    #[test]
+    fn missing_model_detail_lists_files_without_downloading() {        let data_dir = tempfile::tempdir().expect("临时目录创建失败");
         let embedder = LocalEmbedder::new(data_dir.path());
 
         // 缓存目录刚建好、一个模型文件都没有：应报「尚未下载」并列缺失文件。

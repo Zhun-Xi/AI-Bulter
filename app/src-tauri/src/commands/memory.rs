@@ -217,6 +217,24 @@ pub async fn load_memory_embedding(state: State<'_, AppState>) -> AppResult<Memo
     Ok(state.memory.load_embedding().await)
 }
 
+/// 从压缩包或目录导入向量模型（离线场景：从电脑拷贝到手机）。
+///
+/// `source_path` 可以是 zip 文件或包含模型文件的目录。
+#[tauri::command]
+pub async fn import_memory_embedding(
+    state: State<'_, AppState>,
+    source_path: String,
+) -> AppResult<MemoryEmbeddingStatus> {
+    let source = std::path::PathBuf::from(source_path.trim());
+    if !source.exists() {
+        return Err(AppError::NotFound(format!(
+            "路径不存在：{}",
+            source.display()
+        )));
+    }
+    state.memory.import_embedding_model(source).await
+}
+
 #[tauri::command]
 pub fn open_evidence_folder(state: State<'_, AppState>, evidence_id: String) -> AppResult<()> {
     let evidence_id = evidence_id.trim().to_string();

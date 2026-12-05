@@ -1,23 +1,25 @@
 import { useEffect, useState } from "react";
 import { Minus, Square, X, Copy } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
-import { isTauriEnv } from "@/api/transport";
+import { isDesktopRuntime } from "@/shared/lib/platform";
 
 /** 标题栏高度（px）；AppShell 用它给下方内容留出空间。 */
 export const TITLEBAR_HEIGHT = 36;
 
 /**
- * 自绘标题栏。
+ * 自绘标题栏（仅桌面端）。
  *
  * 系统装饰已在 tauri.conf.json 关闭（`decorations: false`），这里接管三件事：
  * 窗口拖拽（空白区按下即拖）、双击最大化/还原、右侧三枚控制按钮。
- * 浏览器预览（无 Tauri IPC）下不渲染，避免出现点了没反应的假按钮。
+ *
+ * 移动端不渲染：Android/iOS 的窗口由系统管理，没有「标题栏」这个概念，
+ * 渲染出来只会是一条挡住状态栏的空白条。浏览器预览下同样不渲染。
  */
 export function TitleBar() {
   const [is_maximized, setMaximized] = useState(false);
 
   useEffect(() => {
-    if (!isTauriEnv()) {
+    if (!isDesktopRuntime()) {
       return;
     }
     let is_cancelled = false;
@@ -53,7 +55,7 @@ export function TitleBar() {
     };
   }, []);
 
-  if (!isTauriEnv()) {
+  if (!isDesktopRuntime()) {
     return null;
   }
 

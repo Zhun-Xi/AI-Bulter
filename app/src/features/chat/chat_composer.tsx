@@ -26,6 +26,7 @@ import {
 import { cn } from "@/shared/lib/cn";
 import { useAppStore } from "@/stores/app_store";
 import { ModelSelector, type ChatModelSelection } from "./model_selector";
+import { COMPOSE_DRAFT_EVENT } from "./saved_items_card";
 
 const MAX_ATTACHMENT_COUNT = 10;
 
@@ -198,6 +199,29 @@ export function ChatComposer({
   function removeAttachment(index: number): void {
     setAttachments((previous) => previous.filter((_, item_index) => item_index !== index));
   }
+
+  // 对话内「也加进日程 / 也记进长期记忆」快捷卡片：把预设提示词填进输入框。
+  useEffect(() => {
+    function handleCompose(event: Event): void {
+      const text = (event as CustomEvent<string>).detail;
+      if (typeof text !== "string" || !text.trim()) {
+        return;
+      }
+      updateDraft(text);
+      // 等待 React 写回受控值后聚焦，光标落到末尾便于继续补充。
+      window.setTimeout(() => {
+        const element = textarea_ref.current;
+        if (element) {
+          element.focus();
+          element.setSelectionRange(element.value.length, element.value.length);
+        }
+      }, 0);
+    }
+    window.addEventListener(COMPOSE_DRAFT_EVENT, handleCompose);
+    return () => {
+      window.removeEventListener(COMPOSE_DRAFT_EVENT, handleCompose);
+    };
+  });
 
   // 桌面端：整窗拖拽事件携带的是本地路径，交给 Rust 解析。
   useEffect(() => {
@@ -497,7 +521,8 @@ export function ChatComposer({
       </div>
 
       {show_suggestions ? (
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+        // 手机用两列网格：四个快捷项排成整齐的 2×2，比自由换行（3+1）稳定。
+        <div className="mt-3 grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center md:justify-center">
           {SUGGESTIONS.map((suggestion) => {
             const Icon = suggestion.icon;
             return (
@@ -506,14 +531,14 @@ export function ChatComposer({
                 type="button"
                 onClick={() => applySuggestion(suggestion.prompt)}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-bg px-3.5",
+                  "inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-line bg-bg px-3.5",
                   // 窄屏把气泡补到 44px 触控目标，桌面端保持紧凑。
                   "max-md:h-11 max-md:px-4",
                   "text-[12px] text-fg transition-colors hover:border-line-strong hover:bg-canvas",
                 )}
               >
-                <Icon size={12} className="text-muted" />
-                {suggestion.label}
+                <Icon size={12} className="shrink-0 text-muted" />
+                <span className="truncate">{suggestion.label}</span>
               </button>
             );
           })}

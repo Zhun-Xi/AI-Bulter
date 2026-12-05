@@ -15,6 +15,7 @@ import { useEmbeddingDownloadPrompt } from "@/features/memory/use_embedding_down
 import { Sidebar } from "./sidebar";
 import { SidebarResizeHandle } from "./sidebar_resize_handle";
 import { TITLEBAR_HEIGHT, TitleBar } from "./title_bar";
+import { useEdgeSwipeDrawer } from "./use_edge_swipe_drawer";
 
 /**
  * 应用壳：三档响应式。
@@ -45,6 +46,7 @@ export function AppShell() {
   const openMediumOverlay = useAppStore((state) => state.openMediumOverlay);
   const closeMediumOverlay = useAppStore((state) => state.closeMediumOverlay);
   const is_mobile_drawer_open = useAppStore((state) => state.is_mobile_drawer_open);
+  const openMobileDrawer = useAppStore((state) => state.openMobileDrawer);
   const closeMobileDrawer = useAppStore((state) => state.closeMobileDrawer);
   const loadAppMeta = useAppStore((state) => state.loadAppMeta);
   const refreshSessions = useSessionStore((state) => state.refresh);
@@ -85,6 +87,21 @@ export function AppShell() {
   const closeOverlay =
     breakpoint === "medium" ? closeMediumOverlay : closeMobileDrawer;
 
+  // 左缘右滑拉出抽屉（仅窄屏、未打开、非设置页）。
+  // swipe_offset 是拖拽过程中的实时伸出量；松手后由真正的 open 状态接管。
+  const [swipe_offset, setSwipeOffset] = useState<number | null>(null);
+  useEdgeSwipeDrawer({
+    enabled: breakpoint === "narrow" && !is_overlay_open && !is_settings_route,
+    drawer_width: sidebar_width,
+    on_progress: setSwipeOffset,
+    on_settle: (should_open) => {
+      setSwipeOffset(null);
+      if (should_open) {
+        openMobileDrawer();
+      }
+    },
+  });
+
   useEffect(() => {
     if (!is_overlay_open) {
       return;
@@ -99,7 +116,17 @@ export function AppShell() {
   }, [is_overlay_open, closeOverlay]);
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-canvas text-fg">
+    <div
+      className="flex h-screen w-full flex-col overflow-hidden bg-canvas text-fg"
+      style={{
+        // 移动端避开刘海/状态栏与手势条：内容不铺到系统栏下面。
+        // 桌面端这些 env() 全是 0，不影响布局。
+        paddingTop: "env(safe-area-inset-top)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingRight: "env(safe-area-inset-right)",
+      }}
+    >
       {/* 系统标题栏已关闭（decorations: false），由这里自绘。 */}
       <TitleBar />
 
@@ -175,6 +202,31 @@ export function AppShell() {
           on_dismiss={embedding_prompt.dismissBadge}
         />
       )}
+
+      {/* 边缘右滑的预览层：跟手显示抽屉与遮罩，松手后交给正式的 open 状态。 */}
+      {swipe_offset !== null ? (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40"
+          style={{ top: TITLEBAR_HEIGHT }}
+          aria-hidden="true"
+        >
+          <div
+            className="absolute inset-0 bg-[#101828]/20"
+            style={{ opacity: Math.min(swipe_offset / sidebar_width, 1) }}
+          />
+          <div
+            className="absolute left-0 top-0 h-full border-r border-line bg-sidebar shadow-float"
+            style={{ width: sidebar_width, transform: `translateX(${swipe_offset - sidebar_width}px)` }}
+          >
+            <Sidebar
+              collapsed={false}
+              variant={sidebar_variant}
+              onToggleCollapse={() => setSwipeOffset(null)}
+              onNavigate={() => setSwipeOffset(null)}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {is_overlay_open ? (
         // 抽屉从标题栏下沿开始，避免盖住窗口控制按钮。
