@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { Bell } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { useBreakpoint } from "@/shared/lib/use_breakpoint";
@@ -11,6 +11,8 @@ const HOUR_HEIGHT_PX = 56;
 const TIMELINE_HEIGHT_PX = (END_HOUR - START_HOUR) * HOUR_HEIGHT_PX;
 const HOURS = Array.from({ length: END_HOUR - START_HOUR }, (_, index) => START_HOUR + index);
 const MIN_BLOCK_HEIGHT_PX = 30;
+/** 进入时间线时「现在」标记距滚动区顶部的留白：桌面一小时 56px，手机一小时约 40px。 */
+const NOW_SCROLL_MARGIN_PX = { narrow: 64, wide: 160 } as const;
 
 /** 与窗口相交、带展开列信息的条目。 */
 interface BlockItem {
@@ -44,6 +46,8 @@ export function ScheduleTimelineView({
 }: ScheduleTimelineViewProps) {
   const breakpoint = useBreakpoint();
   const scroll_ref = useRef<HTMLDivElement>(null);
+  // 「现在」标记所在的元素：桌面是时间轴线，手机是当前小时那一行。
+  const now_anchor_ref = useRef<HTMLDivElement>(null);
   const is_narrow = breakpoint === "narrow";
 
   const now = Date.now();
@@ -55,13 +59,20 @@ export function ScheduleTimelineView({
   // 挂载后滚动到当前时刻附近，避免用户从午夜开始翻。
   useEffect(() => {
     const container = scroll_ref.current;
-    if (!container) {
+    const anchor = now_anchor_ref.current;
+    if (!container || !anchor) {
       return;
     }
-    const target = Math.max(0, now_top - 160);
-    container.scrollTo({ top: target });
-    // 仅在进入页面/换天时滚动一次。
-  }, [date]);
+    const anchor_top =
+      anchor.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop;
+    const scroll_margin = is_narrow
+      ? NOW_SCROLL_MARGIN_PX.narrow
+      : NOW_SCROLL_MARGIN_PX.wide;
+    container.scrollTo({ top: Math.max(0, anchor_top - scroll_margin) });
+    // 仅在进入页面、换天或横竖屏切换时滚动，用户手动翻动后不再打扰。
+  }, [date, is_narrow]);
 
   const { blocks, markers } = useMemo(
     () => layout_occurrences(occurrences, day_start, day_end),
@@ -72,14 +83,19 @@ export function ScheduleTimelineView({
 
   if (is_narrow) {
     return (
-      <section className="overflow-hidden rounded-panel border border-line bg-bg shadow-card">
+      <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-panel border border-line bg-bg shadow-card">
         <TimelineHeader title={day_title} subtitle="按小时排列" />
-        <NarrowTimeline
-          blocks={blocks}
-          markers={markers}
-          now_minutes={now_minutes}
-          on_open={on_open}
-        />
+        {/* 手机上时间线自己滚动：工具栏与日期留在上方，24 小时在下面翻。 */}
+        <div ref={scroll_ref} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <NarrowTimeline
+            blocks={blocks}
+            markers={markers}
+            now_minutes={now_minutes}
+            now_anchor_ref={now_anchor_ref}
+            on_open={on_open}
+            on_toggle={on_toggle}
+          />
+        </div>
       </section>
     );
   }
@@ -149,6 +165,7 @@ export function ScheduleTimelineView({
 
             {now_top >= 0 && now_top <= TIMELINE_HEIGHT_PX ? (
               <div
+                ref={now_anchor_ref}
                 className="pointer-events-none absolute inset-x-0 z-10"
                 style={{ top: now_top }}
               >
@@ -296,12 +313,17 @@ function NarrowTimeline({
   blocks,
   markers,
   now_minutes,
+  now_anchor_ref,
   on_open,
+  on_toggle,
 }: {
   blocks: BlockItem[];
   markers: MarkerItem[];
   now_minutes: number;
+  /** 挂到当前小时那一行上，供进入时滚动定位。 */
+  now_anchor_ref: RefObject<HTMLDivElement | null>;
   on_open: (occurrence: ScheduleOccurrence) => void;
+  on_toggle: (occurrence: ScheduleOccurrence) => void;
 }) {
   interface HourRow {
     hour: number;
@@ -328,6 +350,7 @@ function NarrowTimeline({
       {rows.map((row) => (
         <div
           key={row.hour}
+          ref={row.hour === now_row_hour ? now_anchor_ref : undefined}
           className="flex min-h-8 gap-3 border-b border-line/60 py-1.5 last:border-b-0"
         >
           <span className="w-12 shrink-0 pt-0.5">
@@ -349,7 +372,7 @@ function NarrowTimeline({
                 key={block.occurrence.occurrenceId}
                 occurrence={block.occurrence}
                 on_open={on_open}
-                on_toggle={() => {}}
+                on_toggle={on_toggle}
               />
             ))}
             {row.markers.map((marker) => (
@@ -424,8 +447,9 @@ function ScheduleBlockCard({
               event.stopPropagation();
               on_toggle(occurrence);
             }}
+            // touch-target：圆点只有 20px，触控时居中垫出 44×44 热区。
             className={cn(
-              "ml-auto flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px]",
+              "touch-target ml-auto flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px]",
               is_done ? "border-line-strong bg-fg text-bg" : "border-line hover:border-line-strong",
             )}
           >

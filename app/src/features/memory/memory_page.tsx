@@ -87,7 +87,10 @@ const SEARCH_LIMIT = 50;
 const LIST_PAGE_SIZE = 50;
 const SETTINGS_EXPANDED_STORAGE_KEY = "ai-bulter:memory-settings-expanded";
 
-/** 读取设置区展开偏好；宽屏默认折叠，窄屏默认展开（窄屏本来就是整页滚动）。 */
+/**
+ * 读取设置区展开偏好；未设置过时默认折叠。
+ * 手机上列表才是主内容，首屏不该被设置区占满；下载中/失败会自动展开，折叠态标题栏也能看到状态。
+ */
 function readSettingsExpandedPreference(): boolean {
   try {
     const stored = window.localStorage.getItem(SETTINGS_EXPANDED_STORAGE_KEY);
@@ -100,7 +103,7 @@ function readSettingsExpandedPreference(): boolean {
   } catch {
     // localStorage 不可用时退回默认值。
   }
-  return window.innerWidth < 768;
+  return false;
 }
 
 function writeSettingsExpandedPreference(expanded: boolean): void {
@@ -1312,8 +1315,12 @@ export function MemoryPage() {
         ) : null}
 
         <div className="min-w-0 shrink-0 rounded-panel border border-line bg-bg p-4 shadow-card">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <div className="relative w-full min-w-0 flex-1 basis-full sm:basis-auto">
+          {/*
+            手机上排成两列网格：四个筛选各占一格，搜索框与统计占整行；
+            md 起恢复单行弹性排布。
+          */}
+          <div className="grid min-w-0 grid-cols-2 items-center gap-2 md:flex md:flex-wrap">
+            <div className="relative col-span-2 w-full min-w-0 md:flex-1 md:basis-auto">
               {/* 与侧栏「搜索会话」区分：加「记忆」前缀胶囊 + 画布底色 + Brain 图标。 */}
               <Brain
                 size={14}
@@ -1327,7 +1334,7 @@ export function MemoryPage() {
                 onChange={(event) => setKeyword(event.target.value)}
               />
             </div>
-            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
+            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted">
               分类
               <SelectDropdown
                 value={category_filter}
@@ -1340,7 +1347,7 @@ export function MemoryPage() {
                 onChange={(next) => setCategoryFilter(next as CategoryFilter)}
               />
             </label>
-            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
+            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted">
               来源
               <SelectDropdown
                 value={source_filter}
@@ -1353,7 +1360,7 @@ export function MemoryPage() {
                 onChange={(next) => setSourceFilter(next as SourceFilter)}
               />
             </label>
-            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
+            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted">
               状态
               <SelectDropdown
                 value={status_filter}
@@ -1366,7 +1373,7 @@ export function MemoryPage() {
                 onChange={(next) => setStatusFilter(next as StatusFilter)}
               />
             </label>
-            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted max-md:w-full">
+            <label className="flex min-w-0 max-w-full items-center gap-1.5 text-[12px] text-muted">
               时间段
               <SelectDropdown
                 value={time_range}
@@ -1382,14 +1389,14 @@ export function MemoryPage() {
             <Button
               size="sm"
               variant="ghost"
-              className="max-md:w-full"
+              className="col-span-2 w-full md:w-auto"
               disabled={!has_active_filter}
               onClick={resetFilters}
             >
               <RotateCcw size={14} />
               重置
             </Button>
-            <span className="ml-auto min-w-0 text-[11.5px] text-muted max-md:ml-0 max-md:w-full">
+            <span className="col-span-2 min-w-0 text-[11.5px] text-muted md:ml-auto">
               {is_list_loading
                 ? "加载中…"
                 : is_search_mode
@@ -1413,8 +1420,9 @@ export function MemoryPage() {
          * 详情改为弹窗后列表独占整宽。
          * 窄屏（<768）保持自然高度、由外层容器统一滚动；
          * md 起才吃满剩余高度并自滚动，避免小屏被 flex 压成 0 高。
+         * 带 overflow-hidden 的 flex 子项自动最小高度为 0，窄屏必须显式禁止收缩，否则列表会被压没。
          */}
-        <div className="min-w-0 overflow-hidden rounded-panel border border-line bg-bg shadow-card md:min-h-0 md:flex-1 md:overflow-y-auto">
+        <div className="min-w-0 max-md:shrink-0 overflow-hidden rounded-panel border border-line bg-bg shadow-card md:min-h-0 md:flex-1 md:overflow-y-auto">
             {is_list_loading && records.length === 0 ? (
               <div className="flex min-h-40 items-center justify-center p-6 text-[12.5px] text-muted">
                 加载中…

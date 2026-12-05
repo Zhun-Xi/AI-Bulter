@@ -131,8 +131,9 @@ function OccurrenceRow({
             event.stopPropagation();
             on_toggle(occurrence);
           }}
+          // touch-target：圆点只有 20px，触控时居中垫出 44×44 热区。
           className={cn(
-            "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border",
+            "touch-target mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border",
             is_done ? "border-line-strong bg-fg text-bg" : "border-line hover:border-line-strong",
           )}
         >

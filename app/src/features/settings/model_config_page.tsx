@@ -142,6 +142,7 @@ function ToggleChip({
       onClick={onClick}
       className={cn(
         "flex h-8 items-center gap-1.5 rounded-control border px-2.5 text-[12px] transition-colors",
+        "touch:min-h-11",
         selected
           ? "border-fg/30 bg-canvas text-fg"
           : "border-line bg-bg text-muted hover:bg-canvas",
@@ -652,7 +653,10 @@ function ProviderCard({
 
   return (
     <article className="rounded-panel border border-line bg-bg shadow-card">
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
+      {/*
+        手机上 Key 徽标独占第二行：与厂商名、操作按钮挤在同一行时厂商名会被截到只剩几个字。
+      */}
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <IconButton
             label={is_expanded ? "收起配置" : "展开配置"}
@@ -685,29 +689,30 @@ function ProviderCard({
             {config.models.length} 个模型
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="max-md:order-last max-md:basis-full">
           <span
             className={cn(
-              "rounded-full px-2 text-[10.5px] leading-5",
+              "inline-block rounded-full px-2 text-[10.5px] leading-5",
               config.hasApiKey ? "bg-canvas text-muted" : "bg-danger/10 text-danger",
             )}
           >
             {config.hasApiKey ? "已保存 Key" : "未配置 Key"}
           </span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton label="配置操作" size="sm">
-                <span className="text-[15px] leading-none">⋯</span>
-              </IconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem tone="danger" onSelect={on_delete}>
-                <Trash2 size={14} />
-                删除
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
         </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            {/* 桌面上与 Key 徽标保持原先 4px 的间距（外层间距 12px 抵掉 8px）。 */}
+            <IconButton label="配置操作" size="sm" className="md:-ml-2">
+              <span className="text-[15px] leading-none">⋯</span>
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem tone="danger" onSelect={on_delete}>
+              <Trash2 size={14} />
+              删除
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {is_expanded ? (
@@ -1479,7 +1484,7 @@ function ModelSettingsDialog({
             type="button"
             aria-expanded={is_advanced_open}
             onClick={() => setAdvancedOpen((value) => !value)}
-            className="flex items-center gap-1.5 self-start text-[12.5px] font-medium text-fg"
+            className="flex items-center gap-1.5 self-start text-[12.5px] font-medium text-fg touch:min-h-11"
           >
             {is_advanced_open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             高级配置
@@ -1590,7 +1595,7 @@ function ModelSettingsDialog({
                           aria-label="添加自定义思考档位"
                           title="添加自定义思考档位"
                           onClick={() => setAddingLevel(true)}
-                          className="inline-flex size-8 items-center justify-center rounded-control border border-dashed border-line text-muted transition-colors hover:bg-canvas hover:text-fg"
+                          className="inline-flex size-8 touch:min-h-11 touch:min-w-11 items-center justify-center rounded-control border border-dashed border-line text-muted transition-colors hover:bg-canvas hover:text-fg"
                         >
                           <Plus size={13} />
                         </button>

@@ -224,6 +224,7 @@ export function ModelSelector({
                     onClick={() => setBrowsingConfigId(config.id)}
                     className={cn(
                       "max-w-[104px] shrink-0 truncate rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                      "touch:min-h-11 touch:px-3",
                       is_browsing
                         ? "border-fg/30 bg-canvas text-fg"
                         : "border-line text-muted hover:border-line-strong hover:text-fg",
@@ -335,6 +336,7 @@ function EffortPill({
       }}
       className={cn(
         "min-w-0 justify-center rounded-full border px-2 py-0.5 text-[11px]",
+        "touch:min-w-11",
         is_selected
           ? "border-fg/30 bg-canvas text-fg"
           : "border-line text-muted",

@@ -168,6 +168,10 @@ export function ToolCallCard({
               {approval_summary ?? tool_call.approvalSummary}
             </div>
           ) : null}
+          {/*
+            手机上按钮等分铺满一行（两个各半、三个各三分之一），比挤在左下角好按；
+            「提交中…」放不下时自动换到下一行。桌面保持内容宽度。
+          */}
           <div
             className={cn(
               "flex flex-wrap items-center gap-1.5",
@@ -176,7 +180,7 @@ export function ToolCallCard({
           >
             <Button
               variant="primary"
-              className="min-h-11 px-3"
+              className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
               disabled={is_submitting || !on_resolve_approval}
               onClick={() => void handleDecision("allow_once")}
             >
@@ -185,7 +189,7 @@ export function ToolCallCard({
             {is_memory_delete ? null : (
               <Button
                 variant="secondary"
-                className="min-h-11 px-3"
+                className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
                 disabled={is_submitting || !on_resolve_approval}
                 onClick={() => void handleDecision("always_allow")}
               >
@@ -194,7 +198,7 @@ export function ToolCallCard({
             )}
             <Button
               variant="danger"
-              className="min-h-11 px-3"
+              className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
               disabled={is_submitting || !on_resolve_approval}
               onClick={() => void handleDecision("deny")}
             >

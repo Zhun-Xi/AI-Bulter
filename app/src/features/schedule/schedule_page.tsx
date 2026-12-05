@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { CalendarDays, ChartBar, ChevronLeft, ChevronRight, List, Plus } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { PageHeader } from "@/app/page_header";
+import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import { SelectDropdown } from "@/shared/ui/select_dropdown";
 import type { ScheduleKind, ScheduleOccurrence, ScheduleRecord } from "@/types/domain";
@@ -119,10 +120,28 @@ export function SchedulePage() {
         }
       />
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-8">
-        <div className="flex w-full flex-col gap-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12px] text-muted">视图</span>
+      {/*
+       * 时间线视图在手机上由时间线自己滚动（工具栏与日期留在上方），
+       * 页面不再整体滚动；列表视图与桌面端仍由页面整体滚动。
+       */}
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col p-4 md:p-8",
+          view === "timeline" ? "max-md:overflow-hidden md:overflow-y-auto" : "overflow-y-auto",
+        )}
+      >
+        <div
+          className={cn(
+            "flex w-full flex-col gap-4",
+            view === "timeline" && "max-md:min-h-0 max-md:flex-1",
+          )}
+        >
+          {/*
+           * 手机上拆成两行：视图切换 + 类型筛选一行，日期导航独占一行（箭头贴两侧，拇指够得着）。
+           * 「即将上线」的占位按钮在手机上没有功能，不值得占一整行。
+           */}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <span className="text-[12px] text-muted max-md:hidden">视图</span>
             {VIEW_OPTIONS.map((option) => (
               <Button
                 key={option.value}
@@ -134,72 +153,74 @@ export function SchedulePage() {
                 {option.label}
               </Button>
             ))}
-            {(
-              [
-                { label: "日历", icon: CalendarDays },
-                { label: "甘特", icon: ChartBar },
-              ] as { label: string; icon: LucideIcon }[]
-            ).map((option) => (
-              // disabled 按钮在多数浏览器不触发原生 tooltip，
-              // 用外层 span 承载 title，并给按钮补 aria-label。
-              <span key={option.label} title={`${option.label}视图即将上线`}>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled
-                  aria-label={`${option.label}视图即将上线`}
-                >
-                  <option.icon size={14} />
-                  {option.label}
-                </Button>
-              </span>
-            ))}
-            <span className="text-[11.5px] text-muted">即将上线</span>
-
-            <div className="ml-auto flex items-center gap-2">
-              <div className="w-28">
-                <SelectDropdown
-                  aria_label="日程类型筛选"
-                  value={kind_filter}
-                  options={KIND_FILTER_OPTIONS}
-                  onChange={(next) => setKindFilter(next as KindFilter)}
-                />
-              </div>
-              {view === "timeline" ? (
-                <div className="flex items-center gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label="前一天"
-                    onClick={() => step_day(-1)}
-                  >
-                    <ChevronLeft size={15} />
-                  </Button>
+            <div className="flex items-center gap-2 max-md:hidden">
+              {(
+                [
+                  { label: "日历", icon: CalendarDays },
+                  { label: "甘特", icon: ChartBar },
+                ] as { label: string; icon: LucideIcon }[]
+              ).map((option) => (
+                // disabled 按钮在多数浏览器不触发原生 tooltip，
+                // 用外层 span 承载 title，并给按钮补 aria-label。
+                <span key={option.label} title={`${option.label}视图即将上线`}>
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => {
-                      const now = new Date();
-                      setTimelineDate(
-                        new Date(now.getFullYear(), now.getMonth(), now.getDate()),
-                      );
-                    }}
+                    disabled
+                    aria-label={`${option.label}视图即将上线`}
                   >
-                    今天
+                    <option.icon size={14} />
+                    {option.label}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label="后一天"
-                    onClick={() => step_day(1)}
-                  >
-                    <ChevronRight size={15} />
-                  </Button>
-                </div>
-              ) : (
-                <span className="text-[11.5px] text-muted">未来 {OCCURRENCE_WINDOW_DAYS} 天</span>
-              )}
+                </span>
+              ))}
+              <span className="text-[11.5px] text-muted">即将上线</span>
             </div>
+
+            <div className="ml-auto w-28">
+              <SelectDropdown
+                aria_label="日程类型筛选"
+                value={kind_filter}
+                options={KIND_FILTER_OPTIONS}
+                onChange={(next) => setKindFilter(next as KindFilter)}
+              />
+            </div>
+            {view === "timeline" ? (
+              <div className="flex items-center gap-1 max-md:w-full max-md:justify-between">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="前一天"
+                  onClick={() => step_day(-1)}
+                >
+                  <ChevronLeft size={15} />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const now = new Date();
+                    setTimelineDate(
+                      new Date(now.getFullYear(), now.getMonth(), now.getDate()),
+                    );
+                  }}
+                >
+                  今天
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="后一天"
+                  onClick={() => step_day(1)}
+                >
+                  <ChevronRight size={15} />
+                </Button>
+              </div>
+            ) : (
+              <span className="text-[11.5px] text-muted max-md:w-full">
+                未来 {OCCURRENCE_WINDOW_DAYS} 天
+              </span>
+            )}
           </div>
 
           {is_loading && occurrences.length === 0 ? (

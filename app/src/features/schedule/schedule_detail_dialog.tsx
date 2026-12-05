@@ -172,7 +172,8 @@ export function ScheduleDetailDialog({
                   {record.subtasks.map((subtask) => (
                     <label
                       key={subtask.id}
-                      className="flex cursor-pointer items-start gap-2 rounded-control px-1.5 py-1 text-[12.5px] hover:bg-hover"
+                      // 触控环境整行都是热区，高度补到 44px。
+                      className="flex cursor-pointer items-start gap-2 rounded-control px-1.5 py-1 text-[12.5px] hover:bg-hover touch:min-h-11 touch:items-center"
                     >
                       <input
                         type="checkbox"

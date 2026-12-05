@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
+import { DateInput } from "@/shared/ui/date_input";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader } from "@/shared/ui/dialog";
 import { SelectDropdown } from "@/shared/ui/select_dropdown";
 import { Switch } from "@/shared/ui/switch";
@@ -296,6 +297,7 @@ export function ScheduleEditorDialog({
                 }}
                 className={cn(
                   "flex-1 rounded-control border px-3 py-2 text-[12.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                  "touch:min-h-11",
                   kind === value
                     ? "border-line-strong bg-canvas font-medium text-fg"
                     : "border-line bg-bg text-muted hover:border-line-strong hover:text-fg",
@@ -315,42 +317,39 @@ export function ScheduleEditorDialog({
           </Field>
 
           {kind === "todo" ? (
-            <div className="grid grid-cols-2 gap-3">
+            // 手机上原生日期时间控件较宽，两个字段上下排。
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <Field label="开始时间（可选，留空则从创建时刻开始）">
-                <input
+                <DateInput
                   type="datetime-local"
                   value={todo_start}
                   onChange={(event) => setTodoStart(event.target.value)}
-                  className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
                 />
               </Field>
               <Field label="截止时间（可选）">
-                <input
+                <DateInput
                   type="datetime-local"
                   value={todo_end}
                   onChange={(event) => setTodoEnd(event.target.value)}
-                  className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
                 />
               </Field>
             </div>
           ) : null}
 
           {kind === "event" ? (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <Field label="开始时间">
-                <input
+                <DateInput
                   type="datetime-local"
                   value={event_start}
                   onChange={(event) => setEventStart(event.target.value)}
-                  className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
                 />
               </Field>
               <Field label="结束时间（可跨天）">
-                <input
+                <DateInput
                   type="datetime-local"
                   value={event_end}
                   onChange={(event) => setEventEnd(event.target.value)}
-                  className="h-9 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
                 />
               </Field>
             </div>
@@ -364,11 +363,11 @@ export function ScheduleEditorDialog({
                 error={trigger_of(trigger) === null ? "请补全触发时间" : null}
               />
               <Field label="提醒方式（可多选或不选）">
-                <div className="flex gap-4">
+                <div className="flex flex-wrap gap-x-4">
                   {(["alarm", "popup"] as ReminderMethod[]).map((method) => (
                     <label
                       key={method}
-                      className="flex items-center gap-1.5 text-[12.5px] text-fg"
+                      className="flex items-center gap-1.5 text-[12.5px] text-fg touch:min-h-11"
                     >
                       <input
                         type="checkbox"
@@ -517,8 +516,12 @@ function TriggerTimeEditor({
   return (
     <div className="rounded-control border border-line p-3">
       <p className="mb-2 text-[12px] text-muted">触发时间</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="w-36">
+      {/*
+       * 桌面：一行自动换行；手机：各控件独占一行铺满——
+       * 原生日期/时间控件挤在半行里既点不准也看不全。
+       */}
+      <div className="flex flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
+        <div className="w-36 max-md:w-full">
           <SelectDropdown
             aria_label="触发日期段"
             value={value.date_kind}
@@ -533,16 +536,22 @@ function TriggerTimeEditor({
           />
         </div>
         {value.date_kind === "absolute" ? (
-          <input
+          <DateInput
             type="date"
             value={value.date_value}
             onChange={(event) => on_change({ ...value, date_value: event.target.value })}
-            className="h-9 rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
+            className="w-auto max-md:w-full"
           />
         ) : null}
         {value.date_kind === "weekday" ? (
           // 多选：一条规则可同时指定多个星期几（每周一三五）。
-          <div className="flex flex-wrap gap-1" role="group" aria-label="周几（可多选）">
+          // 触控环境 chip 本身做到 44px：热区外扩会和相邻 chip 重叠，不如直接放大；
+          // 手机上排成 4+3 两行，比挤成一行再掉队一个整齐。
+          <div
+            className="flex flex-wrap gap-1 max-md:grid max-md:grid-cols-4"
+            role="group"
+            aria-label="周几（可多选）"
+          >
             {WEEKDAY_OPTIONS.map((option) => {
               const selected = value.date_value
                 .split(",")
@@ -570,6 +579,7 @@ function TriggerTimeEditor({
                   }}
                   className={cn(
                     "rounded-full border px-2.5 text-[12px] leading-7 transition-colors",
+                    "touch:min-h-11",
                     selected
                       ? "border-line-strong bg-canvas font-medium text-fg"
                       : "border-line bg-bg text-muted hover:border-line-strong hover:text-fg",
@@ -589,25 +599,25 @@ function TriggerTimeEditor({
             value={value.date_value}
             placeholder="几号"
             onChange={(event) => on_change({ ...value, date_value: event.target.value })}
-            className="w-24"
+            className="w-24 max-md:w-full"
           />
         ) : null}
         {value.date_kind === "month_day" ? (
-          <input
+          <DateInput
             type="date"
             value={`2000-${value.date_value || "-01-01"}`}
             onChange={(event) => {
               const raw = event.target.value;
               on_change({ ...value, date_value: raw.slice(5) });
             }}
-            className="h-9 rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
+            className="w-auto max-md:w-full"
           />
         ) : null}
-        <input
+        <DateInput
           type="time"
           value={value.time_of_day}
           onChange={(event) => on_change({ ...value, time_of_day: event.target.value })}
-          className="h-9 rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
+          className="w-auto max-md:w-full"
         />
       </div>
       {error ? <p className="mt-2 text-[12px] text-danger">{error}</p> : null}
@@ -642,8 +652,9 @@ function RepeatRuleEditor({
         />
       </div>
       {value.enabled ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <div className="w-32">
+        // 「每隔 n 单位」「结束 + 条件」各自绑成一组：换行时不会被拆散，手机上组内仍保持同一行。
+        <div className="mt-3 flex flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
+          <div className="w-32 max-md:w-full">
             <SelectDropdown
               aria_label="重复类型"
               value={value.kind}
@@ -657,7 +668,7 @@ function RepeatRuleEditor({
             />
           </div>
           {value.kind === "custom" ? (
-            <>
+            <div className="flex items-center gap-2">
               <span className="text-[12px] text-muted">每隔</span>
               <TextInput
                 type="number"
@@ -678,43 +689,45 @@ function RepeatRuleEditor({
                   }
                 />
               </div>
-            </>
+            </div>
           ) : null}
-          <span className="text-[12px] text-muted">结束：</span>
-          <div className="w-28">
-            <SelectDropdown
-              aria_label="结束条件"
-              value={value.end_kind}
-              options={[
-                { value: "never", label: "永不" },
-                { value: "count", label: "按次数" },
-                { value: "until", label: "截止日期" },
-              ]}
-              onChange={(next) =>
-                on_change({ ...value, end_kind: next as RepeatForm["end_kind"] })
-              }
-            />
+          <div className="flex flex-wrap items-center gap-2 max-md:flex-1">
+            <span className="text-[12px] text-muted">结束：</span>
+            <div className="w-28 max-md:min-w-0 max-md:flex-1">
+              <SelectDropdown
+                aria_label="结束条件"
+                value={value.end_kind}
+                options={[
+                  { value: "never", label: "永不" },
+                  { value: "count", label: "按次数" },
+                  { value: "until", label: "截止日期" },
+                ]}
+                onChange={(next) =>
+                  on_change({ ...value, end_kind: next as RepeatForm["end_kind"] })
+                }
+              />
+            </div>
+            {value.end_kind === "count" ? (
+              <TextInput
+                type="number"
+                min={1}
+                value={String(value.count)}
+                onChange={(event) =>
+                  on_change({ ...value, count: Math.max(1, Number(event.target.value) || 1) })
+                }
+                className="w-20"
+                aria-label="重复次数"
+              />
+            ) : null}
+            {value.end_kind === "until" ? (
+              <DateInput
+                type="date"
+                value={value.until_date}
+                onChange={(event) => on_change({ ...value, until_date: event.target.value })}
+                className="w-auto"
+              />
+            ) : null}
           </div>
-          {value.end_kind === "count" ? (
-            <TextInput
-              type="number"
-              min={1}
-              value={String(value.count)}
-              onChange={(event) =>
-                on_change({ ...value, count: Math.max(1, Number(event.target.value) || 1) })
-              }
-              className="w-20"
-              aria-label="重复次数"
-            />
-          ) : null}
-          {value.end_kind === "until" ? (
-            <input
-              type="date"
-              value={value.until_date}
-              onChange={(event) => on_change({ ...value, until_date: event.target.value })}
-              className="h-9 rounded-control border border-line bg-bg px-3 text-[13px] text-fg focus:border-line-strong focus:outline-none"
-            />
-          ) : null}
         </div>
       ) : null}
       {error ? <p className="mt-2 text-[12px] text-danger">{error}</p> : null}
@@ -776,7 +789,8 @@ function SubtasksEditor({
       <p className="mb-2 text-[12px] text-muted">子任务</p>
       <div className="flex flex-col gap-2">
         {value.map((subtask, index) => (
-          <div key={subtask.id ?? index} className="flex items-center gap-2">
+          // 手机上「标题 / 备注」上下排：备注不能像以前那样直接丢掉。
+          <div key={subtask.id ?? index} className="flex items-center gap-2 max-md:flex-wrap">
             <TextInput
               value={subtask.title}
               placeholder="子任务标题"
@@ -785,7 +799,7 @@ function SubtasksEditor({
                 next[index] = { ...subtask, title: event.target.value };
                 on_change(next);
               }}
-              className="flex-1"
+              className="flex-1 max-md:w-full max-md:flex-none"
             />
             <TextInput
               value={subtask.note ?? ""}
@@ -795,11 +809,12 @@ function SubtasksEditor({
                 next[index] = { ...subtask, note: event.target.value };
                 on_change(next);
               }}
-              className="w-40 max-md:hidden"
+              className="w-40 max-md:w-auto max-md:flex-1 max-md:basis-0"
             />
             <Button
               variant="ghost"
               size="sm"
+              className="shrink-0"
               aria-label="删除子任务"
               onClick={() => on_change(value.filter((_, item_index) => item_index !== index))}
             >

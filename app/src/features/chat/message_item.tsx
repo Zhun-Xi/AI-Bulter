@@ -247,6 +247,7 @@ function ToolCallsGroup({
         className={cn(
           "flex items-center gap-1.5 self-start rounded-control border border-line bg-canvas px-2.5 py-1.5",
           "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
+          "touch:min-h-11",
         )}
       >
         {summary}
@@ -264,6 +265,7 @@ function ToolCallsGroup({
         className={cn(
           "flex items-center gap-1.5 self-start rounded-control border border-line bg-canvas px-2.5 py-1.5",
           "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
+          "touch:min-h-11",
         )}
       >
         {summary}
@@ -316,7 +318,7 @@ function ReasoningBlock({
         aria-expanded={is_open}
         aria-label={is_open ? "收起思考过程" : "展开思考过程"}
         onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] text-muted transition-colors hover:text-fg"
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] text-muted transition-colors hover:text-fg touch:min-h-11"
       >
         <ChevronRight
           size={12}
