@@ -986,7 +986,6 @@ export function MemoryPage() {
           <Button
             variant="primary"
             size="sm"
-            className="max-md:min-h-11"
             onClick={openCreateDialog}
           >
             <Plus size={14} />
@@ -1058,7 +1057,7 @@ export function MemoryPage() {
             <Button
               size="sm"
               variant="secondary"
-              className="max-md:min-h-11 max-md:w-full sm:self-start"
+              className="max-md:w-full sm:self-start"
               disabled={is_embedding_loading}
               onClick={() => void handleLoadEmbedding()}
             >
@@ -1094,7 +1093,7 @@ export function MemoryPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  className="max-md:min-h-11 max-md:w-full"
+                  className="max-md:w-full"
                   disabled={is_embedding_loading}
                   onClick={() => void handleLoadEmbedding()}
                 >
@@ -1134,7 +1133,7 @@ export function MemoryPage() {
             <div className="flex shrink-0 flex-col gap-2 max-md:w-full md:items-end">
               <Button
                 size="sm"
-                className="max-md:min-h-11 max-md:w-full md:shrink-0"
+                className="max-md:w-full md:shrink-0"
                 disabled={is_embedding_loading || embedding?.state === "loading"}
                 onClick={() => void handleLoadEmbedding()}
               >
@@ -1150,7 +1149,7 @@ export function MemoryPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                className="max-md:min-h-11 max-md:w-full md:shrink-0"
+                className="max-md:w-full md:shrink-0"
                 disabled={is_embedding_loading || embedding?.state === "loading"}
                 title="从压缩包（zip）或文件夹导入模型文件，无需联网下载"
                 onClick={() => void handleImportEmbedding()}
@@ -1305,7 +1304,6 @@ export function MemoryPage() {
             <Button
               size="sm"
               variant="secondary"
-              className="max-md:min-h-11"
               onClick={requestEvidenceCleanupRefresh}
             >
               处理
@@ -1384,7 +1382,7 @@ export function MemoryPage() {
             <Button
               size="sm"
               variant="ghost"
-              className="max-md:min-h-11 max-md:w-full"
+              className="max-md:w-full"
               disabled={!has_active_filter}
               onClick={resetFilters}
             >
@@ -1426,7 +1424,7 @@ export function MemoryPage() {
                 <p className="max-w-sm break-words text-[12.5px] text-danger">
                   {list_error}
                 </p>
-                <Button size="sm" className="max-md:min-h-11" onClick={reloadList}>
+                <Button size="sm" onClick={reloadList}>
                   重试
                 </Button>
               </div>
@@ -1440,7 +1438,6 @@ export function MemoryPage() {
                     has_active_filter ? (
                       <Button
                         size="sm"
-                        className="max-md:min-h-11"
                         onClick={resetFilters}
                       >
                         重置筛选
@@ -1456,7 +1453,6 @@ export function MemoryPage() {
                   action={
                     <Button
                       size="sm"
-                      className="max-md:min-h-11"
                       onClick={resetFilters}
                     >
                       重置筛选
@@ -1509,7 +1505,6 @@ export function MemoryPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      className="max-md:min-h-11"
                       disabled={is_loading_more}
                       onClick={() => void handleLoadMore()}
                     >
@@ -1595,7 +1590,6 @@ export function MemoryPage() {
                   <Button
                     size="sm"
                     variant="primary"
-                    className="max-md:min-h-11"
                     onClick={openDuplicateRecord}
                   >
                     打开原记录
@@ -1603,7 +1597,6 @@ export function MemoryPage() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    className="max-md:min-h-11"
                     onClick={closeEditorDialog}
                   >
                     取消
@@ -1665,7 +1658,6 @@ export function MemoryPage() {
           <DialogFooter>
             <Button
               variant="secondary"
-              className="max-md:min-h-11"
               disabled={is_saving}
               onClick={closeEditorDialog}
             >
@@ -1675,7 +1667,6 @@ export function MemoryPage() {
             {duplicate_notice ? null : (
               <Button
                 variant="primary"
-                className="max-md:min-h-11"
                 disabled={
                   is_saving ||
                   editor_content.trim().length === 0 ||
@@ -1717,7 +1708,6 @@ export function MemoryPage() {
           <DialogFooter>
             <Button
               variant="secondary"
-              className="max-md:min-h-11"
               disabled={is_deleting}
               onClick={() => setDeleteTarget(null)}
             >
@@ -1725,7 +1715,6 @@ export function MemoryPage() {
             </Button>
             <Button
               variant="danger"
-              className="max-md:min-h-11"
               disabled={is_deleting}
               onClick={() => void handleConfirmDelete()}
             >
@@ -1758,7 +1747,6 @@ export function MemoryPage() {
           <DialogFooter>
             <Button
               variant="secondary"
-              className="max-md:min-h-11"
               onClick={() => setPromptPreview(null)}
             >
               关闭
@@ -1839,7 +1827,7 @@ function MemoryDetailPanel({
     return (
       <section className="min-w-0 rounded-panel border border-line bg-bg p-4 shadow-card">
         <p className="break-words text-[12.5px] text-danger">{error}</p>
-        <Button size="sm" className="mt-3 max-md:min-h-11" onClick={on_retry}>
+        <Button size="sm" className="mt-3" onClick={on_retry}>
           重试
         </Button>
       </section>
@@ -1877,7 +1865,6 @@ function MemoryDetailPanel({
         <Button
           size="sm"
           variant="secondary"
-          className="max-md:min-h-11"
           onClick={() => on_edit(memory)}
         >
           <Pencil size={14} />
@@ -1886,7 +1873,6 @@ function MemoryDetailPanel({
         <Button
           size="sm"
           variant="secondary"
-          className="max-md:min-h-11"
           disabled={is_status_saving}
           onClick={() => on_toggle_status(detail)}
         >
@@ -1896,7 +1882,6 @@ function MemoryDetailPanel({
         <Button
           size="sm"
           variant="danger"
-          className="max-md:min-h-11"
           onClick={() => on_delete(detail)}
         >
           <Trash2 size={14} />
@@ -2040,7 +2025,6 @@ function MemoryDetailPanel({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="max-md:min-h-11"
                       onClick={() => on_preview_prompt(evidence)}
                     >
                       查看提示词全文
@@ -2048,7 +2032,6 @@ function MemoryDetailPanel({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="max-md:min-h-11"
                       onClick={() => on_open_folder(evidence)}
                     >
                       <FolderOpen size={13} />

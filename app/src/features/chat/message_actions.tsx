@@ -111,11 +111,12 @@ export function MessageActions({
             aria-label="消息操作"
             title="消息操作"
             className={cn(
-              "inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted md:size-7",
+              "inline-flex size-7 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center rounded-control text-muted",
               "opacity-0 pointer-events-none transition-opacity hover:bg-canvas hover:text-fg",
               "group-hover:pointer-events-auto group-hover:opacity-100",
               "focus-visible:pointer-events-auto focus-visible:opacity-100",
-              "max-md:pointer-events-auto max-md:opacity-100",
+              // 触控环境没有悬停：操作入口常显。
+              "touch:pointer-events-auto touch:opacity-100",
             )}
           >
             <Ellipsis size={15} />

@@ -32,7 +32,7 @@ export function PageHeader({
       <IconButton
         label={is_back ? "返回会话" : "打开侧边栏"}
         onClick={is_back ? () => navigate("/chat") : openMobileDrawer}
-        className="max-md:size-11 md:hidden"
+        className="md:hidden"
       >
         {is_back ? <ArrowLeft size={18} /> : <Menu size={18} />}
       </IconButton>

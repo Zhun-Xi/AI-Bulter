@@ -337,7 +337,6 @@ export function ChatPage() {
           <Button
             size="sm"
             variant="secondary"
-            className="max-md:min-h-11"
             onClick={() => navigate("/settings/model")}
           >
             去配置
@@ -403,7 +402,7 @@ function HeroTopBar() {
 
   return (
     <div className="flex h-[52px] shrink-0 items-center px-3 md:hidden">
-      <IconButton label="打开侧边栏" className="max-md:size-11" onClick={openMobileDrawer}>
+      <IconButton label="打开侧边栏" onClick={openMobileDrawer}>
         <Menu size={18} />
       </IconButton>
     </div>

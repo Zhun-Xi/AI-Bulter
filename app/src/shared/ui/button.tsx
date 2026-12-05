@@ -19,9 +19,10 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
     "border border-danger/30 bg-bg text-danger hover:border-danger/50 hover:bg-danger/5 disabled:text-danger/50",
 };
 
+// 触控环境下（touch 变体）统一抬到 44px 热区；桌面保持紧凑。
 const SIZE_CLASS: Record<ButtonSize, string> = {
-  sm: "h-8 px-3 text-[12.5px]",
-  md: "h-9 px-4 text-[13px]",
+  sm: "h-8 touch:min-h-11 touch:min-w-11 px-3 text-[12.5px]",
+  md: "h-9 touch:min-h-11 touch:min-w-11 px-4 text-[13px]",
 };
 
 export interface ButtonProps extends ComponentProps<"button"> {

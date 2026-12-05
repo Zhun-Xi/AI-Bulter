@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { useBackDismiss } from "@/shared/lib/use_back_dismiss";
 import { cn } from "@/shared/lib/cn";
 
 export interface SelectDropdownOption {
@@ -7,9 +8,9 @@ export interface SelectDropdownOption {
   label: string;
 }
 
-// 窄屏（max-md）补到 44px 触控热区；宽屏保持紧凑的 36px。
+// 触控环境（touch 变体）补到 44px 热区与 16px 字号；桌面保持紧凑的 36px。
 const TRIGGER_CLASS =
-  "h-9 max-md:h-11 w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-line-strong focus:outline-none focus:ring-3 focus:ring-fg/10";
+  "h-9 touch:min-h-11 touch:text-[16px] w-full rounded-control border border-line bg-bg px-3 text-[13px] text-fg transition-[border-color,box-shadow] focus:border-line-strong focus:outline-none focus:ring-3 focus:ring-fg/10";
 
 /**
  * 自定义下拉：替换浏览器原生 `<select>` 的默认弹出样式。
@@ -36,6 +37,9 @@ export function SelectDropdown({
   const [is_open, setOpen] = useState(false);
   const [drop_up, setDropUp] = useState(false);
   const root_ref = useRef<HTMLDivElement>(null);
+
+  // 面板打开期间按返回键只收面板，不动路由。
+  useBackDismiss(is_open, () => setOpen(false));
 
   // 打开瞬间测量下方空间，不够就向上展开。
   useLayoutEffect(() => {
@@ -121,7 +125,7 @@ export function SelectDropdown({
                   setOpen(false);
                 }}
                 className={cn(
-                  "flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-[12.5px] text-fg hover:bg-canvas",
+                  "flex w-full touch:min-h-11 items-center gap-1.5 rounded px-2 py-1.5 text-left text-[12.5px] text-fg hover:bg-canvas",
                   is_selected && "bg-canvas",
                 )}
               >

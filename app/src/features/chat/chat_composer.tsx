@@ -417,7 +417,7 @@ export function ChatComposer({
           placeholder="输入消息，或试试下面的快捷指令"
           className={cn(
             "block max-h-48 min-h-[56px] w-full resize-none bg-transparent px-4 pb-1.5 pt-4",
-            "text-[14px] leading-[1.7] focus:outline-none max-md:text-[16px]",
+            "text-[14px] leading-[1.7] focus:outline-none touch:text-[16px]",
             "text-fg caret-fg placeholder:text-muted",
           )}
           onChange={(event) => updateDraft(event.target.value)}
@@ -447,7 +447,7 @@ export function ChatComposer({
             disabled={is_extracting || is_generating}
             onClick={() => void handlePick()}
             className={cn(
-              "relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border transition-colors max-md:size-11",
+              "relative inline-flex size-8 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center rounded-full border transition-colors",
               "after:absolute after:-inset-1.5 after:content-['']",
               "border-line text-muted hover:bg-canvas hover:text-fg",
               (is_extracting || is_generating) && "cursor-not-allowed opacity-60",
@@ -483,7 +483,7 @@ export function ChatComposer({
               title="停止生成，已生成内容会保留"
               onClick={on_stop}
               className={cn(
-                "relative inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
+                "relative inline-flex size-8 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center rounded-[9px] transition-colors",
                 "after:absolute after:-inset-1.5 after:content-['']",
                 "bg-hover text-fg hover:bg-line",
               )}
@@ -495,7 +495,7 @@ export function ChatComposer({
               type="button"
               title="尚未配置模型，点击前往设置"
               onClick={on_manage_configs}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[9px] border border-line bg-canvas px-2.5 text-[12px] text-fg transition-colors hover:border-line-strong hover:bg-hover max-md:h-11"
+              className="inline-flex h-8 touch:min-h-11 shrink-0 items-center gap-1 rounded-[9px] border border-line bg-canvas px-2.5 text-[12px] text-fg transition-colors hover:border-line-strong hover:bg-hover"
             >
               去配置模型
             </button>
@@ -507,7 +507,7 @@ export function ChatComposer({
               disabled={!can_send}
               onClick={handleSend}
               className={cn(
-                "relative inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors max-md:size-11",
+                "relative inline-flex size-8 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center rounded-[9px] transition-colors",
                 "after:absolute after:-inset-1.5 after:content-['']",
                 can_send
                   ? "bg-fg text-bg hover:bg-fg/90 active:bg-fg/80"
@@ -532,8 +532,8 @@ export function ChatComposer({
                 onClick={() => applySuggestion(suggestion.prompt)}
                 className={cn(
                   "inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-line bg-bg px-3.5",
-                  // 窄屏把气泡补到 44px 触控目标，桌面端保持紧凑。
-                  "max-md:h-11 max-md:px-4",
+                  // 触控环境把气泡补到 44px 触控目标，桌面端保持紧凑。
+                  "touch:h-11 touch:px-4",
                   "text-[12px] text-fg transition-colors hover:border-line-strong hover:bg-canvas",
                 )}
               >

@@ -116,7 +116,6 @@ export function MessageItem({
                   <Button
                     size="sm"
                     variant="secondary"
-                    className="max-md:min-h-11"
                     disabled={is_generating}
                     onClick={on_retry}
                   >

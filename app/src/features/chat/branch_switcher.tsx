@@ -82,7 +82,7 @@ function BranchSwitchButton({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-muted md:size-6",
+        "inline-flex size-6 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center rounded-full text-muted",
         "hover:bg-bg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
       )}
     >

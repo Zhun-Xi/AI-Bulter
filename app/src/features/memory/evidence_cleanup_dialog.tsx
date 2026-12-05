@@ -162,7 +162,6 @@ export function EvidenceCleanupDialog() {
         <DialogFooter>
           <Button
             variant="secondary"
-            className="max-md:h-11"
             disabled={is_resolving}
             onClick={() => void handleResolve("archive")}
           >
@@ -170,7 +169,6 @@ export function EvidenceCleanupDialog() {
           </Button>
           <Button
             variant="danger"
-            className="max-md:h-11"
             disabled={is_resolving}
             onClick={() => void handleResolve("delete")}
           >

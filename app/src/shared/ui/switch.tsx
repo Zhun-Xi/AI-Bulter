@@ -6,7 +6,8 @@ export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrim
   return (
     <SwitchPrimitive.Root
       className={cn(
-        "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-line-strong bg-hover transition-colors duration-150",
+        // touch-target：开关本身只有 36×20，触控时居中垫出 44×44 热区。
+        "touch-target inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-line-strong bg-hover transition-colors duration-150",
         // 打开态用深色而非品牌色：全站强调色收敛为中性。
         "data-[state=checked]:border-fg data-[state=checked]:bg-fg",
         "disabled:cursor-not-allowed disabled:opacity-50",

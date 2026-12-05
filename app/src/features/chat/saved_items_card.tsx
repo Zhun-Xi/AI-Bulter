@@ -460,14 +460,13 @@ function SavedItemDialog({ item, onClose }: { item: SavedItem; onClose: () => vo
         </DialogBody>
         <DialogFooter>
           {load_error ? (
-            <Button variant="secondary" className="max-md:min-h-11" onClick={onClose}>
+            <Button variant="secondary" onClick={onClose}>
               关闭
             </Button>
           ) : is_editing ? (
             <>
               <Button
                 variant="secondary"
-                className="max-md:min-h-11"
                 disabled={is_saving}
                 onClick={() => {
                   setEditing(false);
@@ -482,7 +481,6 @@ function SavedItemDialog({ item, onClose }: { item: SavedItem; onClose: () => vo
               </Button>
               <Button
                 variant="primary"
-                className="max-md:min-h-11"
                 disabled={is_saving || !edit_text.trim()}
                 onClick={() => void handleSave()}
               >
@@ -493,7 +491,6 @@ function SavedItemDialog({ item, onClose }: { item: SavedItem; onClose: () => vo
             <>
               <Button
                 variant="danger"
-                className="max-md:min-h-11"
                 disabled={is_saving}
                 onClick={() => void handleDelete()}
               >
@@ -502,7 +499,6 @@ function SavedItemDialog({ item, onClose }: { item: SavedItem; onClose: () => vo
               </Button>
               <Button
                 variant="secondary"
-                className="max-md:min-h-11"
                 disabled={is_saving}
                 onClick={() =>
                   item.kind === "memory"
@@ -521,7 +517,6 @@ function SavedItemDialog({ item, onClose }: { item: SavedItem; onClose: () => vo
               </Button>
               <Button
                 variant="primary"
-                className="max-md:min-h-11"
                 disabled={is_saving}
                 onClick={() => setEditing(true)}
               >

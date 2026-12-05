@@ -173,10 +173,8 @@ export function ModelSelector({
           title={trigger_title}
           aria-label="选择本次对话使用的厂商与模型"
           className={cn(
-            "relative inline-flex h-8 max-w-[280px] items-center gap-1.5 rounded-full px-2.5 text-[11.5px]",
+            "relative inline-flex h-8 touch:min-h-11 max-w-[280px] items-center gap-1.5 rounded-full px-2.5 text-[11.5px]",
             "max-md:max-w-[168px]",
-            // 窄屏视觉高度保持 32px，用伪元素把触控热区补到 44px。
-            "max-md:after:absolute max-md:after:-inset-y-1.5 max-md:after:inset-x-0 max-md:after:content-['']",
             "text-fg hover:bg-canvas",
           )}
         >
@@ -208,7 +206,7 @@ export function ModelSelector({
         </button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="end" className="w-[320px]">
+      <DropdownMenuContent align="end" className="w-[min(320px,calc(100vw-24px))]">
         {configs.length === 0 ? (
           <p className="px-2 py-1.5 text-[12px] text-muted">暂无模型配置</p>
         ) : (

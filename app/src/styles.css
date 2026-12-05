@@ -26,11 +26,72 @@
   --font-mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 }
 
+/*
+ * 交互轴：触控变体。粗指针（手机、平板）或窄视口下命中，
+ * 与按宽度的布局断点（md = 768px）解耦——触控目标取决于「怎么点」，不取决于「多宽」。
+ * 触控目标的最小尺寸、输入框字号、悬停才出现的控件常显，都只用这一个变体表达。
+ */
+@custom-variant touch {
+  @media (pointer: coarse), (max-width: 767px) {
+    @slot;
+  }
+}
+
+/*
+ * 视觉上必须紧凑的内联控件（chip、开关旁的小图标）：
+ * 自身尺寸不变，居中垫一块不小于触控下限的热区。
+ */
+@utility touch-target {
+  position: relative;
+
+  &::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: var(--touch-target-min);
+    height: var(--touch-target-min);
+    transform: translate(-50%, -50%);
+  }
+}
+
 @layer base {
+  :root {
+    /* 触控目标下限；所有 touch 规则都引用它。 */
+    --touch-target-min: 44px;
+    /* 可用视口高度：软键盘弹出时由 useAppViewport 改写，全应用只认这一个值。 */
+    --app-height: 100dvh;
+    /* 系统安全区；Android 原生层会以内联样式覆盖成真实值。 */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+  }
+
   html,
   body,
   #root {
     height: 100%;
+  }
+
+  /* 触控：去掉双击缩放的点按延迟与点按高亮。 */
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @keyframes sheet-rise-in {
+    from {
+      transform: translateY(100%);
+    }
+    to {
+      transform: translateY(0);
+    }
   }
 
   @keyframes drawer-slide-in {
@@ -113,9 +174,14 @@
     background-color: #b9bdc4;
   }
 
+  .sheet-rise {
+    animation: sheet-rise-in 220ms ease-out;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .drawer-slide,
-    .fade-rise {
+    .fade-rise,
+    .sheet-rise {
       animation: none;
     }
   }

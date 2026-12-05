@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
 import { useBreakpoint } from "@/shared/lib/use_breakpoint";
+import { installBackDismissBridge } from "@/shared/lib/use_back_dismiss";
+import { useAppViewport } from "@/shared/lib/use_app_viewport";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
@@ -54,6 +56,13 @@ export function AppShell() {
   const has_generating = useChatStore(
     (state) => state.active_generation_ids.length > 0 || state.is_generating,
   );
+
+  // 环境轴由应用壳统一负责：可用视口高度（软键盘）与返回手势入口。
+  useAppViewport();
+
+  useEffect(() => {
+    installBackDismissBridge();
+  }, []);
 
   useEffect(() => {
     void loadAppMeta();
@@ -117,14 +126,15 @@ export function AppShell() {
 
   return (
     <div
-      className="flex h-screen w-full flex-col overflow-hidden bg-canvas text-fg"
+      // 高度引用 --app-height：软键盘弹出时整体让位，输入框不会被键盘盖住。
+      className="flex h-[var(--app-height)] w-full flex-col overflow-hidden bg-canvas text-fg"
       style={{
-        // 移动端避开刘海/状态栏与手势条：内容不铺到系统栏下面。
-        // 桌面端这些 env() 全是 0，不影响布局。
-        paddingTop: "env(safe-area-inset-top)",
-        paddingBottom: "env(safe-area-inset-bottom)",
-        paddingLeft: "env(safe-area-inset-left)",
-        paddingRight: "env(safe-area-inset-right)",
+        // 避开刘海/状态栏与手势条：内容不铺到系统栏下面。
+        // 桌面端这些变量全是 0，不影响布局。
+        paddingTop: "var(--safe-top)",
+        paddingBottom: "var(--safe-bottom)",
+        paddingLeft: "var(--safe-left)",
+        paddingRight: "var(--safe-right)",
       }}
     >
       {/* 系统标题栏已关闭（decorations: false），由这里自绘。 */}

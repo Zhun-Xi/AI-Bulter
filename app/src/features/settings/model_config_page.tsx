@@ -432,7 +432,6 @@ export function ModelConfigPage() {
               <Button
                 variant="secondary"
                 size="sm"
-                className="max-md:h-11"
                 disabled={creating_provider_id !== null}
               >
                 <Plus size={15} />
@@ -472,7 +471,7 @@ export function ModelConfigPage() {
       {!is_initial_loading && last_error && configs.length === 0 ? (
         <Card>
           <p className="break-words text-[12.5px] text-danger">{last_error}</p>
-          <Button size="sm" className="mt-3 max-md:h-11" onClick={() => void refresh()}>
+          <Button size="sm" className="mt-3" onClick={() => void refresh()}>
             重试
           </Button>
         </Card>
@@ -488,7 +487,6 @@ export function ModelConfigPage() {
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="secondary"
-                    className="max-md:h-11"
                     disabled={creating_provider_id !== null}
                   >
                     <Plus size={15} />
@@ -806,7 +804,6 @@ function ProviderCard({
             <Button
               size="sm"
               variant="secondary"
-              className="max-md:h-11"
               onClick={() => on_edit_model("")}
             >
               <Plus size={14} />
@@ -1669,7 +1666,7 @@ function ModelSettingsDialog({
           {!is_new ? (
             <Button
               variant="ghost"
-              className="mr-auto text-danger hover:bg-danger/5 max-md:h-11"
+              className="mr-auto text-danger hover:bg-danger/5"
               disabled={is_saving}
               onClick={() => void handleDeleteModel()}
             >
@@ -1677,12 +1674,11 @@ function ModelSettingsDialog({
               移除模型
             </Button>
           ) : null}
-          <Button variant="secondary" className="max-md:h-11" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose}>
             取消
           </Button>
           <Button
             variant="primary"
-            className="max-md:h-11"
             disabled={is_saving}
             onClick={() => void handleSave()}
           >

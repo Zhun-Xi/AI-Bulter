@@ -67,7 +67,7 @@ export function AboutPage() {
         {!is_loading && error_message ? (
           <div className="mt-4 flex flex-col items-start gap-3 rounded-card border border-line bg-canvas p-4">
             <p className="text-[13px] text-danger">{error_message}</p>
-            <Button size="sm" className="max-md:h-11" onClick={() => void loadMeta()}>
+            <Button size="sm" onClick={() => void loadMeta()}>
               重试
             </Button>
           </div>
@@ -88,7 +88,6 @@ export function AboutPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  className="max-md:h-11"
                   onClick={() => void handleCopyPath()}
                 >
                   <Copy size={14} />

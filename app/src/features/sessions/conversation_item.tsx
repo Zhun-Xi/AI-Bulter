@@ -173,8 +173,8 @@ export function ConversationItem({
           setMenuOpen(true);
         }}
         className={cn(
-          "group flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-control px-2 py-1.5 text-[12.5px] text-[#3f444b]",
-          "hover:bg-white/70 hover:text-fg max-md:min-h-11",
+          "group flex min-h-8 touch:min-h-11 w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-control px-2 py-1.5 text-[12.5px] text-[#3f444b]",
+          "hover:bg-white/70 hover:text-fg",
           is_active && "bg-bg font-medium text-fg shadow-[0_1px_1px_rgba(16,24,40,.04)]",
         )}
       >
@@ -204,8 +204,9 @@ export function ConversationItem({
               onClick={(event) => event.stopPropagation()}
               onPointerDown={(event) => event.stopPropagation()}
               className={cn(
-                "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-canvas hover:text-fg",
-                "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 max-md:size-11 max-md:opacity-100",
+                "inline-flex size-6 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center rounded text-muted hover:bg-canvas hover:text-fg",
+                // 触控环境没有悬停：入口常显。
+                "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
               )}
             >
               <Ellipsis size={13} />

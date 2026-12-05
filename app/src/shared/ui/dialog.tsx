@@ -1,25 +1,96 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { useBackDismiss } from "@/shared/lib/use_back_dismiss";
+import { useBreakpoint, type Breakpoint } from "@/shared/lib/use_breakpoint";
 import { cn } from "@/shared/lib/cn";
-
-export const Dialog = DialogPrimitive.Root;
-export const DialogTrigger = DialogPrimitive.Trigger;
-export const DialogClose = DialogPrimitive.Close;
 
 /** 弹窗宽度档位：小确认框到超长表单宽弹窗。 */
 export type DialogSize = "sm" | "md" | "lg" | "xl";
 
-const CONTENT_SIZE_CLASS: Record<DialogSize, string> = {
+/**
+ * 弹窗的呈现形态：
+ * - modal：宽屏，屏幕居中的卡片；
+ * - sheet：窄屏短表单，从底部滑出，点遮罩即可放弃；
+ * - fullscreen：窄屏长内容，铺满整屏当独立页面用。
+ */
+type DialogPresentation = "modal" | "sheet" | "fullscreen";
+
+const DialogPresentationContext = createContext<DialogPresentation>("modal");
+
+function resolveDialogPresentation(
+  size: DialogSize,
+  breakpoint: Breakpoint,
+): DialogPresentation {
+  if (breakpoint !== "narrow") {
+    return "modal";
+  }
+  return size === "lg" || size === "xl" ? "fullscreen" : "sheet";
+}
+
+const MODAL_MAX_WIDTH_CLASS: Record<DialogSize, string> = {
   sm: "max-w-sm",
   md: "max-w-md",
   lg: "max-w-2xl",
   xl: "w-[min(1024px,calc(100vw-48px))] max-w-none",
 };
 
+const PRESENTATION_CLASS: Record<DialogPresentation, string> = {
+  // 四周至少留 16px，高度封顶可用视口。
+  modal: cn(
+    "left-1/2 top-1/2 w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2",
+    "max-h-[calc(var(--app-height)-32px)] rounded-panel",
+  ),
+  // 顶部至少露出 40px 遮罩，保证有地方可点着关闭。
+  sheet: cn(
+    "inset-x-0 bottom-0 w-full sheet-rise rounded-t-panel",
+    "max-h-[calc(var(--app-height)-var(--safe-top)-40px)]",
+  ),
+  // 铺满可用视口，自己让开顶部安全区。
+  fullscreen: "inset-x-0 top-0 h-[var(--app-height)] w-full pt-[var(--safe-top)]",
+};
+
+const CLOSE_BUTTON_CLASS: Record<DialogPresentation, string> = {
+  modal: "right-3 top-3",
+  sheet: "right-2 top-2",
+  fullscreen: "right-2 top-[calc(var(--safe-top)+0.5rem)]",
+};
+
+type DialogProps = ComponentProps<typeof DialogPrimitive.Root>;
+
+/**
+ * 弹窗根节点：在 Radix 之上记住开合状态并接入返回手势——
+ * Android 返回键先关最上层弹窗，而不是直接退出页面。
+ * 受控（传 open）与非受控两种用法都支持。
+ */
+export function Dialog({ open, defaultOpen, onOpenChange, ...props }: DialogProps) {
+  const [is_internally_open, setInternallyOpen] = useState(defaultOpen ?? false);
+  const is_open = open ?? is_internally_open;
+
+  function handleOpenChange(next_open: boolean): void {
+    setInternallyOpen(next_open);
+    onOpenChange?.(next_open);
+  }
+
+  useBackDismiss(is_open, () => handleOpenChange(false));
+
+  return (
+    <DialogPrimitive.Root open={is_open} onOpenChange={handleOpenChange} {...props} />
+  );
+}
+
+export const DialogTrigger = DialogPrimitive.Trigger;
+export const DialogClose = DialogPrimitive.Close;
+
 export interface DialogContentProps
   extends ComponentProps<typeof DialogPrimitive.Content> {
-  /** 宽度档位，默认 `md`（448px）；`xl` 按视口比例放大并封顶 1024px。 */
+  /** 宽度档位，默认 `md`（448px）；窄屏下同时决定形态：sm/md 为底部抽屉，lg/xl 为全屏页。 */
   size?: DialogSize;
 }
 
@@ -29,33 +100,48 @@ export function DialogContent({
   size = "md",
   ...props
 }: DialogContentProps) {
+  const breakpoint = useBreakpoint();
+  const presentation = resolveDialogPresentation(size, breakpoint);
+  const is_modal = presentation === "modal";
+
   return (
-    <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[#101828]/25 backdrop-blur-[1px]" />
-      <DialogPrimitive.Content
-        className={cn(
-          // 宽度按视口留边、高度封顶 dvh：小窗口也不会顶出屏幕。
-          "fixed left-1/2 top-1/2 z-50 w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2",
-          "max-h-[calc(100dvh-32px)] overflow-y-auto",
-          "rounded-panel border border-line bg-bg p-5 shadow-float",
-          CONTENT_SIZE_CLASS[size],
-          className,
-        )}
-        {...props}
-      >
-        {children}
-        <DialogPrimitive.Close asChild>
-          <button
-            type="button"
-            aria-label="关闭"
-            // 窄屏补到 44px 触控热区（图标不变），宽屏保持紧凑。
-            className="absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-control text-muted transition-colors hover:bg-hover hover:text-fg max-md:right-1.5 max-md:top-1.5 max-md:size-11"
-          >
-            <X size={15} />
-          </button>
-        </DialogPrimitive.Close>
-      </DialogPrimitive.Content>
-    </DialogPrimitive.Portal>
+    <DialogPresentationContext.Provider value={presentation}>
+      <DialogPrimitive.Portal>
+        {presentation !== "fullscreen" ? (
+          <DialogPrimitive.Overlay className="fixed left-0 top-0 z-50 h-[var(--app-height)] w-full bg-[#101828]/25 backdrop-blur-[1px]" />
+        ) : null}
+        <DialogPrimitive.Content
+          className={cn(
+            "fixed z-50 flex flex-col overflow-hidden border border-line bg-bg shadow-float",
+            PRESENTATION_CLASS[presentation],
+            is_modal && MODAL_MAX_WIDTH_CLASS[size],
+            className,
+          )}
+          {...props}
+        >
+          {/*
+            内容自己滚动，标题与底部操作区各自吸顶/吸底；
+            高度引用 --app-height，软键盘弹出时弹窗跟着让位。
+          */}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5">
+            {children}
+          </div>
+          <DialogPrimitive.Close asChild>
+            <button
+              type="button"
+              aria-label="关闭"
+              // 触控环境补到 44px 热区（图标不变），桌面保持紧凑。
+              className={cn(
+                "absolute z-20 inline-flex size-8 touch:min-h-11 touch:min-w-11 items-center justify-center rounded-control text-muted transition-colors hover:bg-hover hover:text-fg",
+                CLOSE_BUTTON_CLASS[presentation],
+              )}
+            >
+              <X size={15} />
+            </button>
+          </DialogPrimitive.Close>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPresentationContext.Provider>
   );
 }
 
@@ -66,8 +152,19 @@ export function DialogHeader({
   title: string;
   description?: string;
 }) {
+  const presentation = useContext(DialogPresentationContext);
+
   return (
-    <div className="mb-4 max-md:pr-12 pr-8">
+    <div
+      className={cn(
+        "mb-4",
+        // 右侧给关闭按钮让位：桌面 32px，手机 48px（热区更大）。
+        presentation === "modal" ? "pr-8" : "pr-12",
+        // 手机形态下标题吸顶，长表单滚到中间也知道自己在哪、随时能关。
+        presentation !== "modal" &&
+          "sticky top-0 z-10 -mx-5 -mt-5 bg-bg px-5 pb-2 pt-5",
+      )}
+    >
       <DialogPrimitive.Title className="text-[15px] font-semibold tracking-[-0.01em] text-fg">
         {title}
       </DialogPrimitive.Title>
@@ -85,13 +182,21 @@ export function DialogBody({ children }: { children: ReactNode }) {
 }
 
 /**
- * 底部操作区。内容在 Content 里滚动时本区吸附在底边。
- * 用 `shadow-[0_-8px_0_var(--color-bg)]` 在顶部铺一条与背景同色的“补丁”，
- * 遮住滚动内容从缝隙透出的部分；不用负底部外边距，避免内容溢出边框。
+ * 底部操作区。内容滚动时本区吸附在底边。
+ * 手机形态下通栏铺到弹窗边缘，并让开底部手势条安全区。
  */
 export function DialogFooter({ children }: { children: ReactNode }) {
+  const presentation = useContext(DialogPresentationContext);
+
   return (
-    <div className="sticky bottom-0 z-10 mt-5 flex items-center justify-end gap-2 border-t border-line/70 bg-bg px-0 pb-1 pt-3">
+    <div
+      className={cn(
+        "sticky bottom-0 z-10 mt-5 flex items-center justify-end gap-2 border-t border-line/70 bg-bg pt-3",
+        presentation === "modal"
+          ? "px-0 pb-1"
+          : "-mx-5 -mb-5 px-5 pb-[calc(var(--safe-bottom)+12px)]",
+      )}
+    >
       {children}
     </div>
   );

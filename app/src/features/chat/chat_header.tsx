@@ -46,7 +46,7 @@ export function ChatHeader({
 
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-1.5 border-b border-line/70 px-3 md:px-6">
-      <IconButton label="打开侧边栏" onClick={openMobileDrawer} className="max-md:size-11 md:hidden">
+      <IconButton label="打开侧边栏" onClick={openMobileDrawer} className="md:hidden">
         <Menu size={18} />
       </IconButton>
 
@@ -72,7 +72,6 @@ export function ChatHeader({
             }
             disabled={!is_branch_tree_available}
             onClick={on_open_branch_tree}
-            className="max-md:size-11"
           >
             <GitBranch size={16} />
           </IconButton>
@@ -85,7 +84,6 @@ export function ChatHeader({
             disabled={is_converting || has_streaming_node}
             title={has_streaming_node ? "生成结束后才能转为正式会话" : undefined}
             onClick={() => void handleConvertTemp()}
-            className="max-md:h-11"
           >
             <ArrowUpRight size={14} />
             {is_converting ? "转换中…" : "转为正式"}

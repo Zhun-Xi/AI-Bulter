@@ -47,6 +47,8 @@ interface AppState {
   is_medium_overlay_open: boolean;
   is_mobile_drawer_open: boolean;
   sidebar_width: number;
+  /** 软键盘正在弹出（可视视口明显矮于布局视口）；由 useAppViewport 维护。 */
+  is_keyboard_open: boolean;
   toasts: ToastItem[];
   loadAppMeta: () => Promise<void>;
   toggleSidebarCollapsed: () => void;
@@ -59,6 +61,7 @@ interface AppState {
   closeMediumOverlay: () => void;
   openMobileDrawer: () => void;
   closeMobileDrawer: () => void;
+  setKeyboardOpen: (is_open: boolean) => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (toast_id: string) => void;
 }
@@ -69,6 +72,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   is_medium_overlay_open: false,
   is_mobile_drawer_open: false,
   sidebar_width: readStoredSidebarWidth(),
+  is_keyboard_open: false,
   toasts: [],
   loadAppMeta: async () => {
     try {
@@ -107,6 +111,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
   closeMobileDrawer: () => {
     set({ is_mobile_drawer_open: false });
+  },
+  setKeyboardOpen: (is_open) => {
+    set({ is_keyboard_open: is_open });
   },
   pushToast: (message, tone = "info") => {
     const id = generateId();

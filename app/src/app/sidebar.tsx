@@ -302,7 +302,6 @@ export function Sidebar({
               <IconButton
                 label="新建文件夹"
                 size="sm"
-                className="max-md:size-11"
                 onClick={() => {
                   setNewFolderName("");
                   setCreateFolderOpen(true);
@@ -709,7 +708,7 @@ function FolderGroup({
         <button
           type="button"
           onClick={on_toggle}
-          className="flex min-w-0 flex-1 items-center gap-1 text-[10.5px] font-medium tracking-wide text-[#6f747c] max-md:min-h-11"
+          className="flex min-w-0 flex-1 touch:min-h-11 items-center gap-1 text-[10.5px] font-medium tracking-wide text-[#6f747c]"
         >
           <ChevronRight
             size={11}
@@ -725,13 +724,10 @@ function FolderGroup({
               type="button"
               aria-label={`文件夹操作：${folder.name}`}
               className={cn(
-                "relative inline-flex size-5 shrink-0 items-center justify-center rounded text-muted",
+                "touch-target relative inline-flex size-5 shrink-0 items-center justify-center rounded text-muted",
                 "hover:bg-canvas hover:text-fg focus-visible:opacity-100 group-hover:opacity-100",
-                "opacity-0 max-md:opacity-100",
-                // 窄屏宽度直接占满 44px，热区只向上下扩展；
-                // 横向不越界，避免压住左侧标题按钮的点击区。
-                "max-md:w-11",
-                "max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-3 max-md:after:content-['']",
+                // 触控环境没有悬停：入口常显，热区由 touch-target 垫出。
+                "opacity-0 touch:opacity-100",
               )}
             >
               <Ellipsis size={12} />
