@@ -58,8 +58,9 @@ const PRESENTATION_CLASS: Record<DialogPresentation, string> = {
 
 const CLOSE_BUTTON_CLASS: Record<DialogPresentation, string> = {
   modal: "right-3 top-3",
-  sheet: "right-2 top-2",
-  fullscreen: "right-2 top-[calc(var(--safe-top)+0.5rem)]",
+  // 手机形态落在 52px 标题条内，与标题的垂直中线对齐。
+  sheet: "right-2 top-1",
+  fullscreen: "right-2 top-[calc(var(--safe-top)+0.25rem)]",
 };
 
 type DialogProps = ComponentProps<typeof DialogPrimitive.Root>;
@@ -122,9 +123,23 @@ export function DialogContent({
           {/*
             内容自己滚动，标题与底部操作区各自吸顶/吸底；
             高度引用 --app-height，软键盘弹出时弹窗跟着让位。
+            手机形态多包一层带内边距的弹性列：滚动容器自身不留内边距，
+            吸顶的标题条才能贴到容器顶边；内容不足一屏时也才有力把操作区推到底边。
+            直接子元素一律禁止收缩——带 overflow 的表单卡片在弹性列里最小高度会退化成 0，内容一多就被压扁。
           */}
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5">
-            {children}
+          <div
+            className={cn(
+              "min-h-0 flex-1 overflow-y-auto overscroll-contain",
+              is_modal && "p-5",
+            )}
+          >
+            {is_modal ? (
+              children
+            ) : (
+              <div className="flex min-h-full flex-col p-5 [&>*]:shrink-0">
+                {children}
+              </div>
+            )}
           </div>
           <DialogPrimitive.Close asChild>
             <button
@@ -152,24 +167,31 @@ export function DialogHeader({
   title: string;
   description?: string;
 }) {
-  const presentation = useContext(DialogPresentationContext);
+  const is_modal = useContext(DialogPresentationContext) === "modal";
 
   return (
     <div
       className={cn(
         "mb-4",
-        // 右侧给关闭按钮让位：桌面 32px，手机 48px（热区更大）。
-        presentation === "modal" ? "pr-8" : "pr-12",
-        // 手机形态下标题吸顶，长表单滚到中间也知道自己在哪、随时能关。
-        presentation !== "modal" &&
-          "sticky top-0 z-10 -mx-5 -mt-5 bg-bg px-5 pb-2 pt-5",
+        // 右侧给关闭按钮让位：桌面 32px，手机 44px（热区更大）。
+        is_modal ? "pr-8" : "pr-14",
+        // 手机形态：标题条吸顶，长内容滚到中间也知道自己在哪、随时能关。
+        !is_modal && "sticky top-0 z-10 -mx-5 -mt-5 flex flex-col bg-bg px-5",
       )}
     >
-      <DialogPrimitive.Title className="text-[15px] font-semibold tracking-[-0.01em] text-fg">
+      <DialogPrimitive.Title
+        className={cn(
+          "text-[15px] font-semibold tracking-[-0.01em] text-fg",
+          // 标题独占 52px 一行并垂直居中（与页面头同高），正好落在关闭键的中线上。
+          !is_modal && "flex min-h-[52px] items-center",
+        )}
+      >
         {title}
       </DialogPrimitive.Title>
       {description ? (
-        <DialogPrimitive.Description className="mt-1 text-[13px] text-muted">
+        <DialogPrimitive.Description
+          className={cn("mt-1 text-[13px] text-muted", !is_modal && "-mt-1.5 pb-2")}
+        >
           {description}
         </DialogPrimitive.Description>
       ) : null}
@@ -189,15 +211,21 @@ export function DialogFooter({ children }: { children: ReactNode }) {
   const presentation = useContext(DialogPresentationContext);
 
   return (
-    <div
-      className={cn(
-        "sticky bottom-0 z-10 mt-5 flex items-center justify-end gap-2 border-t border-line/70 bg-bg pt-3",
-        presentation === "modal"
-          ? "px-0 pb-1"
-          : "-mx-5 -mb-5 px-5 pb-[calc(var(--safe-bottom)+12px)]",
+    <>
+      {/* 内容不足一屏时靠这段自动外边距把操作区推到底边；内容超出时它收缩为 0。 */}
+      {presentation === "modal" ? null : (
+        <div aria-hidden className="mt-auto" />
       )}
-    >
-      {children}
-    </div>
+      <div
+        className={cn(
+          "sticky bottom-0 z-10 mt-5 flex items-center justify-end gap-2 border-t border-line/70 bg-bg pt-3",
+          presentation === "modal"
+            ? "px-0 pb-1"
+            : "-mx-5 -mb-5 px-5 pb-[calc(var(--safe-bottom)+12px)]",
+        )}
+      >
+        {children}
+      </div>
+    </>
   );
 }
