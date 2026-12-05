@@ -8,8 +8,26 @@ dist-ssr/
 target/
 app/src-tauri/target/
 
-# Android 生成工程（tauri android init 产物，含本机签名密钥）
-app/src-tauri/gen/android/
+# Android 生成工程（tauri android init 产物，含本机签名密钥）：整目录忽略，
+# 只纳入应用自己的清单与 Activity（返回键桥接、安全区、系统栏样式都在 MainActivity.kt 里）。
+# Git 无法重新纳入「父目录被排除」的文件，所以沿路径逐级放行；其余文件仍被 ** 规则忽略。
+app/src-tauri/gen/android/**
+!app/src-tauri/gen/android/app/
+app/src-tauri/gen/android/app/*
+!app/src-tauri/gen/android/app/src/
+app/src-tauri/gen/android/app/src/*
+!app/src-tauri/gen/android/app/src/main/
+app/src-tauri/gen/android/app/src/main/*
+!app/src-tauri/gen/android/app/src/main/AndroidManifest.xml
+!app/src-tauri/gen/android/app/src/main/java/
+app/src-tauri/gen/android/app/src/main/java/*
+!app/src-tauri/gen/android/app/src/main/java/com/
+app/src-tauri/gen/android/app/src/main/java/com/*
+!app/src-tauri/gen/android/app/src/main/java/com/aibulter/
+app/src-tauri/gen/android/app/src/main/java/com/aibulter/*
+!app/src-tauri/gen/android/app/src/main/java/com/aibulter/app/
+app/src-tauri/gen/android/app/src/main/java/com/aibulter/app/*
+!app/src-tauri/gen/android/app/src/main/java/com/aibulter/app/MainActivity.kt
 # 打包产物归档
 dist_build/
 

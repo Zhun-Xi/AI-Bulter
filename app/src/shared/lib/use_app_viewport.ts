@@ -4,6 +4,43 @@ import { useAppStore } from "@/stores/app_store";
 /** 布局视口比可视视口高出这么多，就认定软键盘弹出来了。 */
 const KEYBOARD_MIN_HEIGHT_PX = 120;
 
+/** Android 原生注入的安全区接口（系统栏 + 刘海，CSS 像素）；桌面与浏览器没有，回落到 CSS 的 env()。 */
+interface SafeAreaBridge {
+  getCssInsets(): string;
+}
+
+declare global {
+  interface Window {
+    aiBulterSafeArea?: SafeAreaBridge;
+  }
+}
+
+type SafeAreaSide = "top" | "right" | "bottom" | "left";
+const SAFE_AREA_SIDES: SafeAreaSide[] = ["top", "right", "bottom", "left"];
+
+/**
+ * 向原生取安全区并写进 --safe-*。
+ * WebView 的 env(safe-area-inset-*) 在 Android 上只报顶部刘海，底部手势条与横屏左右靠这里补齐。
+ */
+function syncSafeArea(): void {
+  const bridge = window.aiBulterSafeArea;
+  if (!bridge) {
+    return;
+  }
+  let insets: Record<SafeAreaSide, number>;
+  try {
+    insets = JSON.parse(bridge.getCssInsets());
+  } catch {
+    // 接口不可用时保持 CSS 默认值。
+    return;
+  }
+  for (const side of SAFE_AREA_SIDES) {
+    document.documentElement.style.setProperty(`--safe-${side}`, `${insets[side]}px`);
+  }
+}
+
+let was_keyboard_open = false;
+
 /**
  * 把当前「真正可见」的高度写进 --app-height，并派生「键盘是否弹出」。
  *
@@ -19,21 +56,31 @@ function syncAppViewport(): void {
     Math.min((viewport?.height ?? layout_height) * (viewport?.scale ?? 1), layout_height),
   );
   document.documentElement.style.setProperty("--app-height", `${visible_height}px`);
-  useAppStore
-    .getState()
-    .setKeyboardOpen(layout_height - visible_height > KEYBOARD_MIN_HEIGHT_PX);
+  const is_keyboard_open = layout_height - visible_height > KEYBOARD_MIN_HEIGHT_PX;
+  useAppStore.getState().setKeyboardOpen(is_keyboard_open);
+  // 键盘开合时底部安全区跟着变：键盘弹出后键盘本身就是底边，不再给手势条留白。
+  if (is_keyboard_open !== was_keyboard_open) {
+    was_keyboard_open = is_keyboard_open;
+    syncSafeArea();
+  }
 }
 
-/** 应用壳挂载时调用一次；全应用只有这里读 visualViewport。 */
+/** 应用壳挂载时调用一次；全应用只有这里读 visualViewport、只有这里向原生取安全区。 */
 export function useAppViewport(): void {
   useEffect(() => {
     const viewport = window.visualViewport;
+    syncSafeArea();
     syncAppViewport();
-    window.addEventListener("resize", syncAppViewport);
+    // 横竖屏切换走窗口尺寸变化：安全区（刘海换了边）要重新取。
+    const handleWindowResize = (): void => {
+      syncSafeArea();
+      syncAppViewport();
+    };
+    window.addEventListener("resize", handleWindowResize);
     viewport?.addEventListener("resize", syncAppViewport);
     viewport?.addEventListener("scroll", syncAppViewport);
     return () => {
-      window.removeEventListener("resize", syncAppViewport);
+      window.removeEventListener("resize", handleWindowResize);
       viewport?.removeEventListener("resize", syncAppViewport);
       viewport?.removeEventListener("scroll", syncAppViewport);
     };
