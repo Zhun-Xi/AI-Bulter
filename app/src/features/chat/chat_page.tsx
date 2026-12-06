@@ -102,7 +102,11 @@ export function ChatPage() {
     const selection_key = conversationId ?? NEW_CONVERSATION_KEY;
     selection_key_ref.current = selection_key;
     if (conversationId) {
-      const stored_selection = conversation_model_selections.get(selection_key);
+      // 首条消息刚创建会话时，草稿页的选择还没迁移过来（迁移在下面的 effect 里做）：
+      // 这里同时回退读草稿键，保证首条之后的会话沿用用户选好的模型与强度。
+      const stored_selection =
+        conversation_model_selections.get(selection_key) ??
+        conversation_model_selections.get(NEW_CONVERSATION_KEY);
       setModelSelection(
         stored_selection ? { ...stored_selection } : EMPTY_MODEL_SELECTION,
       );
@@ -266,14 +270,32 @@ export function ChatPage() {
     on_manage_configs: () => navigate("/settings/model"),
   };
 
+  /** 发送时用的选择：为空时按当前配置同步补齐，保证首条与后续消息模型一致。 */
+  function resolveSendSelection(): ChatModelSelection {
+    if (model_selection.config_id && model_selection.model) {
+      return model_selection;
+    }
+    const fallback =
+      configs.find((config) => config.id === effective_config_id) ?? configs[0] ?? null;
+    if (!fallback) {
+      return model_selection;
+    }
+    return {
+      config_id: fallback.id,
+      model: model_selection.model ?? fallback.model,
+      reasoning_effort: model_selection.reasoning_effort,
+    };
+  }
+
   async function handleSend(
     content: string,
     attachments: ConversationAttachment[],
   ): Promise<boolean> {
+    const selection = resolveSendSelection();
     return sendMessage(content, {
-      modelConfigId: model_selection.config_id,
-      model: model_selection.model,
-      reasoningEffort: model_selection.reasoning_effort,
+      modelConfigId: selection.config_id,
+      model: selection.model,
+      reasoningEffort: selection.reasoning_effort,
       attachments,
     });
   }
@@ -282,11 +304,12 @@ export function ChatPage() {
     content: string,
     attachments: ConversationAttachment[],
   ): Promise<boolean> {
+    const selection = resolveSendSelection();
     return useChatStore.getState().sendMessage(content, {
       isTemp: draft_mode === "temp",
-      modelConfigId: model_selection.config_id,
-      model: model_selection.model,
-      reasoningEffort: model_selection.reasoning_effort,
+      modelConfigId: selection.config_id,
+      model: selection.model,
+      reasoningEffort: selection.reasoning_effort,
       attachments,
     });
   }
