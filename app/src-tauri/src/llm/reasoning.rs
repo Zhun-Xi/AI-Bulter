@@ -28,6 +28,34 @@ fn is_off_level(level: &str) -> bool {
     OFF_LEVEL_IDS.contains(&level)
 }
 
+/// 勾选档位里的「最高档」，语义与前端 `findHighestLevel` 一致：
+/// 内置档位按从低到高取最后者；存在自定义档位时取数组里最后一个。
+///
+/// 用途：`deepseek` 是开关型方言，只勾档位、没设默认档位时，
+/// 前端界面会显示最高勾选档；请求体必须发送同一个档位，否则 UI 与实际请求不一致。
+fn highest_checked_level(levels: &[String]) -> Option<String> {
+    let real: Vec<&str> = levels
+        .iter()
+        .map(|level| level.trim())
+        .filter(|level| !level.is_empty() && !is_off_level(&level.to_ascii_lowercase()))
+        .collect();
+    let custom = real
+        .iter()
+        .rev()
+        .find(|level| !BUILTIN_REASONING_LEVELS.contains(&level.to_ascii_lowercase().as_str()));
+    if let Some(level) = custom {
+        return Some(level.to_ascii_lowercase());
+    }
+    real.iter()
+        .map(|level| level.to_ascii_lowercase())
+        .max_by_key(|level| {
+            BUILTIN_REASONING_LEVELS
+                .iter()
+                .position(|candidate| candidate == level)
+                .unwrap_or(0)
+        })
+}
+
 /// 档位对应的思考预算（供 anthropic / gemini 按预算表达强度）。
 ///
 /// 只覆盖内置档位；勾选里的自定义档位一律按最高档处理。
@@ -259,9 +287,16 @@ pub fn resolve_reasoning_params(
         .as_deref()
         .is_some_and(is_off_level)
         || (override_effort.is_none() && model_effort.as_deref().is_some_and(is_off_level));
-    let effort = override_effort.or(model_effort).unwrap_or_default();
+    let mut effort = override_effort.or(model_effort).unwrap_or_default();
     if is_explicit_off {
         return Ok(None);
+    }
+    // deepseek 是开关型方言：只勾了档位、没设默认档位时，界面会显示最高勾选档，
+    // 这里发送同一个档位，避免「界面显示高、请求没带强度」。
+    if effort.is_empty() && dialect == "deepseek" {
+        if let Some(highest) = highest_checked_level(&checked_levels) {
+            effort = highest;
+        }
     }
     // 档位为空（一个都没勾、也没落默认档位）时：开关型方言（deepseek）仍发开关，
     // 其余方言没有可写的值，视作不发送。
@@ -314,6 +349,25 @@ mod tests {
         assert!(!body.contains_key("reasoning_effort"));
         assert!(!body.contains_key("thinking"));
         assert!(!body.contains_key("thinkingConfig"));
+    }
+
+    #[test]
+    fn deepseek_without_default_sends_highest_checked_level() {
+        // 与前端 findHighestLevel 对齐：界面显示「高」，请求体也必须是 high。
+        let mut body = Map::new();
+        let setting = ModelSetting {
+            supports_reasoning: true,
+            reasoning_dialect: "deepseek".into(),
+            reasoning_effort: None,
+            reasoning_levels: vec!["low".into(), "medium".into(), "high".into()],
+            ..Default::default()
+        };
+        let params = resolve_reasoning_params(Some(&setting), None, "m")
+            .expect("应成功")
+            .expect("deepseek 应产生参数");
+        params.apply_to_body(&mut body);
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(body["reasoning_effort"], "high");
     }
 
     #[test]
@@ -529,16 +583,17 @@ mod tests {
                 .is_none()
         );
 
-        // 对照：没选档位（跟随默认，默认为空）时开关照发、强度不发。
+        // 对照：没选档位（跟随默认，默认为空）时，按最高勾选档发送。
+        // 与前端 findHighestLevel 一致：界面显示「最高 / max」，请求体也必须是 max。
         let params = resolve_reasoning_params(Some(&setting), None, "m")
             .expect("未选档位应解析成功")
             .expect("deepseek 开关应发送");
         assert_eq!(params.dialect, ReasoningDialect::Deepseek);
-        assert_eq!(params.effort, "");
+        assert_eq!(params.effort, "max");
         let mut body = Map::new();
         params.apply_to_body(&mut body);
         assert_eq!(body["thinking"], json!({ "type": "enabled" }));
-        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["reasoning_effort"], "max");
     }
 
     #[test]
