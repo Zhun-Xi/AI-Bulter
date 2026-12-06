@@ -37,6 +37,30 @@ const NEW_CONVERSATION_KEY = "__new__";
  */
 const conversation_model_selections = new Map<string, ChatModelSelection>();
 
+/** 上一次会话里用户选的思考强度（跨会话、跨重启沿用）；null 表示跟随模型默认。 */
+const LAST_EFFORT_STORAGE_KEY = "ai-bulter:last-reasoning-effort";
+
+function readLastEffort(): ChatModelSelection["reasoning_effort"] {
+  try {
+    const stored = window.localStorage.getItem(LAST_EFFORT_STORAGE_KEY);
+    return stored ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastEffort(effort: ChatModelSelection["reasoning_effort"]): void {
+  try {
+    if (effort) {
+      window.localStorage.setItem(LAST_EFFORT_STORAGE_KEY, effort);
+    } else {
+      window.localStorage.removeItem(LAST_EFFORT_STORAGE_KEY);
+    }
+  } catch {
+    // 隐私模式下写入失败不影响本次会话。
+  }
+}
+
 const EMPTY_MODEL_SELECTION: ChatModelSelection = {
   config_id: null,
   model: null,
@@ -89,6 +113,8 @@ export function ChatPage() {
   /** 选择变更的唯一出口：同时写入当前会话的内存记录。 */
   function commitSelection(next: ChatModelSelection): void {
     conversation_model_selections.set(selection_key_ref.current, next);
+    // 强度跨会话沿用：新会话默认继承上一次手动选的档位。
+    writeLastEffort(next.reasoning_effort);
     setModelSelection(next);
   }
 
@@ -108,12 +134,19 @@ export function ChatPage() {
         conversation_model_selections.get(selection_key) ??
         conversation_model_selections.get(NEW_CONVERSATION_KEY);
       setModelSelection(
-        stored_selection ? { ...stored_selection } : EMPTY_MODEL_SELECTION,
+        stored_selection
+          ? { ...stored_selection }
+          : // 没有记录过的会话同样沿用上次强度，避免点开会话就被重置成默认。
+            { ...EMPTY_MODEL_SELECTION, reasoning_effort: readLastEffort() },
       );
     } else {
-      // 新会话页不沿用上一个会话的选择，避免强度高亮串场。
+      // 新会话页：模型回到配置默认，但思考强度沿用上一次手动选的档位
+      // （用户明确要求「每次新会话都要记住上次的思考强度」）。
       conversation_model_selections.delete(NEW_CONVERSATION_KEY);
-      setModelSelection(EMPTY_MODEL_SELECTION);
+      setModelSelection({
+        ...EMPTY_MODEL_SELECTION,
+        reasoning_effort: readLastEffort(),
+      });
     }
     // 切换会话时校准侧栏的生成标记，不依赖本地流是否还挂着。
     void syncActiveGenerations();
@@ -185,7 +218,9 @@ export function ChatPage() {
         commitSelection({
           config_id: fallback.id,
           model: fallback.model,
-          reasoning_effort: null,
+          // 保持用户上次选的强度；只有它不在当前模型允许的档位里时后端才会报错，
+          // 那种情况下用户会看到明确提示，比静默重置更符合预期。
+          reasoning_effort: model_selection.reasoning_effort ?? readLastEffort(),
         });
       }
       return;

@@ -119,9 +119,9 @@ export function ModelSelector({
 
   function handlePickModel(config: ModelConfigView, model: string): void {
     const setting = findModelSetting(config, model);
-    // 同厂商内换模型且新模型勾选了当前覆盖档位时保留覆盖，否则回落「默认」。
+    // 换模型时尽量继承当前强度：只要新模型支持思考且勾选了同一档位就保留，
+    // 否则回落「默认」。跨厂商也一样——用户选定的强度不该因为换厂商被静默清掉。
     const keep_override =
-      config.id === selected_config?.id &&
       !isOffLevel(selection.reasoning_effort) &&
       isReasoningEnabled(setting) &&
       setting.reasoningLevels.includes(selection.reasoning_effort ?? "");
