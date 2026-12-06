@@ -47,6 +47,9 @@ let was_keyboard_open = false;
  * 软键盘弹出时 WebView 只缩小可视视口（visualViewport），100vh 纹丝不动；
  * 应用根节点与所有铺满视口的浮层都引用这个变量，键盘一出来整体就让位。
  * 桌面端两个高度始终相等，等于什么都没发生。
+ *
+ * 同时写 --app-top 与 --keyboard-inset：position: fixed 锚在布局视口上，
+ * 底部抽屉只有按键盘高度抬起，才不会整块落到键盘下面。
  */
 function syncAppViewport(): void {
   const viewport = window.visualViewport;
@@ -55,7 +58,12 @@ function syncAppViewport(): void {
   const visible_height = Math.round(
     Math.min((viewport?.height ?? layout_height) * (viewport?.scale ?? 1), layout_height),
   );
-  document.documentElement.style.setProperty("--app-height", `${visible_height}px`);
+  const app_top = Math.round(viewport?.offsetTop ?? 0);
+  const keyboard_inset = Math.max(0, layout_height - app_top - visible_height);
+  const root_style = document.documentElement.style;
+  root_style.setProperty("--app-height", `${visible_height}px`);
+  root_style.setProperty("--app-top", `${app_top}px`);
+  root_style.setProperty("--keyboard-inset", `${keyboard_inset}px`);
   const is_keyboard_open = layout_height - visible_height > KEYBOARD_MIN_HEIGHT_PX;
   useAppStore.getState().setKeyboardOpen(is_keyboard_open);
   // 键盘开合时底部安全区跟着变：键盘弹出后键盘本身就是底边，不再给手势条留白。

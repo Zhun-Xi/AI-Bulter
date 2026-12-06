@@ -15,6 +15,7 @@ import {
 import type { ConversationSummary } from "@/types/domain";
 import { formatRelativeTime } from "@/shared/lib/format_time";
 import { cn } from "@/shared/lib/cn";
+import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +47,7 @@ export function ConversationItem({
   is_active,
   onNavigate,
 }: ConversationItemProps) {
+  const is_narrow = useIsNarrow();
   const navigate = useNavigate();
   const location = useLocation();
   const select = useSessionStore((state) => state.select);
@@ -252,7 +254,7 @@ export function ConversationItem({
           <DialogHeader title="重命名会话" description="修改后立即生效。" />
           <TextInput
             value={title_draft}
-            autoFocus
+            autoFocus={!is_narrow}
             placeholder="会话标题"
             onChange={(event) => setTitleDraft(event.target.value)}
             onKeyDown={(event) => {

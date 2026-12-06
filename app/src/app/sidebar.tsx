@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { PRIMARY_NAV_ENTRIES, type PrimaryNavEntry } from "@/shared/lib/nav_entries";
 import { SETTINGS_NAV_ENTRIES } from "@/shared/lib/settings_entries";
 import { Button } from "@/shared/ui/button";
@@ -75,6 +76,7 @@ export function Sidebar({
   onExpand,
   onNavigate,
 }: SidebarProps) {
+  const is_narrow = useIsNarrow();
   const conversations = useSessionStore((state) => state.conversations);
   const folders = useSessionStore((state) => state.folders);
   const query = useSessionStore((state) => state.query);
@@ -486,7 +488,7 @@ export function Sidebar({
           />
           <TextInput
             value={new_folder_name}
-            autoFocus
+            autoFocus={!is_narrow}
             placeholder="文件夹名称"
             onChange={(event) => setNewFolderName(event.target.value)}
             onKeyDown={(event) => {
@@ -523,7 +525,7 @@ export function Sidebar({
           <DialogHeader title="重命名文件夹" description="修改后立即生效。" />
           <TextInput
             value={rename_folder_name}
-            autoFocus
+            autoFocus={!is_narrow}
             placeholder="文件夹名称"
             onChange={(event) => setRenameFolderName(event.target.value)}
             onKeyDown={(event) => {
@@ -593,11 +595,12 @@ function NewSessionButton({
   const resetDraftMode = useComposeDraftStore((state) => state.resetDraftMode);
   const is_new_session_page = location.pathname === "/chat";
   const is_temp_draft = is_new_session_page && draft_mode === "temp";
-  // 标签表达「当前处于什么模式」而不是「点一下会切到什么」：
-  // 旧文案把「临时会话」当成动作名，用户看到「新建会话」会以为自己在普通模式，
-  // 直接打字后消息落进临时会话，关闭应用即丢失。
-  const label = is_temp_draft ? "临时会话模式" : "新建会话";
-  const is_dashed = is_temp_draft;
+  // 标签表达「点一下会切到什么」，而不是「当前处于什么模式」：
+  // 正常草稿页显示「临时会话模式」（点它进入临时模式），临时模式下显示「新建会话」（点它回到普通）。
+  // 非新会话页（记忆/日程/设置）一律是「新建会话」——点它会导航回普通模式的新会话页。
+  const is_normal_draft = is_new_session_page && draft_mode === "normal";
+  const label = is_normal_draft ? "临时会话模式" : "新建会话";
+  const is_dashed = is_normal_draft;
   const SessionIcon = is_dashed ? MessageCircleDashed : MessageCirclePlus;
 
   function handleClick(): void {
@@ -641,7 +644,7 @@ function NewSessionButton({
       {/* 临时模式必须显式提示「不保存」：否则用户以为只是普通新建。 */}
       {is_temp_draft ? (
         <p className="px-2 text-[10.5px] leading-4 text-[#8a6a2f]">
-          临时会话不会保存，点此可切回普通模式
+          临时会话不会保存，点此回到普通新会话
         </p>
       ) : null}
     </div>

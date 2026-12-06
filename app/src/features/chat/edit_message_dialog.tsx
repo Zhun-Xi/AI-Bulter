@@ -3,6 +3,7 @@ import type { ConversationNode } from "@/types/domain";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/shared/ui/dialog";
 import { TextArea } from "@/shared/ui/text_area";
+import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 
 export interface EditMessageDialogProps {
   node: ConversationNode | null;
@@ -18,6 +19,7 @@ export function EditMessageDialog({
   on_cancel,
   on_confirm,
 }: EditMessageDialogProps) {
+  const is_narrow = useIsNarrow();
   const [draft, setDraft] = useState("");
 
   useEffect(() => {
@@ -44,7 +46,7 @@ export function EditMessageDialog({
         <TextArea
           value={draft}
           rows={6}
-          autoFocus
+          autoFocus={!is_narrow}
           placeholder="输入消息内容"
           onChange={(event) => setDraft(event.target.value)}
         />

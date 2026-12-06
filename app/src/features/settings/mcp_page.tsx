@@ -17,6 +17,7 @@ import {
 } from "@/api/mcp_api";
 import { readErrorMessage, useAppStore } from "@/stores/app_store";
 import { SectionHeader } from "@/shared/ui/section_header";
+import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { EmptyState } from "@/shared/ui/empty_state";
 import { Button } from "@/shared/ui/button";
 import { TextInput } from "@/shared/ui/text_input";
@@ -580,6 +581,7 @@ interface McpServerDialogProps {
 }
 
 function McpServerDialog({ open, server, onClose, onSubmit }: McpServerDialogProps) {
+  const is_narrow = useIsNarrow();
   const [form, setForm] = useState<McpServerFormState>(() => createFormState(server));
   const [errors, setErrors] = useState<McpServerFieldErrors>({});
   const [submit_error, setSubmitError] = useState<string | null>(null);
@@ -643,7 +645,7 @@ function McpServerDialog({ open, server, onClose, onSubmit }: McpServerDialogPro
           <FormField label="名称" error={errors.name}>
             <TextInput
               value={form.name}
-              autoFocus
+              autoFocus={!is_narrow}
               placeholder="例如：本地文件工具"
               onChange={(event) => updateField("name", event.target.value)}
             />

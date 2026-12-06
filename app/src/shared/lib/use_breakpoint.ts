@@ -29,3 +29,8 @@ export function useBreakpoint(): Breakpoint {
 
   return breakpoint;
 }
+
+/** 窄屏判断：供「手机上不自动聚焦」这类只需要布尔值的调用点使用。 */
+export function useIsNarrow(): boolean {
+  return useBreakpoint() === "narrow";
+}

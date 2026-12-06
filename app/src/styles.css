@@ -61,6 +61,10 @@
     --touch-target-min: 44px;
     /* 可用视口高度：软键盘弹出时由 useAppViewport 改写，全应用只认这一个值。 */
     --app-height: 100dvh;
+    /* 可视视口顶部相对布局视口的偏移；键盘把视口顶起时非 0。 */
+    --app-top: 0px;
+    /* 键盘遮挡的高度：底部固定元素（底部抽屉）据此抬到键盘上方。 */
+    --keyboard-inset: 0px;
     /* 系统安全区；Android 原生层会以内联样式覆盖成真实值。 */
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-right: env(safe-area-inset-right, 0px);

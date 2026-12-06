@@ -42,18 +42,20 @@ const MODAL_MAX_WIDTH_CLASS: Record<DialogSize, string> = {
 };
 
 const PRESENTATION_CLASS: Record<DialogPresentation, string> = {
-  // 四周至少留 16px，高度封顶可用视口。
+  // 四周至少留 16px，高度封顶可用视口；垂直中心跟随可视视口（键盘顶起时一起平移）。
   modal: cn(
-    "left-1/2 top-1/2 w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2",
+    "left-1/2 top-[calc(var(--app-top)+var(--app-height)/2)] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2",
     "max-h-[calc(var(--app-height)-32px)] rounded-panel",
   ),
   // 顶部至少露出 40px 遮罩，保证有地方可点着关闭。
+  // 底部按键盘高度抬起：position:fixed 锚在布局视口，不减掉键盘就会整块落到键盘下面。
   sheet: cn(
-    "inset-x-0 bottom-0 w-full sheet-rise rounded-t-panel",
+    "inset-x-0 bottom-[var(--keyboard-inset)] w-full sheet-rise rounded-t-panel",
     "max-h-[calc(var(--app-height)-var(--safe-top)-40px)]",
   ),
-  // 铺满可用视口，自己让开顶部安全区。
-  fullscreen: "inset-x-0 top-0 h-[var(--app-height)] w-full pt-[var(--safe-top)]",
+  // 铺满可用视口，自己让开顶部安全区与可视视口偏移。
+  fullscreen:
+    "inset-x-0 top-[var(--app-top)] h-[var(--app-height)] w-full pt-[var(--safe-top)]",
 };
 
 const CLOSE_BUTTON_CLASS: Record<DialogPresentation, string> = {
@@ -99,17 +101,30 @@ export function DialogContent({
   className,
   children,
   size = "md",
+  onOpenAutoFocus,
   ...props
 }: DialogContentProps) {
   const breakpoint = useBreakpoint();
   const presentation = resolveDialogPresentation(size, breakpoint);
   const is_modal = presentation === "modal";
 
+  /**
+   * 手机形态（抽屉/全屏）打开时不自动聚焦第一个输入框：
+   * 那会直接弹出软键盘，把刚打开的弹窗挤到只剩半屏。
+   * 桌面端保持 Radix 的默认行为（调用方显式传入的 onOpenAutoFocus 照旧）。
+   */
+  function handleOpenAutoFocus(event: Event): void {
+    if (breakpoint === "narrow") {
+      event.preventDefault();
+    }
+    onOpenAutoFocus?.(event);
+  }
+
   return (
     <DialogPresentationContext.Provider value={presentation}>
       <DialogPrimitive.Portal>
         {presentation !== "fullscreen" ? (
-          <DialogPrimitive.Overlay className="fixed left-0 top-0 z-50 h-[var(--app-height)] w-full bg-[#101828]/25 backdrop-blur-[1px]" />
+          <DialogPrimitive.Overlay className="fixed left-0 top-[var(--app-top)] z-50 h-[var(--app-height)] w-full bg-[#101828]/25 backdrop-blur-[1px]" />
         ) : null}
         <DialogPrimitive.Content
           className={cn(
@@ -118,6 +133,7 @@ export function DialogContent({
             is_modal && MODAL_MAX_WIDTH_CLASS[size],
             className,
           )}
+          onOpenAutoFocus={handleOpenAutoFocus}
           {...props}
         >
           {/*
