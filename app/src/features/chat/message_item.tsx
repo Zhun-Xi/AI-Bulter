@@ -24,6 +24,9 @@ export interface MessageItemProps {
   on_resolve_approval: (decision: ToolApprovalDecision) => Promise<boolean>;
   /** 仅助手消息生成失败时注入，走现有的重新生成分支逻辑。 */
   on_retry?: () => void;
+  /** 当前展开「…」菜单的消息 id；同一时刻只允许一条。 */
+  open_actions_node_id: string | null;
+  on_actions_open_change: (node_id: string | null) => void;
 }
 
 /** 单条消息：内容块 + 标签 + 工具卡片 + 分支切换 + 悬浮操作区。 */
@@ -34,6 +37,8 @@ export function MessageItem({
   pending_approval,
   on_resolve_approval,
   on_retry,
+  open_actions_node_id,
+  on_actions_open_change,
 }: MessageItemProps) {
   const is_user = node.role === "user";
   const is_assistant = node.role === "assistant";
@@ -176,6 +181,8 @@ export function MessageItem({
           <BranchSwitcher node_id={node.id} disabled={is_generating} />
           <MessageActions
             node={node}
+            is_menu_open={open_actions_node_id === node.id}
+            on_menu_open_change={(open) => on_actions_open_change(open ? node.id : null)}
             is_generating={is_generating}
             model_selection={model_selection}
           />

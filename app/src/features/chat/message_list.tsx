@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
 import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState } from "@/shared/ui/empty_state";
@@ -20,6 +20,9 @@ export function MessageList({ model_selection }: MessageListProps) {
   const pending_approval = useChatStore((state) => state.pending_approval);
   const resolveToolApproval = useChatStore((state) => state.resolveToolApproval);
   const regenerateMessage = useChatStore((state) => state.regenerateMessage);
+
+  // 消息「…」菜单的单一打开来源：同一时刻只允许一条消息的菜单展开。
+  const [open_actions_node_id, setOpenActionsNodeId] = useState<string | null>(null);
 
   const active_path = useMemo(
     () => selectActivePath({ nodes, active_node_id }),
@@ -136,6 +139,8 @@ export function MessageList({ model_selection }: MessageListProps) {
               model_selection={model_selection}
               pending_approval={pending_approval}
               on_resolve_approval={resolveToolApproval}
+              open_actions_node_id={open_actions_node_id}
+              on_actions_open_change={setOpenActionsNodeId}
               on_retry={
                 node.role === "assistant" && node.status === "error"
                   ? () =>

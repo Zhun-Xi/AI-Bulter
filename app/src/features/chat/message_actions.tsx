@@ -26,6 +26,9 @@ export interface MessageActionsProps {
   node: ConversationNode;
   is_generating: boolean;
   model_selection: ChatModelSelection;
+  /** 菜单是否展开；由列表层统一持有，保证同时只有一条消息的菜单打开。 */
+  is_menu_open: boolean;
+  on_menu_open_change: (open: boolean) => void;
 }
 
 /** 消息悬浮操作区：复制、编辑、重新生成与删除。 */
@@ -33,6 +36,8 @@ export function MessageActions({
   node,
   is_generating,
   model_selection,
+  is_menu_open,
+  on_menu_open_change,
 }: MessageActionsProps) {
   const nodes = useChatStore((state) => state.nodes);
   const editNode = useChatStore((state) => state.editNode);
@@ -104,7 +109,7 @@ export function MessageActions({
 
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu open={is_menu_open} onOpenChange={on_menu_open_change}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
