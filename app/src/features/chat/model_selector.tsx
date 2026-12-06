@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Check, ChevronDown, Cpu, Settings } from "lucide-react";
 import type { ModelConfigView, ModelReasoningEffort, ModelSetting } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { readModelEffort } from "@/shared/lib/model_effort_preference";
 import {
   createDefaultModelSetting,
   findHighestLevel,
@@ -119,16 +120,19 @@ export function ModelSelector({
 
   function handlePickModel(config: ModelConfigView, model: string): void {
     const setting = findModelSetting(config, model);
-    // 换模型时尽量继承当前强度：只要新模型支持思考且勾选了同一档位就保留，
-    // 否则回落「默认」。跨厂商也一样——用户选定的强度不该因为换厂商被静默清掉。
-    const keep_override =
-      !isOffLevel(selection.reasoning_effort) &&
+    // 每个模型各记各的档位：换模型时只读「这个模型自己的上次选择」，
+    // 绝不沿用上一个模型的档位——否则给 A 选的「高」会被带到 B 上。
+    const own_effort = readModelEffort(config.id, model);
+    const own_level_allowed =
+      own_effort !== null &&
       isReasoningEnabled(setting) &&
-      setting.reasoningLevels.includes(selection.reasoning_effort ?? "");
+      setting.reasoningLevels.includes(own_effort);
     on_selection_change({
       config_id: config.id,
       model,
-      reasoning_effort: keep_override ? selection.reasoning_effort : null,
+      reasoning_effort: own_level_allowed
+        ? (own_effort as ModelReasoningEffort)
+        : null,
     });
     // 面板保持打开：三段式的第三段（思考档位）要紧接着操作。
   }
