@@ -1,16 +1,27 @@
 package com.aibulter.app
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * 安全区桥：把「系统栏 + 刘海」换算成 CSS 像素，供网页的 --safe-* 变量取用。
@@ -53,6 +64,13 @@ class SafeAreaInsetsBridge {
 
 class MainActivity : TauriActivity() {
     private val safe_area_bridge = SafeAreaInsetsBridge()
+    private var web_view: WebView? = null
+    /** 文件选择在后台线程复制，复制完再回主线程调用网页回调。 */
+    private val file_io = Executors.newSingleThreadExecutor()
+    private val main_handler = Handler(Looper.getMainLooper())
+
+    private lateinit var pick_zip_launcher: ActivityResultLauncher<Array<String>>
+    private lateinit var pick_folder_launcher: ActivityResultLauncher<Uri?>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 网页只有浅色主题：系统栏固定用深色图标，避免跟随系统深色模式变成白图标压在白底上。
@@ -62,12 +80,135 @@ class MainActivity : TauriActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        registerModelImportPickers()
         installSafeAreaListener()
     }
 
     override fun onWebViewCreate(webView: WebView) {
+        web_view = webView
         webView.addJavascriptInterface(safe_area_bridge, SAFE_AREA_BRIDGE_NAME)
+        webView.addJavascriptInterface(ModelImportBridge(), MODEL_IMPORT_BRIDGE_NAME)
         installOverlayBackBridge(webView)
+    }
+
+    override fun onDestroy() {
+        file_io.shutdownNow()
+        super.onDestroy()
+    }
+
+    /**
+     * 向量模型离线导入的两个系统选择器。
+     *
+     * 系统选择器返回的是 content:// URI，不能当文件路径交给 Rust 读；
+     * 这里先按「zip 文件」或「整个文件夹」把内容复制到应用缓存目录，
+     * 再把真实路径回传给网页，后续解压/校验完全复用现有 Rust 逻辑。
+     */
+    private fun registerModelImportPickers() {
+        pick_zip_launcher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            handleModelSourcePicked("zip", uri)
+        }
+        pick_folder_launcher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            handleModelSourcePicked("folder", uri)
+        }
+    }
+
+    private fun handleModelSourcePicked(kind: String, uri: Uri?) {
+        if (uri == null) {
+            deliverModelPickResult(kind, path = null, error = null)
+            return
+        }
+        val context = applicationContext
+        file_io.execute {
+            val result = runCatching {
+                val target_dir = File(cacheDir, "model-import").apply { mkdirs() }
+                // 每次清空，避免上一轮的旧文件顶替本轮缺项。
+                target_dir.listFiles()?.forEach { it.deleteRecursively() }
+                if (kind == "zip") {
+                    val target = File(target_dir, "model.zip")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("无法读取所选文件")
+                    target.absolutePath
+                } else {
+                    copyModelFolderFrom(context, uri, target_dir)
+                }
+            }
+            deliverModelPickResult(
+                kind,
+                result.getOrNull(),
+                result.exceptionOrNull()?.message,
+            )
+        }
+    }
+
+    /** 遍历文件夹 URI，只复制模型必需的 5 个文件；返回承载它们的目录路径。 */
+    private fun copyModelFolderFrom(context: Context, tree_uri: Uri, target_dir: File): String {
+        val model_dir = File(target_dir, "model").apply { mkdirs() }
+        val document_id = DocumentsContract.getTreeDocumentId(tree_uri)
+        val children_uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree_uri, document_id)
+        val required = setOf(
+            "model.onnx",
+            "tokenizer.json",
+            "config.json",
+            "special_tokens_map.json",
+            "tokenizer_config.json",
+        )
+        var copied = 0
+        context.contentResolver.query(
+            children_uri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            ),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(1) ?: continue
+                val mime = cursor.getString(2) ?: ""
+                if (required.contains(name) && mime != DocumentsContract.Document.MIME_TYPE_DIR) {
+                    val child_uri = DocumentsContract.buildDocumentUriUsingTree(tree_uri, cursor.getString(0))
+                    context.contentResolver.openInputStream(child_uri)?.use { input ->
+                        File(model_dir, name).outputStream().use { output -> input.copyTo(output) }
+                    }
+                    copied += 1
+                }
+                if (copied == required.size) break
+            }
+        }
+        if (copied == 0) {
+            error("所选文件夹里没有模型文件（需要 model.onnx 等 5 个文件）")
+        }
+        return model_dir.absolutePath
+    }
+
+    /** 回主线程调用网页注册的一次性回调；用户取消时 path 与 error 都为 null。 */
+    private fun deliverModelPickResult(kind: String, path: String?, error: String?) {
+        main_handler.post {
+            val payload = org.json.JSONObject()
+                .put("kind", kind)
+                .put("path", path ?: org.json.JSONObject.NULL)
+                .put("error", error ?: org.json.JSONObject.NULL)
+            web_view?.evaluateJavascript(
+                "(window.__aiBulterModelPicked && window.__aiBulterModelPicked($payload))",
+                null,
+            )
+        }
+    }
+
+    /** 网页调用：window.aiBulterModelImport.pick("zip") / pick("folder")。 */
+    inner class ModelImportBridge {
+        @JavascriptInterface
+        fun pick(kind: String) {
+            main_handler.post {
+                when (kind) {
+                    "folder" -> pick_folder_launcher.launch(null)
+                    else -> pick_zip_launcher.launch(arrayOf("application/zip", "application/octet-stream"))
+                }
+            }
+        }
     }
 
     /**
@@ -121,5 +262,6 @@ class MainActivity : TauriActivity() {
 
     private companion object {
         const val SAFE_AREA_BRIDGE_NAME = "aiBulterSafeArea"
+        const val MODEL_IMPORT_BRIDGE_NAME = "aiBulterModelImport"
     }
 }

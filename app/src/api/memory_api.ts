@@ -171,20 +171,84 @@ export function importMemoryEmbedding(source_path: string): Promise<MemoryEmbedd
   });
 }
 
+export type MemoryModelSourceKind = "zip" | "folder";
+
+/** Android 原生文件选择桥回传的一次结果；取消时 path 与 error 均为 null。 */
+interface ModelPickPayload {
+  kind: MemoryModelSourceKind;
+  path: string | null;
+  error: string | null;
+}
+
+interface ModelImportBridge {
+  pick(kind: MemoryModelSourceKind): void;
+}
+
+declare global {
+  interface Window {
+    aiBulterModelImport?: ModelImportBridge;
+    __aiBulterModelPicked?: (payload: ModelPickPayload) => void;
+  }
+}
+
+/** 原生选择到结果回传的最长等待；用户长时间不选就按取消处理。 */
+const MODEL_PICK_TIMEOUT_MS = 5 * 60 * 1000;
+
 /**
- * 弹出文件对话框选择向量模型压缩包 / 目录。
+ * 弹出系统选择器选择向量模型来源（zip 压缩包或整个模型文件夹）。
  *
- * 返回选中的绝对路径；用户取消时返回 null。目录也允许选——
- * 有些平台（Android 的 SAF）挑目录比挑 zip 更自然。
+ * - Android：系统选择器只给 content:// URI，Rust 读不了；走原生桥，
+ *   由 MainActivity 把内容复制到缓存目录后回传真实路径。
+ * - 桌面：直接用 plugin-dialog；zip 用文件选择，文件夹用目录选择。
+ *
+ * 返回选中的绝对路径；用户取消时返回 null。
  */
-export async function pickMemoryModelSource(): Promise<string | null> {
+export async function pickMemoryModelSource(
+  kind: MemoryModelSourceKind,
+): Promise<string | null> {
+  if (typeof window.aiBulterModelImport?.pick === "function") {
+    return pickWithNativeBridge(kind);
+  }
   const { open } = await import("@tauri-apps/plugin-dialog");
   const selected = await open({
     multiple: false,
-    directory: false,
-    filters: [{ name: "向量模型压缩包", extensions: ["zip"] }],
+    directory: kind === "folder",
+    filters:
+      kind === "zip"
+        ? [{ name: "向量模型压缩包", extensions: ["zip"] }]
+        : undefined,
   });
   return typeof selected === "string" && selected.trim() ? selected : null;
+}
+
+/** 原生桥是一次性回调：拿到结果或超时后立即解绑。 */
+function pickWithNativeBridge(kind: MemoryModelSourceKind): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    let is_settled = false;
+    const finish = (action: () => void): void => {
+      if (is_settled) {
+        return;
+      }
+      is_settled = true;
+      window.clearTimeout(timer);
+      delete window.__aiBulterModelPicked;
+      action();
+    };
+    const timer = window.setTimeout(
+      () => finish(() => resolve(null)),
+      MODEL_PICK_TIMEOUT_MS,
+    );
+    window.__aiBulterModelPicked = (payload) => {
+      finish(() => {
+        if (payload.error) {
+          reject(new Error(payload.error));
+          return;
+        }
+        resolve(payload.path);
+      });
+    };
+    window.aiBulterModelImport?.pick(kind);
+  });
 }
 
 export function openEvidenceFolder(evidence_id: string): Promise<void> {
