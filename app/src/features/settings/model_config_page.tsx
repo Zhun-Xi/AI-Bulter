@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   Eye,
   EyeOff,
@@ -48,6 +47,7 @@ import {
 import type { ModelProviderPreset } from "@/shared/lib/model_provider_presets";
 import { SelectDropdown } from "@/shared/ui/select_dropdown";
 import { Button } from "@/shared/ui/button";
+import { Collapse } from "@/shared/ui/collapse";
 import { IconButton } from "@/shared/ui/icon_button";
 import { TextInput } from "@/shared/ui/text_input";
 import { Switch } from "@/shared/ui/switch";
@@ -242,13 +242,18 @@ export function ModelConfigPage() {
       return 0;
     }
     const next_settings: Record<string, ModelSetting> = {};
+    // 预设自带默认档位（多为 off）：方言 + 档位一起带入，
+    // 否则新拉的模型默认不发思考参数，用户会以为「模型不会思考」。
+    const preset_effort = preset?.reasoning_effort ?? null;
+    const preset_levels =
+      preset_effort && preset_effort !== "off" ? [preset_effort] : [];
     for (const info of picked) {
       next_settings[info.id] = {
         ...createDefaultModelSetting(),
         enabled: true,
-        // 厂商预设的方言语义带入每个模型（DeepSeek → thinking 字段等）；
-        // 档位与默认档位留空，由用户在模型设置里按需勾选。
         reasoningDialect: dialect,
+        reasoningEffort: preset_effort === "off" ? null : preset_effort,
+        reasoningLevels: preset_levels,
         contextWindow: info.contextWindow,
         maxOutputTokens: info.maxOutputTokens,
         inputTypes:
@@ -663,7 +668,10 @@ function ProviderCard({
             size="sm"
             onClick={() => setExpanded((value) => !value)}
           >
-            {is_expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            <ChevronRight
+              size={15}
+              className={cn("transition-transform duration-200", is_expanded && "rotate-90")}
+            />
           </IconButton>
           {is_expanded ? (
             <TextInput
@@ -715,7 +723,7 @@ function ProviderCard({
         </DropdownMenu>
       </div>
 
-      {is_expanded ? (
+      <Collapse open={is_expanded}>
         <div className="flex flex-col gap-3 border-t border-line/70 px-4 py-3">
           <FieldRow label="Base URL">
             <TextInput
@@ -845,7 +853,7 @@ function ProviderCard({
             <span className="text-[11.5px] text-muted">未保存 API Key，模型测试不可用。</span>
           ) : null}
         </div>
-      ) : null}
+      </Collapse>
     </article>
   );
 }
@@ -1480,18 +1488,23 @@ function ModelSettingsDialog({
             </FormField>
           </div>
 
-          <button
-            type="button"
-            aria-expanded={is_advanced_open}
-            onClick={() => setAdvancedOpen((value) => !value)}
-            className="flex items-center gap-1.5 self-start text-[12.5px] font-medium text-fg touch:min-h-11"
-          >
-            {is_advanced_open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            高级配置
-          </button>
+          <div className="flex flex-col">
+            <button
+              type="button"
+              aria-expanded={is_advanced_open}
+              onClick={() => setAdvancedOpen((value) => !value)}
+              className="flex items-center gap-1.5 self-start text-[12.5px] font-medium text-fg touch:min-h-11"
+            >
+              <ChevronRight
+                size={14}
+                className={cn("transition-transform duration-200", is_advanced_open && "rotate-90")}
+              />
+              高级配置
+            </button>
 
-          {is_advanced_open ? (
-            <div className="flex flex-col gap-4 rounded-control border border-line bg-bg p-3">
+            <Collapse open={is_advanced_open}>
+              {/* mt-2 复用原来的间距；折叠时随内容一起被裁掉。 */}
+              <div className="mt-2 flex flex-col gap-4 rounded-control border border-line bg-bg p-3">
               <div className="flex flex-col gap-1.5">
                 <span className="text-[12.5px] text-muted">输入类型</span>
                 <div className="flex flex-wrap gap-2">
@@ -1664,8 +1677,9 @@ function ModelSettingsDialog({
                   />
                 </div>
               </div>
-            </div>
-          ) : null}
+              </div>
+            </Collapse>
+          </div>
         </DialogBody>
         <DialogFooter>
           {!is_new ? (

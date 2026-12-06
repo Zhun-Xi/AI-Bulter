@@ -4,7 +4,6 @@ import {
   Archive,
   Brain,
   ChevronDown,
-  ChevronUp,
   FileText,
   FolderOpen,
   Info,
@@ -16,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { PageHeader } from "@/app/page_header";
+import { Collapse } from "@/shared/ui/collapse";
 import { listMcpServers } from "@/api/mcp_api";
 import {
   createMemory,
@@ -36,7 +36,7 @@ import {
   setMemoryStatus,
   updateMemory,
 } from "@/api/memory_api";
-import type { MemoryTimeRange } from "@/api/memory_api";
+import type { MemoryModelSourceKind, MemoryTimeRange } from "@/api/memory_api";
 import {
   EVIDENCE_CLEANUP_CHANGED_EVENT,
   EVIDENCE_CLEANUP_REFRESH_EVENT,
@@ -746,13 +746,13 @@ export function MemoryPage() {
   }
 
   /** 从压缩包导入向量模型：离线场景替代下载（例如从电脑拷到手机）。 */
-  async function handleImportEmbedding(): Promise<void> {
+  async function handleImportEmbedding(kind: MemoryModelSourceKind): Promise<void> {
     if (is_embedding_loading || embedding?.state === "loading") {
       return;
     }
     let source: string | null = null;
     try {
-      source = await pickMemoryModelSource();
+      source = await pickMemoryModelSource(kind);
     } catch (error) {
       pushToast(readErrorMessage(error, "打开文件选择器失败"), "error");
       return;
@@ -998,7 +998,12 @@ export function MemoryPage() {
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto px-4 py-4 md:overflow-hidden md:px-6">
-        {/* 宽屏下把设置区折叠起来，让列表与详情网格拿满剩余高度（避免三层滚动）。 */}
+        {/*
+          宽屏下把设置区折叠起来，让列表与详情网格拿满剩余高度（避免三层滚动）。
+          按钮与折叠体包成同一列：外层容器的 gap-3 只在这里产生一次间距，
+          折叠态不会因为多出一个 0 高度子项而多留 12px 空隙。
+        */}
+        <div className="flex shrink-0 flex-col">
         <button
           type="button"
           aria-expanded={is_settings_expanded}
@@ -1034,11 +1039,14 @@ export function MemoryPage() {
               {progressPercent(embedding)}%
             </span>
           ) : null}
-          {is_settings_expanded ? (
-            <ChevronUp size={15} className="shrink-0 text-muted" />
-          ) : (
-            <ChevronDown size={15} className="shrink-0 text-muted" />
-          )}
+          {/* 展开态向下翻转 180°：过渡与折叠体同步，不再瞬间换图标。 */}
+          <ChevronDown
+            size={15}
+            className={cn(
+              "shrink-0 text-muted transition-transform duration-200",
+              is_settings_expanded && "rotate-180",
+            )}
+          />
         </button>
 
         {/* 失败态放在折叠体之外：即使设置区收起，失败原因与重试入口也必须可见。 */}
@@ -1069,8 +1077,14 @@ export function MemoryPage() {
           </div>
         ) : null}
 
-        {is_settings_expanded ? (
-          <>
+        {/*
+          始终挂载、用高度过渡收起：收起时不再卸载统计/向量模型等子树，
+          展开与收起都有 200ms 的过渡；inert 保证 Tab 不会进入不可见区域。
+          外层容器已有 gap-3，折叠态不再额外占位。
+        */}
+        <Collapse open={is_settings_expanded}>
+          {/* pt-3 与原来的父级 gap-3 等值；折叠时随内容一起被裁掉。 */}
+          <div className="flex flex-col gap-3 pt-3">
             <StatsStrip stats={stats} />
 
             {/* 只负责「未加载」提示；失败态统一由折叠体外那张卡片呈现，避免出现两份重试入口。 */}
@@ -1148,16 +1162,30 @@ export function MemoryPage() {
                       ? "重试加载"
                       : "加载向量模型"}
               </Button>
-              {/* 离线导入：从电脑拷贝 zip 到手机后，用它替代 465MB 联网下载。 */}
+              {/*
+                离线导入：从电脑拷贝 zip 或整个模型文件夹到手机后，用它替代 465MB 联网下载。
+                Android 系统选择器返回的是 content:// URI，由原生桥复制到缓存目录再交给 Rust；
+                桌面走普通文件/目录对话框。
+              */}
               <Button
                 size="sm"
                 variant="secondary"
                 className="max-md:w-full md:shrink-0"
                 disabled={is_embedding_loading || embedding?.state === "loading"}
-                title="从压缩包（zip）或文件夹导入模型文件，无需联网下载"
-                onClick={() => void handleImportEmbedding()}
+                title="从 zip 压缩包导入模型文件，无需联网下载"
+                onClick={() => void handleImportEmbedding("zip")}
               >
-                从文件导入
+                从 zip 导入
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="max-md:w-full md:shrink-0"
+                disabled={is_embedding_loading || embedding?.state === "loading"}
+                title="从包含模型文件的文件夹导入（需含 model.onnx 等 5 个文件）"
+                onClick={() => void handleImportEmbedding("folder")}
+              >
+                从文件夹导入
               </Button>
             </div>
           </div>
@@ -1295,8 +1323,9 @@ export function MemoryPage() {
             </div>
           </div>
         </section>
-          </>
-        ) : null}
+          </div>
+        </Collapse>
+        </div>
 
         {pending_cleanups.length > 0 ? (
           <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-panel border border-line bg-canvas p-3 text-[12.5px] text-fg">
