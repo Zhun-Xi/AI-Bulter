@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowUpRight,
@@ -84,7 +84,17 @@ export function ConversationItem({
     navigate(`/chat/${conversation.id}`);
   }
 
-  function handleClick(): void {
+  function handleClick(event: ReactMouseEvent<HTMLDivElement>): void {
+    // 菜单项、弹窗与「…」按钮在 JSX 上都嵌在这一行内部：
+    // Radix 的 Portal 只改变 DOM 位置，React 事件仍按组件树冒泡到这里的 onClick。
+    // 不拦的话，点菜单里的「删除」会先打开确认框、再被这一跳导航走，确认框随侧栏卸载消失。
+    if (
+      (event.target as HTMLElement | null)?.closest?.(
+        '[role="menu"], [role="dialog"], [data-row-action]',
+      )
+    ) {
+      return;
+    }
     if (suppress_click.current) {
       suppress_click.current = false;
       return;
@@ -203,6 +213,7 @@ export function ConversationItem({
             <button
               type="button"
               aria-label="会话操作"
+              data-row-action=""
               onClick={(event) => event.stopPropagation()}
               onPointerDown={(event) => event.stopPropagation()}
               className={cn(
