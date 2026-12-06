@@ -110,11 +110,20 @@ export function ChatPage() {
   const [embedding_status, setEmbeddingStatus] =
     useState<MemoryEmbeddingStatus | null>(null);
 
-  /** 选择变更的唯一出口：同时写入当前会话的内存记录。 */
+  /** 用户主动改选择：写入当前会话记录，并把强度记为跨会话偏好。 */
   function commitSelection(next: ChatModelSelection): void {
     conversation_model_selections.set(selection_key_ref.current, next);
     // 强度跨会话沿用：新会话默认继承上一次手动选的档位。
     writeLastEffort(next.reasoning_effort);
+    setModelSelection(next);
+  }
+
+  /**
+   * effect 自动校准选择（配置回落、模型名归一）用：只更新界面与会话记录，
+   * 不写跨会话偏好——否则配置被删空这类边缘情况会把用户记住的强度顺手抹掉。
+   */
+  function syncSelection(next: ChatModelSelection): void {
+    conversation_model_selections.set(selection_key_ref.current, next);
     setModelSelection(next);
   }
 
@@ -204,7 +213,7 @@ export function ChatPage() {
         return;
       }
       if (model_selection.config_id !== null || model_selection.model !== null) {
-        commitSelection(EMPTY_MODEL_SELECTION);
+        syncSelection(EMPTY_MODEL_SELECTION);
       }
       return;
     }
@@ -215,7 +224,7 @@ export function ChatPage() {
       const fallback =
         configs.find((config) => config.id === effective_config_id) ?? configs[0];
       if (fallback) {
-        commitSelection({
+        syncSelection({
           config_id: fallback.id,
           model: fallback.model,
           // 保持用户上次选的强度；只有它不在当前模型允许的档位里时后端才会报错，
@@ -229,7 +238,7 @@ export function ChatPage() {
       !model_selection.model ||
       !active_config.models.includes(model_selection.model)
     ) {
-      commitSelection({ ...model_selection, model: active_config.model });
+      syncSelection({ ...model_selection, model: active_config.model });
     }
   }, [configs, effective_config_id, is_configs_loading, model_selection]);
 
