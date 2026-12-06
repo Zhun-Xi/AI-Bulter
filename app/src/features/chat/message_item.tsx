@@ -90,7 +90,6 @@ export function MessageItem({
             on_resolve_approval={on_resolve_approval}
           />
         ) : null}
-        {saved_items.length > 0 ? <SavedItemsCards items={saved_items} /> : null}
         <div
           className={cn(
             "max-w-full break-words text-[14px] leading-[1.75]",
@@ -138,6 +137,10 @@ export function MessageItem({
             />
           ) : null}
         </div>
+
+        {/* 本轮新增的记忆/日程与「也加进日程」等快捷卡片放在正文之后：
+            它们是这一轮结果的延伸操作，挡在回答前面会打断阅读。 */}
+        {saved_items.length > 0 ? <SavedItemsCards items={saved_items} /> : null}
 
         {node.attachments.length > 0 ? (
           <div
