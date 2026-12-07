@@ -479,28 +479,36 @@ function ChatHero({
   is_temp?: boolean;
 }) {
   return (
-    // 桌面端垂直居中（视觉平衡）；手机上内容靠上，避免输入框被推到屏幕中部、拇指够不到。
-    <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 pb-12 pt-4 md:justify-center md:pb-20">
-      <div className="fade-rise w-full max-w-[780px]">
-        <div className="mb-5 text-center md:mb-10">
-          <h1 className="text-[22px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]">
-            开始一段对话
-          </h1>
+    /*
+     * 桌面端整块垂直居中（视觉平衡）。
+     * 手机上把输入卡片贴到导航栏上方：标题区吃满剩余空间（flex-1 居中），
+     * 输入卡片固定在底部——单手拇指不挪手就能够到输入框与发送键。
+     */
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-3 pt-4 md:justify-center md:pb-20">
+      <div className="fade-rise flex w-full max-w-[780px] flex-col max-md:min-h-0 max-md:flex-1 md:mx-auto">
+        <div className="flex flex-1 items-center justify-center pb-6 text-center md:block md:flex-none md:pb-0 md:mb-10">
+          <div>
+            <h1 className="text-[22px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]">
+              开始一段对话
+            </h1>
+            {is_temp ? (
+              <p className="mt-2 flex justify-center">
+                <span className="inline-flex items-center rounded-full border border-line bg-canvas px-2.5 py-1 text-[12px] font-medium text-[#5b6068]">
+                  临时会话：关闭应用后不会保存
+                </span>
+              </p>
+            ) : null}
+          </div>
         </div>
-        {is_temp ? (
-          <p className="mb-2 flex justify-center">
-            <span className="inline-flex items-center rounded-full border border-line bg-canvas px-2.5 py-1 text-[12px] font-medium text-[#5b6068]">
-              临时会话：关闭应用后不会保存
-            </span>
-          </p>
-        ) : null}
-        <ChatComposer
-          {...binding}
-          on_send={on_send}
-          show_suggestions
-          draft_text={draft_text}
-          on_draft_change={on_draft_change}
-        />
+        <div className="shrink-0">
+          <ChatComposer
+            {...binding}
+            on_send={on_send}
+            show_suggestions
+            draft_text={draft_text}
+            on_draft_change={on_draft_change}
+          />
+        </div>
       </div>
     </div>
   );

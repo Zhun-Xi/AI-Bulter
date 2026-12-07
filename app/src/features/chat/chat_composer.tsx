@@ -360,7 +360,7 @@ export function ChatComposer({
   }
 
   return (
-    <div className="relative w-full">
+    <div className="relative flex w-full flex-col">
       {is_dragging ? (
         <div
           className={cn(
@@ -521,8 +521,12 @@ export function ChatComposer({
       </div>
 
       {show_suggestions ? (
-        // 手机用两列网格：四个快捷项排成整齐的 2×2，比自由换行（3+1）稳定。
-        <div className="mt-3 grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center md:justify-center">
+        /*
+         * 手机用两列网格：四个快捷项排成整齐的 2×2，比自由换行（3+1）稳定。
+         * 手机上整组排到输入卡片上方（order-first）：输入框贴着底部导航栏，
+         * 拇指不挪手就能够到；快捷指令作为辅助内容让到上面。
+         */
+        <div className="mt-3 grid grid-cols-2 gap-2 max-md:order-first max-md:mb-3 max-md:mt-0 md:flex md:flex-wrap md:items-center md:justify-center">
           {SUGGESTIONS.map((suggestion) => {
             const Icon = suggestion.icon;
             return (
