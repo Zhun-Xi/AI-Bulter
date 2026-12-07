@@ -47,8 +47,8 @@ export function useSidebarDrawer({
   const [is_mounted, setMounted] = useState(false);
   const animation_ref = useRef<{ stop: () => void } | null>(null);
   /** 动画回调是闭包，不能读渲染期的 props；统一走 ref。 */
-  const latest = useRef({ width, open, close });
-  latest.current = { width, open, close };
+  const latest = useRef({ width, open, close, is_open });
+  latest.current = { width, open, close, is_open };
   /** 手势吸附正在进行时的目标状态；避免 effect 重复接管。 */
   const settle_target_ref = useRef<boolean | null>(null);
 
@@ -61,6 +61,14 @@ export function useSidebarDrawer({
     (offset: number) => {
       stopAnimation();
       settle_target_ref.current = null;
+      // 位移归零（取消手势的复位）时不要再挂载，否则会留下一个透明空壳。
+      if (offset <= 0) {
+        progress.set(0);
+        if (!latest.current.is_open) {
+          setMounted(false);
+        }
+        return;
+      }
       setMounted(true);
       progress.set(offset);
     },

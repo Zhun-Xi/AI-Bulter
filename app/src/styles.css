@@ -93,6 +93,20 @@
     height: 100%;
   }
 
+  /*
+   * 根元素只允许纵向滚动。
+   *
+   * 抽屉是「任意处右滑」打开：如果这里还是 touch-action: auto，
+   * Chromium 会把横滑当成自己的手势（侧滑导航 / 横向滚动），
+   * 中途发 pointercancel，甚至直接触发页面回退，前端根本接管不到。
+   * 必须写在 html 上：横向 overscroll 的导航判定看的是根元素，
+   * 只写 body 不生效。
+   * 需要横向滚动的容器用 data-swipe-exempt 自行声明 pan-x。
+   */
+  html {
+    touch-action: pan-y;
+  }
+
   /* 触控：去掉双击缩放的点按延迟与点按高亮。 */
   a,
   button,
@@ -102,6 +116,11 @@
   [role="button"] {
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  /* 横向滚动容器（厂商 chips、设置 pills）保留自己的横滑，不交给抽屉。 */
+  [data-swipe-exempt] {
+    touch-action: pan-x;
   }
 
   @keyframes sheet-rise-in {

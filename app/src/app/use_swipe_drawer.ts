@@ -29,6 +29,7 @@ const EXCLUDED_SELECTOR = [
   "[contenteditable='true']",
   "pre",
   "[data-no-swipe]",
+  "[data-swipe-exempt]",
   "[role='slider']",
 ].join(",");
 
@@ -213,7 +214,13 @@ export function useSwipeDrawer({
       if (!tracking) {
         return;
       }
-      // 系统手势/来电会直接打断指针：必须把位移归零，否则抽屉卡在半开。
+      // 已经判定为横滑却被取消（系统手势抢占、页面切换、来电）：
+      // 按当前位移收尾，而不是无声归零——否则用户明明划开了却什么都没发生。
+      if (decided) {
+        handlePointerUp();
+        return;
+      }
+      // 还没判定就取消：安静复位，不挂载抽屉。
       abort();
     }
 

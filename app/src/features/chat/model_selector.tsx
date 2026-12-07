@@ -216,7 +216,7 @@ export function ModelSelector({
         ) : (
           <>
             {/* 第一段：厂商。横向一排 chips，点选切换下面的模型列表。 */}
-            <div className="flex gap-1 overflow-x-auto px-2 py-1.5">
+            <div className="flex gap-1 overflow-x-auto px-2 py-1.5" data-swipe-exempt>
               {configs.map((config) => {
                 const is_browsing = config.id === browsing_config?.id;
                 return (

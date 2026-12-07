@@ -16,7 +16,11 @@ export function SettingsLayout() {
          * 只在窄屏（<768，全局侧栏消失）退化为顶部横向 pills，避免无法切页。
          * 顶级页面之间的切换由底部标签栏负责，这里只管设置的子页。
          */}
-        <nav className="flex shrink-0 gap-1 overflow-x-auto p-2 [scrollbar-width:none] md:hidden">
+        <nav
+          className="flex shrink-0 gap-1 overflow-x-auto p-2 [scrollbar-width:none] md:hidden"
+          // 横向滚动容器：声明后横滑归它，不触发「任意处右滑开抽屉」。
+          data-swipe-exempt
+        >
           {SETTINGS_NAV_ENTRIES.map((entry) => (
             <NavLink
               key={entry.to}
