@@ -132,18 +132,28 @@ impl OccurrenceStatus {
 }
 
 /// 提醒触发时间的日期段类别。
+///
+/// 协议值是蛇形（`every_day` / `day_of_month` / `month_day`），前端 TS 类型、
+/// Agent JSON Schema 与数据库 CHECK 约束都按这一组值。字段名仍由 `TriggerSpec`
+/// 的 `rename_all = "camelCase"` 负责，所以这里只改 variant 取值，不影响 `dateKind` 字段名。
+///
+/// `alias` 是存量兼容：早期版本错误地按 camelCase 序列化过 `extra_reminder_json`，
+/// 库里可能存着 `everyDay` 这类值，不认就会让整条附加提醒解析失败（store 侧会静默丢弃）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TriggerDateKind {
     /// 绝对日期，只经历一次。
     Absolute,
     /// 无日期约束，每天循环。
+    #[serde(rename = "every_day", alias = "everyDay")]
     EveryDay,
     /// 周几，每周循环。
     Weekday,
     /// 几号，每月循环（当月无该日则跳过）。
+    #[serde(rename = "day_of_month", alias = "dayOfMonth")]
     DayOfMonth,
     /// 几月几号，每年循环。
+    #[serde(rename = "month_day", alias = "monthDay")]
     MonthDay,
 }
 
@@ -1127,6 +1137,82 @@ mod tests {
         let input: ScheduleInput =
             serde_json::from_value(value).expect("detail=null 应能反序列化");
         assert_eq!(input.detail, "");
+    }
+
+    /// 协议值是蛇形：前端 TS 类型、Agent Schema、数据库 CHECK 三处都用这一组。
+    /// 曾经因为枚举跟着 `rename_all = "camelCase"` 走，IPC 收到 `every_day` 会直接反序列化失败。
+    #[test]
+    fn trigger_date_kind_uses_snake_case_on_the_wire() {
+        for (kind, expected) in [
+            (TriggerDateKind::Absolute, "absolute"),
+            (TriggerDateKind::EveryDay, "every_day"),
+            (TriggerDateKind::Weekday, "weekday"),
+            (TriggerDateKind::DayOfMonth, "day_of_month"),
+            (TriggerDateKind::MonthDay, "month_day"),
+        ] {
+            let serialized = serde_json::to_string(&kind).expect("序列化失败");
+            assert_eq!(serialized, format!("\"{expected}\""), "序列化值必须是蛇形");
+            let parsed: TriggerDateKind =
+                serde_json::from_str(&format!("\"{expected}\"")).expect("蛇形值应能反序列化");
+            assert_eq!(parsed, kind);
+            // as_str/from_db 与协议值一致，数据库往返不受影响。
+            assert_eq!(kind.as_str(), expected);
+            assert_eq!(TriggerDateKind::from_db(expected), Some(kind));
+        }
+    }
+
+    /// 存量兼容：早期版本按 camelCase 写进 `extra_reminder_json`，必须仍能读出来，
+    /// 否则 store 侧 `.ok()` 会静默把整条附加提醒丢掉。
+    #[test]
+    fn trigger_date_kind_still_accepts_legacy_camel_case() {
+        for (legacy, expected) in [
+            ("everyDay", TriggerDateKind::EveryDay),
+            ("dayOfMonth", TriggerDateKind::DayOfMonth),
+            ("monthDay", TriggerDateKind::MonthDay),
+            ("absolute", TriggerDateKind::Absolute),
+            ("weekday", TriggerDateKind::Weekday),
+        ] {
+            let parsed: TriggerDateKind =
+                serde_json::from_str(&format!("\"{legacy}\"")).expect("旧驼峰值应能反序列化");
+            assert_eq!(parsed, expected, "旧值 {legacy} 应映射到 {expected:?}");
+        }
+    }
+
+    /// 端到端契约：含附加提醒的输入按前端实际发送的形状（蛇形）能进业务层。
+    #[test]
+    fn schedule_input_accepts_snake_case_date_kind() {
+        let value = serde_json::json!({
+            "kind": "reminder",
+            "title": "每天提醒",
+            "detail": "",
+            "startAt": null,
+            "endAt": null,
+            "trigger": { "dateKind": "every_day", "dateValue": "", "timeOfDay": "09:00:00" },
+            "repeatRule": { "kind": "daily", "end": { "kind": "never" } },
+            "reminderMethods": ["popup"],
+            "subtasks": [],
+            "extraReminder": null
+        });
+        let input: ScheduleInput =
+            serde_json::from_value(value).expect("蛇形 dateKind 必须能反序列化");
+        assert_eq!(
+            input.trigger.expect("trigger 应存在").date_kind,
+            TriggerDateKind::EveryDay
+        );
+    }
+
+    /// 存量附加提醒：库里存的是驼峰 dateKind，读出来必须还在。
+    #[test]
+    fn extra_reminder_json_with_legacy_camel_case_is_readable() {
+        let raw = r#"{
+            "trigger": { "dateKind": "dayOfMonth", "dateValue": "15", "timeOfDay": "08:00:00" },
+            "methods": ["popup"],
+            "repeatRule": { "kind": "monthly", "end": { "kind": "never" } }
+        }"#;
+        let extra: ExtraReminder =
+            serde_json::from_str(raw).expect("旧驼峰附加提醒应能反序列化");
+        assert_eq!(extra.trigger.date_kind, TriggerDateKind::DayOfMonth);
+        assert_eq!(extra.trigger.date_value, "15");
     }
 
     #[test]
