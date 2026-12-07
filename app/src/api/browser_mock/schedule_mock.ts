@@ -398,11 +398,22 @@ function reminder_anchor_date(trigger: TriggerSpec, created: Date): Date | null 
     case "every_day":
       return start_of_day(created);
     case "weekday": {
-      const target = Number(trigger.dateValue);
-      const delta = (((target - weekday_number(created)) % 7) + 7) % 7;
-      const anchor = start_of_day(created);
-      anchor.setDate(anchor.getDate() + delta);
-      return anchor;
+      // 支持多值（'1,3,5'）：取创建日之后最近的匹配日作为锚点。
+      // 只认单值会让多周几的附加提醒直接返回 null、整条不展开（与 Rust 侧同源问题）。
+      const weekdays = trigger.dateValue
+        .split(/[,，、\s]+/)
+        .map((part) => Number(part.trim()))
+        .filter((value) => Number.isInteger(value) && value >= 1 && value <= 7);
+      if (weekdays.length === 0) {
+        return null;
+      }
+      const candidates = weekdays.map((target) => {
+        const delta = (((target - weekday_number(created)) % 7) + 7) % 7;
+        const anchor = start_of_day(created);
+        anchor.setDate(anchor.getDate() + delta);
+        return anchor;
+      });
+      return candidates.reduce((earliest, item) => (item < earliest ? item : earliest));
     }
     case "day_of_month": {
       const day = Number(trigger.dateValue);
@@ -509,11 +520,75 @@ function reminder_spans(record: ScheduleRecord, from: number, to: number): Span[
     return instant >= from && instant <= to ? [{ startAt: instant, endAt: null }] : [];
   }
 
+  const rule = normalize_repeat(record.repeatRule);
+  const created_at = record.createdAt;
+
+  // 多周几（'1,3,5'）：与 Rust 侧一致，周期内先按时间排序再消费 count / until。
+  const weekday_list = trigger.dateKind === "weekday"
+    ? trigger.dateValue
+        .split(/[,，、\s]+/)
+        .map((part) => Number(part.trim()))
+        .filter((value) => Number.isInteger(value) && value >= 1 && value <= 7)
+    : [];
+  if (weekday_list.length > 1) {
+    const cycle_days = rule
+      ? rule.kind === "weekly"
+        ? 7
+        : rule.kind === "daily"
+          ? 1
+          : rule.kind === "custom"
+            ? rule.unit === "day"
+              ? Math.max(1, rule.interval ?? 1)
+              : Math.max(1, rule.interval ?? 1) * 7
+            : 7
+      : 7;
+    const created_day = start_of_day(new Date(created_at));
+    const spans: Span[] = [];
+    let generated = 0;
+    for (let cycle = 0; cycle < MAX_EXPAND_STEPS; cycle += 1) {
+      const cycle_start = new Date(created_day);
+      cycle_start.setDate(cycle_start.getDate() + cycle * cycle_days);
+      const cycle_instants = [
+        ...new Set(
+          weekday_list
+            .map((target) => {
+              const delta = (((target - weekday_number(cycle_start)) % 7) + 7) % 7;
+              const day = new Date(cycle_start);
+              day.setDate(day.getDate() + delta);
+              return instant_of(day, trigger.timeOfDay);
+            })
+            .filter((instant) => instant >= created_at),
+        ),
+      ].sort((left, right) => left - right);
+      if (cycle_instants.length === 0) {
+        continue;
+      }
+      if (cycle_instants[0] > to) {
+        break;
+      }
+      for (const instant of cycle_instants) {
+        if (instant > to) {
+          break;
+        }
+        if (rule && is_until_reached(rule, instant)) {
+          return spans;
+        }
+        if (is_count_reached(rule, generated)) {
+          return spans;
+        }
+        generated += 1;
+        if (instant >= from && spans.length < MAX_OUTPUT_OCCURRENCES) {
+          spans.push({ startAt: instant, endAt: null });
+        }
+      }
+    }
+    return spans;
+  }
+
   const anchor = reminder_anchor_date(trigger, start_of_day(new Date(record.createdAt)));
   if (!anchor) {
     return [];
   }
-  const rule = normalize_repeat(record.repeatRule);
   const spans: Span[] = [];
   let generated = 0;
   for (let k = 0; k < MAX_EXPAND_STEPS; k += 1) {
@@ -523,6 +598,10 @@ function reminder_spans(record: ScheduleRecord, from: number, to: number): Span[
     }
     const instant = instant_of(date, trigger.timeOfDay);
     if (instant > to) {
+      break;
+    }
+    // 截止日：与次数一样是结束条件，缺了会让 until 退化成 never。
+    if (rule && is_until_reached(rule, instant)) {
       break;
     }
     if (is_count_reached(rule, generated)) {
