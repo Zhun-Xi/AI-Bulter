@@ -21,6 +21,98 @@ const BROWSER_TEXT_EXTENSIONS = new Set([
   "yaml",
 ]);
 
+/** Android 原生选择桥回传的一个文件；path 是复制到应用私有目录后的真实路径。 */
+interface PickedFile {
+  name: string;
+  path: string;
+}
+
+interface AttachmentPickPayload {
+  files: PickedFile[];
+  error: string | null;
+}
+
+interface AttachmentPickBridge {
+  /** 传扩展名数组的 JSON；"*" 表示任意文件。 */
+  pick(extensionsJson: string, multiple: boolean): void;
+}
+
+declare global {
+  interface Window {
+    aiBulterAttachments?: AttachmentPickBridge;
+    __aiBulterAttachmentsPicked?: (payload: AttachmentPickPayload) => void;
+  }
+}
+
+/** 用户在选择器里停留的上限；超时按取消处理，避免回调永久悬挂。 */
+const ATTACHMENT_PICK_TIMEOUT_MS = 5 * 60 * 1000;
+
+export interface PickFileOptions {
+  /** 送到 Android 原生桥的扩展名；"*" 表示任意文件。 */
+  extensions: string[];
+  multiple: boolean;
+  /** 桌面端对话框的分组筛选；不传时用 extensions 生成单一分组。 */
+  filters?: { name: string; extensions: string[] }[];
+}
+
+/**
+ * 弹系统文件选择器并拿回可被后端读取的本地绝对路径。
+ *
+ * - Android：plugin-dialog 走 ACTION_GET_CONTENT，只给 content:// URI，Rust 读不了；
+ *   改走原生桥，由 MainActivity 复制到应用私有目录后回传真实路径。
+ * - 桌面：直接用 plugin-dialog，返回的就是路径。
+ *
+ * 用户取消时返回空数组。
+ */
+export async function pick_file_paths(options: PickFileOptions): Promise<PickedFile[]> {
+  const { extensions, multiple, filters } = options;
+  if (typeof window.aiBulterAttachments?.pick === "function") {
+    return pickWithNativeBridge(extensions, multiple);
+  }
+  const selected = await open({
+    multiple,
+    filters: filters ?? [{ name: "可选文件", extensions }],
+  });
+  const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+  return paths.map((path) => ({
+    name: path.split(/[\\/]/).pop() ?? path,
+    path,
+  }));
+}
+
+/** 原生桥是一次性回调：拿到结果或超时后立即解绑。 */
+function pickWithNativeBridge(
+  extensions: string[],
+  multiple: boolean,
+): Promise<PickedFile[]> {
+  return new Promise((resolve, reject) => {
+    let is_settled = false;
+    const finish = (action: () => void): void => {
+      if (is_settled) {
+        return;
+      }
+      is_settled = true;
+      window.clearTimeout(timer);
+      delete window.__aiBulterAttachmentsPicked;
+      action();
+    };
+    const timer = window.setTimeout(
+      () => finish(() => resolve([])),
+      ATTACHMENT_PICK_TIMEOUT_MS,
+    );
+    window.__aiBulterAttachmentsPicked = (payload) => {
+      finish(() => {
+        if (payload.error) {
+          reject(new Error(payload.error));
+          return;
+        }
+        resolve(payload.files ?? []);
+      });
+    };
+    window.aiBulterAttachments?.pick(JSON.stringify(extensions), multiple);
+  });
+}
+
 function read_extension(name: string): string {
   const index = name.lastIndexOf(".");
   return index >= 0 ? name.slice(index + 1).toLowerCase() : "";
@@ -148,8 +240,8 @@ export async function pick_documents(
   on_extract_start?: () => void,
 ): Promise<DocumentPickResult> {
   if (isTauriEnv()) {
-    // 静态导入避免首次点击时再动态加载 chunk，把等待集中到系统对话框本身。
-    const selected = await open({
+    const picked = await pick_file_paths({
+      extensions: ["*"],
       multiple: true,
       filters: [
         { name: "文档与媒体", extensions: [...DOCUMENT_EXTENSIONS, ...MEDIA_EXTENSIONS] },
@@ -157,12 +249,11 @@ export async function pick_documents(
         { name: "图片/视频", extensions: MEDIA_EXTENSIONS },
       ],
     });
-    const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
-    if (paths.length === 0) {
+    if (picked.length === 0) {
       return { documents: [], failures: [] };
     }
     on_extract_start?.();
-    return extract_document_paths(paths);
+    return extract_document_paths(picked.map((file) => file.path));
   }
   const files = await pick_browser_files();
   if (files.length === 0) {

@@ -493,10 +493,12 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
   try {
     ensureNotStreaming(record);
     const user_node = appendMessageRecord(record, "user", content, "complete");
-    user_node.attachments = attachments.map(({ name, text, sourcePath }) => ({
+    user_node.attachments = attachments.map(({ name, text, sourcePath, kind, mimeType }) => ({
       name,
       text,
       sourcePath: sourcePath ?? null,
+      kind: kind ?? "text",
+      mimeType: mimeType ?? null,
     }));
     const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
     renameDefaultTitle(record, content);

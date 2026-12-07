@@ -46,8 +46,22 @@ fn media_info(path: &Path) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// Android 文件选择器回传的是 content:// URI，由原生桥复制成真实路径后再进来。
+/// 走到这里说明某个调用点漏接了桥，给出可操作提示，而不是让 fs 报 os error 2。
+const ANDROID_URI_PREFIX: &str = "content://";
+
+fn reject_android_uri(path: &str) -> AppResult<()> {
+    if path.trim_start().starts_with(ANDROID_URI_PREFIX) {
+        return Err(AppError::Document(
+            "Android 文件选择器返回的是 content:// 地址，无法作为本地路径读取；请重新选择文件".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocument> {
+    reject_android_uri(&path)?;
     let media = media_info(Path::new(&path));
     let name = Path::new(&path)
         .file_name()
@@ -235,5 +249,65 @@ mod tests {
         );
         assert_eq!(media_info(Path::new("d.docx")), None, "文档不是媒体");
         assert_eq!(media_info(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn android_content_uri_is_rejected_with_actionable_message() {
+        let error = reject_android_uri(
+            "content://com.android.fileexplorer.myprovider/external_files/a.png",
+        )
+        .expect_err("content:// 必须被拒绝");
+        let message = error.to_string();
+        assert!(
+            message.contains("content://"),
+            "错误里要指明这是 URI 而不是本地路径：{message}"
+        );
+        assert!(
+            message.contains("重新选择文件"),
+            "错误里要给出可操作建议：{message}"
+        );
+        // 普通本地路径不能被误拦。
+        assert!(reject_android_uri(r"D:\pics\a.png").is_ok());
+        assert!(reject_android_uri("/storage/emulated/0/a.png").is_ok());
+    }
+
+    #[tokio::test]
+    async fn upload_reads_local_image_as_media() {
+        let dir = std::env::temp_dir().join(format!("ai-bulter-upload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时目录创建失败");
+        let path = dir.join("sample.png");
+        // 1x1 PNG；只验证读字节与分类，不解析像素。
+        let png_bytes: [u8; 67] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&path, png_bytes).expect("写测试图片失败");
+
+        let uploaded = extract_document_for_upload(path.to_string_lossy().into_owned())
+            .await
+            .expect("本地图片应能读取");
+        assert_eq!(uploaded.kind, "image");
+        assert_eq!(uploaded.mime_type.as_deref(), Some("image/png"));
+        assert_eq!(uploaded.name, "sample.png");
+        assert!(uploaded.data_base64.is_some(), "图片应按 base64 上送");
+        assert!(uploaded.text.is_empty(), "图片不做文本提取");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_content_uri_before_touching_filesystem() {
+        let error = extract_document_for_upload(
+            "content://com.android.fileexplorer.myprovider/external_files/a.png".into(),
+        )
+        .await
+        .expect_err("content:// 应当被拒绝");
+        assert!(
+            !error.to_string().contains("os error"),
+            "不应把 URI 当路径去打开：{error}"
+        );
     }
 }

@@ -9,8 +9,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -71,6 +73,7 @@ class MainActivity : TauriActivity() {
 
     private lateinit var pick_zip_launcher: ActivityResultLauncher<Array<String>>
     private lateinit var pick_folder_launcher: ActivityResultLauncher<Uri?>
+    private lateinit var pick_attachments_launcher: ActivityResultLauncher<Array<String>>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 网页只有浅色主题：系统栏固定用深色图标，避免跟随系统深色模式变成白图标压在白底上。
@@ -81,6 +84,8 @@ class MainActivity : TauriActivity() {
         )
         super.onCreate(savedInstanceState)
         registerModelImportPickers()
+        registerAttachmentPicker()
+        pruneAttachmentCache()
         installSafeAreaListener()
     }
 
@@ -88,6 +93,7 @@ class MainActivity : TauriActivity() {
         web_view = webView
         webView.addJavascriptInterface(safe_area_bridge, SAFE_AREA_BRIDGE_NAME)
         webView.addJavascriptInterface(ModelImportBridge(), MODEL_IMPORT_BRIDGE_NAME)
+        webView.addJavascriptInterface(AttachmentBridge(), ATTACHMENT_BRIDGE_NAME)
         installOverlayBackBridge(webView)
     }
 
@@ -212,6 +218,183 @@ class MainActivity : TauriActivity() {
     }
 
     /**
+     * 对话/日程附件的系统选择器。
+     *
+     * plugin-dialog 在 Android 走 ACTION_GET_CONTENT，回传的是 content:// URI，
+     * Rust 的 std::fs 读不了（表现为 "No such file or directory"）。这里由原生把
+     * 选中内容复制到应用私有目录，再把真实路径交给网页，后续解析链路完全不变。
+     */
+    private fun registerAttachmentPicker() {
+        pick_attachments_launcher =
+            registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                handleAttachmentsPicked(uris)
+            }
+    }
+
+    private fun handleAttachmentsPicked(uris: List<Uri>?) {
+        if (uris.isNullOrEmpty()) {
+            deliverAttachmentsPicked(emptyList(), null)
+            return
+        }
+        val context = applicationContext
+        file_io.execute {
+            val target_dir = File(filesDir, ATTACHMENT_DIR_NAME).apply { mkdirs() }
+            val copied = mutableListOf<Pair<String, String>>()
+            var first_error: String? = null
+            for (uri in uris) {
+                val result = runCatching { copyAttachmentFrom(context, uri, target_dir) }
+                if (result.isSuccess) {
+                    copied.add(result.getOrThrow())
+                } else if (first_error == null) {
+                    first_error = result.exceptionOrNull()?.message ?: "无法读取所选文件"
+                }
+            }
+            deliverAttachmentsPicked(copied, first_error)
+        }
+    }
+
+    /** 复制单个 content:// 文档到目标目录；返回（展示名, 绝对路径）。 */
+    private fun copyAttachmentFrom(
+        context: Context,
+        uri: Uri,
+        target_dir: File,
+    ): Pair<String, String> {
+        val display_name = queryDisplayName(context, uri)
+        val safe_name = sanitizeFileName(display_name)
+        val target = File(target_dir, "${java.util.UUID.randomUUID()}-$safe_name")
+        var copied_bytes = 0L
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    copied_bytes += read
+                    // 与后端 MAX_MEDIA_BYTES 对齐：超限立即中止，避免大视频撑爆私有目录。
+                    if (copied_bytes > MAX_ATTACHMENT_BYTES) {
+                        target.delete()
+                        error("$display_name 超过 ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB 上限")
+                    }
+                    output.write(buffer, 0, read)
+                }
+            }
+        } ?: error("$display_name 无法读取")
+        if (copied_bytes == 0L) {
+            target.delete()
+            error("$display_name 是空文件")
+        }
+        return Pair(display_name, target.absolutePath)
+    }
+
+    /** 从 DocumentsProvider 取展示名；取不到时退回 URI 末段。 */
+    private fun queryDisplayName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        val name = cursor.getString(index)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "attachment"
+    }
+
+    /** 去掉路径分隔符与控制字符，并限制长度；保留扩展名让后端按类型分派。 */
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim()
+            .trimStart('.')
+        val fallback = if (cleaned.isEmpty()) "attachment" else cleaned
+        return if (fallback.length <= 120) fallback else fallback.takeLast(120)
+    }
+
+    /**
+     * 启动时清掉 7 天前的附件副本。
+     *
+     * 媒体附件在发送时还会被 Rust 按 source_path 再读一次，所以不能用 cacheDir；
+     * 但 filesDir 不会被系统自动清理，必须自己扫，避免 20MB 视频无限堆积。
+     */
+    private fun pruneAttachmentCache() {
+        val context = applicationContext
+        file_io.execute {
+            val dir = File(context.filesDir, ATTACHMENT_DIR_NAME)
+            if (!dir.isDirectory) return@execute
+            val cutoff = System.currentTimeMillis() - ATTACHMENT_KEEP_MS
+            dir.listFiles()?.forEach { file ->
+                if (file.lastModified() < cutoff) file.delete()
+            }
+        }
+    }
+
+    /** 回主线程把复制结果交给网页；用户取消时 files 为空、error 为 null。 */
+    private fun deliverAttachmentsPicked(
+        files: List<Pair<String, String>>,
+        error: String?,
+    ) {
+        main_handler.post {
+            val array = org.json.JSONArray()
+            for ((name, path) in files) {
+                array.put(
+                    org.json.JSONObject()
+                        .put("name", name)
+                        .put("path", path),
+                )
+            }
+            val payload = org.json.JSONObject()
+                .put("files", array)
+                .put("error", error ?: org.json.JSONObject.NULL)
+            web_view?.evaluateJavascript(
+                "(window.__aiBulterAttachmentsPicked && window.__aiBulterAttachmentsPicked($payload))",
+                null,
+            )
+        }
+    }
+
+    /** 网页调用：window.aiBulterAttachments.pick(mimeTypesJson, multiple)。 */
+    inner class AttachmentBridge {
+        @JavascriptInterface
+        fun pick(mimeTypesJson: String, multiple: Boolean) {
+            val mime_types = parseMimeTypes(mimeTypesJson)
+            main_handler.post {
+                // OpenMultipleDocuments 本身支持多选；单选场景由网页侧只取第一个。
+                pick_attachments_launcher.launch(mime_types)
+            }
+        }
+    }
+
+    /** 把网页传来的扩展名数组转 MIME；"*" 与无法识别的项统一落到任意文件。 */
+    private fun parseMimeTypes(mimeTypesJson: String): Array<String> {
+        val parsed = runCatching { org.json.JSONArray(mimeTypesJson) }.getOrNull()
+            ?: return arrayOf("*/*")
+        val mime_types = mutableListOf<String>()
+        for (index in 0 until parsed.length()) {
+            val value = parsed.optString(index).trim()
+            if (value.isEmpty()) continue
+            if (value == "*") {
+                return arrayOf("*/*")
+            }
+            if (value.contains('/')) {
+                mime_types.add(value)
+                continue
+            }
+            MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(value.lowercase(Locale.US))
+                ?.let { mime_types.add(it) }
+        }
+        return if (mime_types.isEmpty()) arrayOf("*/*") else mime_types.toTypedArray()
+    }
+
+    /**
      * 在内容根节点上监听 insets 并交给安全区桥。
      * 不挂在 WebView 自己身上：它还要靠 insets 画 env(safe-area-inset-top)；
      * 这里原样返回、不消费，insets 继续下发到子视图。
@@ -263,5 +446,11 @@ class MainActivity : TauriActivity() {
     private companion object {
         const val SAFE_AREA_BRIDGE_NAME = "aiBulterSafeArea"
         const val MODEL_IMPORT_BRIDGE_NAME = "aiBulterModelImport"
+        const val ATTACHMENT_BRIDGE_NAME = "aiBulterAttachments"
+        /** 附件副本目录（filesDir 下）；启动时按 7 天清扫。 */
+        const val ATTACHMENT_DIR_NAME = "attachments"
+        const val ATTACHMENT_KEEP_MS = 7L * 24 * 60 * 60 * 1000
+        /** 与后端 MAX_MEDIA_BYTES 一致：单文件 20 MB。 */
+        const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
     }
 }

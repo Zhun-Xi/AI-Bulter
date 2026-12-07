@@ -264,6 +264,14 @@ pub fn add_attachment(
             "单条日程最多 {MAX_ATTACHMENTS} 个附件"
         )));
     }
+    // Android 系统选择器给的是 content:// URI：原生桥会先复制成真实路径，
+    // 这里兜底拦住漏网的 URI，避免报无法理解的 "No such file or directory"。
+    if source_path.trim_start().starts_with("content://") {
+        return Err(AppError::InvalidInput(
+            "Android 文件选择器返回的是 content:// 地址，无法作为本地路径读取；请重新选择文件"
+                .into(),
+        ));
+    }
     let source = PathBuf::from(source_path.trim());
     if !source.is_file() {
         return Err(AppError::InvalidInput(format!(

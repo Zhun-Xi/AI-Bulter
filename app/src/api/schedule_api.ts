@@ -1,5 +1,5 @@
-import { open } from "@tauri-apps/plugin-dialog";
-import { invokeCommand, isTauriEnv } from "@/api/transport";
+import { isTauriEnv, invokeCommand } from "@/api/transport";
+import { pick_file_paths } from "@/api/document_api";
 import type {
   DeleteScheduleResult,
   ReminderMethod,
@@ -126,16 +126,14 @@ export function openScheduleAttachment(schedule_id: string, attachment_id: strin
 /** 选择一个日程附件文件；用户取消时返回 null。 */
 export async function pick_schedule_file(): Promise<ScheduleFilePick | null> {
   if (isTauriEnv()) {
-    const selected = await open({
+    // Android 上 plugin-dialog 只回 content:// URI，交给原生桥复制成真实路径。
+    const picked = await pick_file_paths({
+      extensions: ["*"],
       multiple: false,
       filters: [{ name: "全部文件", extensions: ["*"] }],
     });
-    if (!selected || Array.isArray(selected)) {
-      return null;
-    }
-    const path = selected as string;
-    const name = path.split(/[\\/]/).pop() ?? path;
-    return { name, path };
+    const first = picked[0];
+    return first ? { name: first.name, path: first.path } : null;
   }
   const files = await pick_browser_files();
   const first = files[0];

@@ -334,10 +334,14 @@ export function ChatComposer({
     }
     const content = trimmed;
     const submitted = attachments;
-    const payload = submitted.map(({ name, text, sourcePath }) => ({
+    // kind/mimeType 必须一起带上：后端按 kind 区分文本与多模态媒体，
+    // 只传 name/text 会让图片退化成空文本附件。
+    const payload = submitted.map(({ name, text, sourcePath, kind, mimeType }) => ({
       name,
       text,
       sourcePath: sourcePath ?? null,
+      kind: kind ?? "text",
+      mimeType: mimeType ?? null,
     }));
     // 先清空避免重复提交；失败时回填，草稿是空会话场景下的唯一副本。
     updateDraft("");
