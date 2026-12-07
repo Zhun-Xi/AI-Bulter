@@ -59,6 +59,27 @@ fn reject_android_uri(path: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Android 原生桥复制附件时会加 `<uuid>-` 前缀避免重名；展示名要把它剥掉。
+fn strip_uuid_prefix(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    // 形如 8-4-4-4-12 的十六进制 + 一个连字符，共 37 字节。
+    if bytes.len() <= 37 {
+        return name;
+    }
+    let (head, rest) = name.split_at(36);
+    let is_uuid = head
+        .char_indices()
+        .all(|(index, value)| match index {
+            8 | 13 | 18 | 23 => value == '-',
+            _ => value.is_ascii_hexdigit(),
+        })
+        && head.chars().filter(|value| *value == '-').count() == 4;
+    if is_uuid && rest.starts_with('-') {
+        return &rest[1..];
+    }
+    name
+}
+
 #[tauri::command]
 pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocument> {
     reject_android_uri(&path)?;
@@ -66,6 +87,7 @@ pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocu
     let name = Path::new(&path)
         .file_name()
         .and_then(|value| value.to_str())
+        .map(strip_uuid_prefix)
         .map(str::to_string)
         .unwrap_or_else(|| path.clone());
     // 图片/视频不做文本提取，直接读字节交给前端，发送时再编码进多模态消息体。
@@ -249,6 +271,19 @@ mod tests {
         );
         assert_eq!(media_info(Path::new("d.docx")), None, "文档不是媒体");
         assert_eq!(media_info(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn uuid_prefix_is_stripped_from_display_name() {
+        let prefixed = "3a7c3946-10e1-4868-8a24-d25ef1d99a21-photo.png";
+        assert_eq!(strip_uuid_prefix(prefixed), "photo.png");
+        // 不是 uuid 的普通文件名保持原样。
+        assert_eq!(strip_uuid_prefix("photo.png"), "photo.png");
+        assert_eq!(
+            strip_uuid_prefix("3a7c3946-10e1-4868-8a24-d25ef1d99a21"),
+            "3a7c3946-10e1-4868-8a24-d25ef1d99a21",
+            "只有 uuid 没有后续文件名时不剥"
+        );
     }
 
     #[test]

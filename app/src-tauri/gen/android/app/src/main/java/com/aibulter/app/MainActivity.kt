@@ -4,7 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -38,6 +40,13 @@ class SafeAreaInsetsBridge {
     private var bottom_css_px = 0f
     private var left_css_px = 0f
 
+    /** 已从系统返回手势里排除的左侧带状区域（CSS 像素，0 表示没有）。 */
+    @Volatile
+    var swipe_band_top_css_px = -1f
+
+    @Volatile
+    var swipe_band_bottom_css_px = -1f
+
     /** 记下当前安全区；软键盘弹出时底部归零，键盘本身就是底边。 */
     fun updateInsets(insets: WindowInsetsCompat, density: Float, is_ime_visible: Boolean) {
         val system_area = insets.getInsets(
@@ -62,6 +71,21 @@ class SafeAreaInsetsBridge {
             bottom_css_px,
             left_css_px,
         )
+
+    /**
+     * 右滑手势可用的纵向范围（CSS 像素）。
+     *
+     * top < 0 表示没有可用排除带：可能是三键导航（系统无边缘返回手势，整屏都能滑），
+     * 或系统拒绝排除。前端据 top/bottom 决定从哪里起手。
+     */
+    @JavascriptInterface
+    fun getSwipeBand(): String =
+        String.format(
+            Locale.US,
+            "{\"top\":%.2f,\"bottom\":%.2f}",
+            swipe_band_top_css_px,
+            swipe_band_bottom_css_px,
+        )
 }
 
 class MainActivity : TauriActivity() {
@@ -74,6 +98,7 @@ class MainActivity : TauriActivity() {
     private lateinit var pick_zip_launcher: ActivityResultLauncher<Array<String>>
     private lateinit var pick_folder_launcher: ActivityResultLauncher<Uri?>
     private lateinit var pick_attachments_launcher: ActivityResultLauncher<Array<String>>
+    private lateinit var pick_attachment_launcher: ActivityResultLauncher<Array<String>>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 网页只有浅色主题：系统栏固定用深色图标，避免跟随系统深色模式变成白图标压在白底上。
@@ -95,6 +120,48 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(ModelImportBridge(), MODEL_IMPORT_BRIDGE_NAME)
         webView.addJavascriptInterface(AttachmentBridge(), ATTACHMENT_BRIDGE_NAME)
         installOverlayBackBridge(webView)
+        installSwipeExclusion(webView)
+    }
+
+    /**
+     * 把屏幕左侧一条带状区域从系统返回手势里排除，供网页的「右滑开抽屉」使用。
+     *
+     * Android 10+ 的返回手势由 SystemUI 在最上层监听：应用能收到 pointerdown，
+     * 但横移超过 touch slop 后指针会被 pilfer，网页只收到 pointercancel，
+     * 前端再怎么 preventDefault 都拦不住。唯一可靠的办法是系统手势排除区。
+     *
+     * 限制：系统对每条边可排除的高度有上限（AOSP 约 200dp），所以只能排除一段，
+     * 不能让整条左缘都能滑。这里取「除顶部标题与底部标签栏之外的中间带」，
+     * 高度按限制动态取；前端只在这条带内启用右滑。
+     *
+     * 坐标系是 View 本地坐标：WebView 是内容根视图，(0, y, width, y+height) 即物理左缘。
+     */
+    private fun installSwipeExclusion(webView: WebView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // API 29 才引入；更低版本三键导航没有边缘返回手势，前端右滑可直接用。
+            return
+        }
+        fun apply() {
+            val width = webView.width
+            val height = webView.height
+            if (width <= 0 || height <= 0) {
+                return
+            }
+            val density = resources.displayMetrics.density
+            val edge_px = (SWIPE_EXCLUSION_EDGE_DP * density).toInt().coerceAtLeast(1)
+            // 排除带高度：AOSP 对每条边可排除的高度有上限，这里按 200dp 取（常见实现口径），
+            // 再与视口 60% 取较小值，避免小窗/横屏时过高。系统超限部分会自动忽略，不会报错。
+            val limit_px = (SYSTEM_GESTURE_EXCLUSION_LIMIT_DP * density).toInt()
+            val band_height = minOf(limit_px, (height * 0.6f).toInt()).coerceAtLeast(edge_px)
+            val band_top = ((height - band_height) / 2).coerceAtLeast(0)
+            val rect = Rect(0, band_top, edge_px, band_top + band_height)
+            ViewCompat.setSystemGestureExclusionRects(webView, listOf(rect))
+            // 把这条带的 CSS 像素范围告诉网页，前端只在这里启用右滑。
+            safe_area_bridge.swipe_band_top_css_px = band_top / density
+            safe_area_bridge.swipe_band_bottom_css_px = (band_top + band_height) / density
+        }
+        webView.post { apply() }
+        webView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> apply() }
     }
 
     override fun onDestroy() {
@@ -229,6 +296,12 @@ class MainActivity : TauriActivity() {
             registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
                 handleAttachmentsPicked(uris)
             }
+        // 单选必须用 OpenDocument：多选器点一下只是「勾选」，还要再按确认，
+        // 与用户对「选一个文件」的预期不符。
+        pick_attachment_launcher =
+            registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                handleAttachmentsPicked(uri?.let { listOf(it) } ?: emptyList())
+            }
     }
 
     private fun handleAttachmentsPicked(uris: List<Uri>?) {
@@ -305,8 +378,18 @@ class MainActivity : TauriActivity() {
                 }
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "attachment"
+        // 第三方 provider 常把文件名编码进 URI 末段（可能带 <uuid>- 前缀）。
+        val segment = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: return "attachment"
+        return stripUuidPrefix(segment)
     }
+
+    /** 去掉 `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx-` 这种自动生成的 uuid 前缀。 */
+    private fun stripUuidPrefix(name: String): String =
+        name.replaceFirst(
+            Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}-"),
+            "",
+        )
 
     /** 去掉路径分隔符与控制字符，并限制长度；保留扩展名让后端按类型分派。 */
     private fun sanitizeFileName(raw: String): String {
@@ -366,8 +449,11 @@ class MainActivity : TauriActivity() {
         fun pick(mimeTypesJson: String, multiple: Boolean) {
             val mime_types = parseMimeTypes(mimeTypesJson)
             main_handler.post {
-                // OpenMultipleDocuments 本身支持多选；单选场景由网页侧只取第一个。
-                pick_attachments_launcher.launch(mime_types)
+                if (multiple) {
+                    pick_attachments_launcher.launch(mime_types)
+                } else {
+                    pick_attachment_launcher.launch(mime_types)
+                }
             }
         }
     }
@@ -452,5 +538,9 @@ class MainActivity : TauriActivity() {
         const val ATTACHMENT_KEEP_MS = 7L * 24 * 60 * 60 * 1000
         /** 与后端 MAX_MEDIA_BYTES 一致：单文件 20 MB。 */
         const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
+        /** 右滑排除带的左缘宽度（dp）；24dp 足够起手，又不会明显挤压系统返回区。 */
+        const val SWIPE_EXCLUSION_EDGE_DP = 24f
+        /** 系统对每条边可排除高度的常见上限（dp）；超过部分由系统静默忽略。 */
+        const val SYSTEM_GESTURE_EXCLUSION_LIMIT_DP = 200f
     }
 }

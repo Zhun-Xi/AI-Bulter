@@ -124,6 +124,8 @@ async function extract_path(path: string): Promise<UploadedDocument> {
 
 export async function extract_document_paths(
   paths: string[],
+  /** 与 paths 对齐的展示名；原生桥回传的名字不含内部 uuid 前缀，优先用它。 */
+  names?: string[],
 ): Promise<DocumentPickResult> {
   const documents: UploadedDocument[] = [];
   const failures: DocumentPickResult["failures"] = [];
@@ -134,7 +136,7 @@ export async function extract_document_paths(
       return;
     }
     const path = paths[index];
-    const name = path.split(/[\\/]/).pop() ?? path;
+    const name = names?.[index] ?? path.split(/[\\/]/).pop() ?? path;
     failures.push({
       name,
       message: result.reason instanceof Error ? result.reason.message : "解析文件失败",
@@ -253,7 +255,11 @@ export async function pick_documents(
       return { documents: [], failures: [] };
     }
     on_extract_start?.();
-    return extract_document_paths(picked.map((file) => file.path));
+    return extract_document_paths(
+      picked.map((file) => file.path),
+      // 原生桥回传的是原始文件名；从路径推会带上复制时加的 uuid 前缀。
+      picked.map((file) => file.name),
+    );
   }
   const files = await pick_browser_files();
   if (files.length === 0) {

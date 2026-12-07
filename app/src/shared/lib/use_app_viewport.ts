@@ -7,6 +7,11 @@ const KEYBOARD_MIN_HEIGHT_PX = 120;
 /** Android 原生注入的安全区接口（系统栏 + 刘海，CSS 像素）；桌面与浏览器没有，回落到 CSS 的 env()。 */
 interface SafeAreaBridge {
   getCssInsets(): string;
+  /**
+   * 右滑手势可用的纵向范围（CSS 像素）；top < 0 表示没有排除带。
+   * 手势导航下只有排除带内的横滑不会被 SystemUI 抢走。
+   */
+  getSwipeBand?(): string;
 }
 
 declare global {

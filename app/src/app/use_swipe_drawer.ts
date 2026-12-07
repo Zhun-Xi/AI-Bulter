@@ -18,8 +18,38 @@ const FLING_VELOCITY = 0.35;
  * 从这里起手一律不管，避免和「右滑返回」抢。
  */
 const SYSTEM_EDGE_GUARD_PX = 24;
-/** 抽屉已打开时，左滑超过这个距离才允许关闭。 */
-const CLOSE_SLOP = 24;
+
+/**
+ * 系统手势排除带（CSS 像素纵向范围）。
+ *
+ * Android 手势导航下，只有原生 `setSystemGestureExclusionRects` 排除过的区域
+ * 才收得到完整的横向 pointer 事件；其余位置横滑会被 SystemUI pilfer，
+ * 前端只能拿到 pointercancel。原生把排除带的上下界写在 `aiBulterSafeArea` 上。
+ */
+interface SwipeBand {
+  /** 上界；< 0 表示没有排除带（三键导航，或系统拒绝排除）。 */
+  top: number;
+  bottom: number;
+}
+
+function readSwipeBand(): SwipeBand | null {
+  const bridge = window.aiBulterSafeArea;
+  if (!bridge?.getSwipeBand) {
+    return null;
+  }
+  try {
+    return JSON.parse(bridge.getSwipeBand()) as SwipeBand;
+  } catch {
+    return null;
+  }
+}
+/**
+ * 左侧抽屉的打开手势（`useSwipeDrawer`）。
+ *
+ * 只负责「打开」。关闭走点遮罩、返回键与抽屉内导航三条路径：
+ * 抽屉打开后向左滑同样会撞上系统返回手势，而系统的排除区受约 200dp 高度上限，
+ * 无法覆盖整块面板，所以前端不在这里硬扛。
+ */
 
 /** 手势目标上不该起手滑动的元素：输入、可选中文本、显式标注的区域。 */
 const EXCLUDED_SELECTOR = [
@@ -90,8 +120,6 @@ export function useSwipeDrawer({
     let start_y = 0;
     let start_time = 0;
     let last_offset = 0;
-    /** 本次手势是「打开」还是「关闭」；由起手时的抽屉状态决定。 */
-    let direction: "open" | "close" = "open";
 
     function reset(): void {
       tracking = false;
@@ -113,9 +141,21 @@ export function useSwipeDrawer({
       if (!event.isPrimary) {
         return;
       }
+      // 抽屉已打开时不做任何跟手：关闭手势必然与系统返回手势冲突，交给遮罩/返回键。
+      if (latest.current.is_open) {
+        return;
+      }
       // 最左缘让给系统返回手势。
       if (event.clientX <= SYSTEM_EDGE_GUARD_PX) {
         return;
+      }
+      // 有系统手势排除带时只在这条带内起手：带外横滑会被 SystemUI 抢走，
+      // 表现为「拖到一半抽屉消失」，不如干脆不接管。
+      const band = readSwipeBand();
+      if (band && band.top >= 0) {
+        if (event.clientY < band.top || event.clientY > band.bottom) {
+          return;
+        }
       }
       // 输入框、可选文本区域里不能起手：那些地方横滑是在拖选文本。
       const target = event.target;
@@ -123,11 +163,9 @@ export function useSwipeDrawer({
         return;
       }
       // 有浮层开着时不接管横滑：用户在操作弹窗/菜单，不是想拉抽屉。
-      const is_open = latest.current.is_open;
-      if (!is_open && document.querySelector(OVERLAY_SELECTOR)) {
+      if (document.querySelector(OVERLAY_SELECTOR)) {
         return;
       }
-      direction = is_open ? "close" : "open";
       tracking = true;
       decided = false;
       start_x = event.clientX;
@@ -159,22 +197,15 @@ export function useSwipeDrawer({
         if (!is_horizontal) {
           return;
         }
-        // 打开手势必须向右；关闭手势必须向左。方向不对就不接管。
-        if (direction === "open" && dx <= 0) {
-          return;
-        }
-        if (direction === "close" && dx >= 0) {
+        // 只接管向右的横滑（打开抽屉）；向左留给页面自己的横向手势。
+        if (dx <= 0) {
           return;
         }
         decided = true;
       }
 
       const width = latest.current.drawer_width;
-      // offset 一律用「抽屉露出宽度」表达，打开与关闭共用一条映射。
-      const offset =
-        direction === "open"
-          ? Math.max(0, Math.min(dx, width))
-          : Math.max(0, Math.min(width + dx, width));
+      const offset = Math.max(0, Math.min(dx, width));
       last_offset = offset;
       latest.current.on_progress(offset);
       // 已经判定为横滑：阻止浏览器的默认横滑（侧滑返回 / 横向滚动）。
@@ -190,9 +221,7 @@ export function useSwipeDrawer({
       const was_decided = decided;
       const offset = last_offset;
       const elapsed = Math.max(performance.now() - start_time, 1);
-      // 位移方向不同，速度符号也要跟着翻：统一成「露出宽度的变化速度」。
-      const travel = direction === "open" ? offset : latest.current.drawer_width - offset;
-      const velocity = travel / elapsed;
+      const velocity = offset / elapsed;
       reset();
       if (!was_decided) {
         return;
@@ -200,14 +229,7 @@ export function useSwipeDrawer({
 
       const width = latest.current.drawer_width;
       const threshold = Math.min(width * OPEN_THRESHOLD_RATIO, OPEN_THRESHOLD_MAX_PX);
-
-      if (direction === "open") {
-        latest.current.on_settle(offset >= threshold || velocity >= FLING_VELOCITY);
-        return;
-      }
-      // 关闭手势：露出宽度已经很小，或向左甩得够快，就关。
-      const moved_in = width - offset;
-      latest.current.on_settle(!(moved_in >= CLOSE_SLOP || velocity >= FLING_VELOCITY));
+      latest.current.on_settle(offset >= threshold || velocity >= FLING_VELOCITY);
     }
 
     function handlePointerCancel(): void {
