@@ -165,6 +165,8 @@ export function ScheduleEditorDialog({
         id: subtask.id,
         title: subtask.title,
         note: subtask.note,
+        // 带上完成状态：整体更新会覆盖整列，丢了就会被重置为未完成。
+        done: subtask.done,
       })),
     );
     setExtra(

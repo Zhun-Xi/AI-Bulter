@@ -321,6 +321,10 @@ pub struct SubTaskInput {
     pub title: String,
     #[serde(default)]
     pub note: String,
+    /// 完成状态。`None` 表示调用方没表达意图——更新时按 id 继承原值，
+    /// 新建或新增子任务时为 false。显式传 `Some` 则以入参为准。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
 }
 
 /// 附加提醒：内联在待办/事件上，字段同提醒但无标题；展开时以父日程边界硬截止。

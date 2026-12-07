@@ -734,7 +734,14 @@ function normalize_trigger(trigger: TriggerSpec | null | undefined): TriggerSpec
   return { ...trigger, dateValue: date_value, timeOfDay: trigger.timeOfDay.trim() };
 }
 
-function build_record(input: ScheduleInput, id: string, created_at: number, now: number): ScheduleRecord {
+function build_record(
+  input: ScheduleInput,
+  id: string,
+  created_at: number,
+  now: number,
+  /** 整体更新时传入原记录：子任务的完成状态要按 id 继承，否则每次编辑都会清零。 */
+  existing: ScheduleRecord | null = null,
+): ScheduleRecord {
   const start_at =
     input.kind === "reminder"
       ? null
@@ -753,12 +760,20 @@ function build_record(input: ScheduleInput, id: string, created_at: number, now:
     reminderMethods:
       input.kind === "reminder" ? [...(input.reminderMethods ?? [])] : [],
     status: "open",
-    subtasks: (input.subtasks ?? []).map((subtask) => ({
-      id: subtask.id?.trim() || generateId(),
-      title: subtask.title.trim(),
-      note: (subtask.note ?? "").trim(),
-      done: false,
-    })),
+    subtasks: (input.subtasks ?? []).map((subtask) => {
+      const subtask_id = subtask.id?.trim() || generateId();
+      // 与 Rust 侧一致：显式 done 优先；没传则按 id 从原记录继承；新增项默认未完成。
+      const done =
+        subtask.done ??
+        existing?.subtasks.find((item) => item.id === subtask_id)?.done ??
+        false;
+      return {
+        id: subtask_id,
+        title: subtask.title.trim(),
+        note: (subtask.note ?? "").trim(),
+        done,
+      };
+    }),
     occurrenceOverrides: {},
     extraReminder: input.extraReminder
       ? { ...input.extraReminder, trigger: normalize_trigger(input.extraReminder.trigger)! }
@@ -829,7 +844,7 @@ function update_schedule(args: MockArgs): ScheduleRecord {
     JSON.stringify(normalize_repeat(existing.repeatRule)) !==
     JSON.stringify(normalize_repeat(input.repeatRule ?? null));
 
-  const rebuilt = build_record(input, existing.id, existing.createdAt, now);
+  const rebuilt = build_record(input, existing.id, existing.createdAt, now, existing);
   rebuilt.status = existing.kind === rebuilt.kind ? existing.status : "open";
   rebuilt.attachments = existing.attachments;
   rebuilt.occurrenceOverrides = rule_changed || existing.kind !== rebuilt.kind

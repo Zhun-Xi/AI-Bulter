@@ -415,18 +415,31 @@ fn normalize_input(
     }
 
     // 子任务 id 服务端生成；调用方可带上原有 id 以保持勾选状态稳定。
+    //
+    // 整体更新会覆盖整列 subtasks，所以这里必须按 id 把旧的完成状态继承回来：
+    // 前端编辑器只提交 id/title/note（不提交勾选），若一律置 false，
+    // 用户只要保存一次编辑，所有勾选进度就会被静默清空。
     let subtasks = input
         .subtasks
         .iter()
-        .map(|subtask| SubTask {
-            id: subtask
+        .map(|subtask| {
+            let id = subtask
                 .id
                 .clone()
                 .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| Uuid::new_v4().to_string()),
-            title: subtask.title.trim().to_string(),
-            note: subtask.note.trim().to_string(),
-            done: false,
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            // 调用方显式给了 done 就采用；没给则按 id 从原记录继承，新增子任务默认未完成。
+            let done = subtask.done.unwrap_or_else(|| {
+                existing
+                    .and_then(|record| record.subtasks.iter().find(|item| item.id == id))
+                    .is_some_and(|item| item.done)
+            });
+            SubTask {
+                id,
+                title: subtask.title.trim().to_string(),
+                note: subtask.note.trim().to_string(),
+                done,
+            }
         })
         .collect();
     Ok(subtasks)
@@ -542,4 +555,134 @@ pub fn approval_summary(
     let id = arguments.get("id")?.as_str()?;
     let record = get_schedule(db, id).ok()?;
     Some(format!("删除日程：{}", record.title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule::{SubTask, SubTaskInput};
+
+    fn subtask(id: &str, title: &str, done: bool) -> SubTask {
+        SubTask {
+            id: id.to_string(),
+            title: title.to_string(),
+            note: String::new(),
+            done,
+        }
+    }
+
+    fn subtask_input(id: Option<&str>, title: &str, done: Option<bool>) -> SubTaskInput {
+        SubTaskInput {
+            id: id.map(str::to_string),
+            title: title.to_string(),
+            note: String::new(),
+            done,
+        }
+    }
+
+    fn record_with(subtasks: Vec<SubTask>) -> ScheduleRecord {
+        ScheduleRecord {
+            id: "todo-1".to_string(),
+            kind: ScheduleKind::Todo,
+            title: "待办".to_string(),
+            detail: String::new(),
+            start_at: Some(0),
+            end_at: Some(86_400_000),
+            trigger: None,
+            repeat_rule: None,
+            reminder_methods: Vec::new(),
+            status: TodoStatus::Open,
+            subtasks,
+            occurrence_overrides: HashMap::new(),
+            extra_reminder: None,
+            attachments: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    fn input_with(subtasks: Vec<SubTaskInput>) -> ScheduleInput {
+        ScheduleInput {
+            kind: ScheduleKind::Todo,
+            title: "待办".to_string(),
+            detail: String::new(),
+            start_at: Some(0),
+            end_at: Some(86_400_000),
+            trigger: None,
+            repeat_rule: None,
+            reminder_methods: Vec::new(),
+            subtasks,
+            extra_reminder: None,
+        }
+    }
+
+    #[test]
+    fn update_inherits_subtask_done_by_id() {
+        // A 已完成、B 未完成；只改标题，不传 done。
+        let existing = record_with(vec![
+            subtask("a", "A", true),
+            subtask("b", "B", false),
+        ]);
+        let mut input = input_with(vec![
+            subtask_input(Some("a"), "A 改名", None),
+            subtask_input(Some("b"), "B", None),
+        ]);
+        input.title = "新标题".to_string();
+
+        let subtasks = normalize_input(&mut input, Some(&existing)).expect("归一化失败");
+        assert_eq!(subtasks.len(), 2);
+        assert!(subtasks[0].done, "A 的完成状态必须保留");
+        assert!(!subtasks[1].done, "B 本来就是未完成");
+        assert_eq!(subtasks[0].title, "A 改名", "标题仍按入参更新");
+    }
+
+    #[test]
+    fn new_subtask_defaults_to_undone() {
+        let existing = record_with(vec![subtask("a", "A", true)]);
+        let mut input = input_with(vec![
+            subtask_input(Some("a"), "A", None),
+            subtask_input(None, "C 新增", None),
+        ]);
+
+        let subtasks = normalize_input(&mut input, Some(&existing)).expect("归一化失败");
+        assert!(subtasks[0].done);
+        assert!(!subtasks[1].done, "新增子任务应默认未完成");
+        assert!(!subtasks[1].id.is_empty(), "新增子任务应有服务端生成的 id");
+    }
+
+    #[test]
+    fn explicit_done_overrides_inheritance() {
+        let existing = record_with(vec![subtask("a", "A", true)]);
+        let mut input = input_with(vec![subtask_input(Some("a"), "A", Some(false))]);
+
+        let subtasks = normalize_input(&mut input, Some(&existing)).expect("归一化失败");
+        assert!(!subtasks[0].done, "显式传 done 应以入参为准");
+    }
+
+    #[test]
+    fn deleted_subtask_state_is_dropped() {
+        let existing = record_with(vec![
+            subtask("a", "A", true),
+            subtask("b", "B", true),
+        ]);
+        // 只保留 A，删掉 B。
+        let mut input = input_with(vec![subtask_input(Some("a"), "A", None)]);
+
+        let subtasks = normalize_input(&mut input, Some(&existing)).expect("归一化失败");
+        assert_eq!(subtasks.len(), 1);
+        assert!(subtasks[0].done);
+    }
+
+    #[test]
+    fn create_path_starts_all_subtasks_undone() {
+        // 新建时没有 existing，任何 done 缺省都应为 false。
+        let mut input = input_with(vec![
+            subtask_input(None, "A", None),
+            subtask_input(Some("legacy-id"), "B", None),
+        ]);
+
+        let subtasks = normalize_input(&mut input, None).expect("归一化失败");
+        assert!(subtasks.iter().all(|item| !item.done));
+        assert_eq!(subtasks[1].id, "legacy-id", "调用方给的 id 应保留");
+    }
 }

@@ -549,6 +549,11 @@ export interface SubTaskInput {
   id?: string | null;
   title: string;
   note?: string | null;
+  /**
+   * 完成状态。不传表示「保持原样」——更新时后端按 id 继承原值，
+   * 新建或新增子任务默认为未完成。只有需要显式改写时才传。
+   */
+  done?: boolean | null;
 }
 
 /** 附加提醒：内联在待办/事件上，字段同提醒但无标题；以父日程边界硬截止。 */
