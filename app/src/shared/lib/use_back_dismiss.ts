@@ -20,6 +20,11 @@ function dismissTopOverlay(): boolean {
   return true;
 }
 
+/** 当前打开的浮层数量（0 表示没有浮层）。供手势层判断「此刻该不该接管横滑」。 */
+export function count_open_overlays(): number {
+  return overlayStack.length;
+}
+
 /**
  * 把一个浮层登记进返回手势：打开期间按返回键只关它，不动路由。
  *

@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { useBreakpoint } from "@/shared/lib/use_breakpoint";
-import { installBackDismissBridge } from "@/shared/lib/use_back_dismiss";
-import { useAppViewport } from "@/shared/lib/use_app_viewport";
+import { installBackDismissBridge } from "@/shared/lib/use_back_dismiss";import { useAppViewport } from "@/shared/lib/use_app_viewport";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
@@ -16,7 +15,8 @@ import { useEmbeddingDownloadPrompt } from "@/features/memory/use_embedding_down
 import { BottomTabBar } from "./bottom_tab_bar";
 import { SidebarRegion, resolveSidebarOverlayWidth } from "./sidebar_region";
 import { TitleBar } from "./title_bar";
-import { useEdgeSwipeDrawer } from "./use_edge_swipe_drawer";
+import { useSidebarDrawer } from "./use_sidebar_drawer";
+import { useSwipeDrawer } from "./use_swipe_drawer";
 
 /**
  * 应用壳：只做编排。
@@ -76,19 +76,23 @@ export function AppShell() {
     closeSidebarOverlay();
   }, [breakpoint, closeSidebarOverlay]);
 
-  // 左缘右滑拉出抽屉：只在窄屏的对话页，抽屉未打开时启用。
-  // swipe_offset 是拖拽过程中的实时伸出量；松手后由真正的打开状态接管。
-  const [swipe_offset, setSwipeOffset] = useState<number | null>(null);
-  useEdgeSwipeDrawer({
-    enabled: breakpoint === "narrow" && !is_sidebar_overlay_open && sidebar_variant === "chat",
-    drawer_width: resolveSidebarOverlayWidth(sidebar_width),
-    on_progress: setSwipeOffset,
-    on_settle: (should_open) => {
-      setSwipeOffset(null);
-      if (should_open) {
-        openSidebarOverlay();
-      }
-    },
+  // 窄屏抽屉：所有开合入口（手势、汉堡按钮、遮罩、返回键）统一走这个控制器，
+  // 位移与遮罩透明度由同一个 progress 派生，不会出现两者不同步。
+  const drawer_width = resolveSidebarOverlayWidth(sidebar_width);
+  const drawer = useSidebarDrawer({
+    width: drawer_width,
+    is_open: is_sidebar_overlay_open,
+    open: openSidebarOverlay,
+    close: closeSidebarOverlay,
+  });
+
+  // 任意处右滑拉出抽屉：只在窄屏对话页启用；浮层开启时由 hook 自己让路。
+  useSwipeDrawer({
+    enabled: breakpoint === "narrow" && sidebar_variant === "chat",
+    is_open: is_sidebar_overlay_open,
+    drawer_width,
+    on_progress: drawer.follow,
+    on_settle: drawer.settle,
   });
 
   useEffect(() => {
@@ -124,7 +128,7 @@ export function AppShell() {
         <SidebarRegion
           breakpoint={breakpoint}
           variant={sidebar_variant}
-          swipe_offset={swipe_offset}
+          drawer={drawer}
         />
 
         <div className="flex min-w-0 flex-1 flex-col bg-bg">
