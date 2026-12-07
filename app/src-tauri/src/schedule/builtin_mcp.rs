@@ -124,7 +124,8 @@ subtasks 可带子任务；extraReminder 可为待办/事件内联一个附加�
         McpToolInfo {
             name: TOOL_UPDATE_SCHEDULE.to_string(),
             description: "整体更新一条日程：先用 search_schedules 查到当前值，\
-再把要保留的字段一并提交（未提交的可选字段会被清空；附件与重复待办的按次完成状态不受影响）。\
+再把要保留的字段一并提交（未提交的可选字段会被清空；附件保留；\
+修改起点、重复规则或类型会清空重复待办的按次完成状态，改这些前先提醒用户）。\
 改日程前先告诉用户准备改什么。"
                 .to_string(),
             parameters: schedule_input_schema(false),

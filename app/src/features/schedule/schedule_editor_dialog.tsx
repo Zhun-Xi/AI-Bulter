@@ -266,6 +266,22 @@ export function ScheduleEditorDialog({
       subtasks: subtasks.filter((subtask) => subtask.title.trim() !== ""),
       extraReminder: extra.enabled ? build_extra(extra) : null,
     };
+    // 已经存在的重复待办改了起点：按次完成状态会被后端清空（实例 key 是绝对开始毫秒）。
+    // 保存前明确告知，避免用户以为进度还能留着。
+    if (
+      initial &&
+      initial.repeatRule &&
+      (initial.kind === "todo" || initial.kind === "event") &&
+      initial.startAt !== (input.startAt ?? null) &&
+      Object.keys(initial.occurrenceOverrides ?? {}).length > 0
+    ) {
+      const confirmed = window.confirm(
+        "修改开始时间会清空这条重复日程已完成的按次勾选状态，继续保存吗？",
+      );
+      if (!confirmed) {
+        return;
+      }
+    }
     if (input.extraReminder === null && extra.enabled) {
       setError("请补全附加提醒的触发时间");
       return;

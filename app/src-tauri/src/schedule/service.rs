@@ -142,9 +142,18 @@ pub fn update_schedule(
     } else {
         TodoStatus::Open
     };
-    // 附件与按次状态不受整体更新影响；重复规则变化时旧按次状态失去意义，直接清空。
+    // 附件不受整体更新影响。
     record.attachments = existing.attachments.clone();
-    if existing.repeat_rule != record.repeat_rule || existing.kind != record.kind {
+    //
+    // 按次完成状态以「该次的绝对开始毫秒」为 key，实例身份由「起点 + 重复规则」共同决定。
+    // 所以起点变化与规则/类型变化一样，都会让旧 key 无法命中：
+    // 若原样保留，轻则进度静默失效，重则起点平移量恰为周期整数倍时
+    // 旧 key 会命中另一个序号的实例、把完成状态错标到别的一天。
+    // 这里按产品语义直接清空，避免留下不可达的孤儿数据。
+    if existing.repeat_rule != record.repeat_rule
+        || existing.kind != record.kind
+        || existing.start_at != record.start_at
+    {
         record.occurrence_overrides = HashMap::new();
     } else {
         record.occurrence_overrides = existing.occurrence_overrides.clone();
@@ -684,5 +693,103 @@ mod tests {
         let subtasks = normalize_input(&mut input, None).expect("归一化失败");
         assert!(subtasks.iter().all(|item| !item.done));
         assert_eq!(subtasks[1].id, "legacy-id", "调用方给的 id 应保留");
+    }
+}
+
+#[cfg(test)]
+mod occurrence_override_tests {
+    use super::*;
+    use crate::store::migration;
+
+    fn fixture() -> Database {
+        let db = Database::open_in_memory().expect("内存库打开失败");
+        db.with_conn(|conn| migration::run_migrations(conn))
+            .expect("迁移失败");
+        db
+    }
+
+    /// 建一条每日重复待办：起点 now，截止 now + 1 天，重复每天。
+    fn create_daily_todo(db: &Database, start_at: i64) -> ScheduleRecord {
+        let input = ScheduleInput {
+            kind: ScheduleKind::Todo,
+            title: "每日待办".to_string(),
+            detail: String::new(),
+            start_at: Some(start_at),
+            end_at: Some(start_at + 86_400_000),
+            trigger: None,
+            repeat_rule: Some(RepeatRule {
+                kind: RepeatKind::Daily,
+                unit: None,
+                interval: None,
+                end: RepeatEnd::Never,
+            }),
+            reminder_methods: Vec::new(),
+            subtasks: Vec::new(),
+            extra_reminder: None,
+        };
+        create_schedule(db, &input).expect("创建失败")
+    }
+
+    fn update_todo(db: &Database, id: &str, start_at: i64) -> ScheduleRecord {
+        let input = ScheduleInput {
+            kind: ScheduleKind::Todo,
+            title: "每日待办".to_string(),
+            detail: String::new(),
+            start_at: Some(start_at),
+            end_at: Some(start_at + 86_400_000),
+            trigger: None,
+            repeat_rule: Some(RepeatRule {
+                kind: RepeatKind::Daily,
+                unit: None,
+                interval: None,
+                end: RepeatEnd::Never,
+            }),
+            reminder_methods: Vec::new(),
+            subtasks: Vec::new(),
+            extra_reminder: None,
+        };
+        update_schedule(db, id, &input).expect("更新失败")
+    }
+
+    #[test]
+    fn changing_start_at_clears_occurrence_overrides() {
+        let db = fixture();
+        let start = 1_700_000_000_000;
+        let record = create_daily_todo(&db, start);
+        // 标第 2 次为已完成。
+        let second = start + 86_400_000;
+        let marked = set_schedule_status(&db, &record.id, TodoStatus::Done, Some(second))
+            .expect("标记完成失败");
+        assert_eq!(marked.occurrence_overrides.len(), 1);
+
+        // 只把起点整体平移一天，规则不变。
+        let updated = update_todo(&db, &record.id, start + 86_400_000);
+        assert!(
+            updated.occurrence_overrides.is_empty(),
+            "起点变化必须清空按次状态，否则旧 key 会错标到别的实例：{:?}",
+            updated.occurrence_overrides
+        );
+    }
+
+    #[test]
+    fn keeping_start_at_preserves_occurrence_overrides() {
+        let db = fixture();
+        let start = 1_700_000_000_000;
+        let record = create_daily_todo(&db, start);
+        let second = start + 86_400_000;
+        set_schedule_status(&db, &record.id, TodoStatus::Done, Some(second))
+            .expect("标记完成失败");
+
+        // 起点不变：按次状态必须保留。
+        let updated = update_todo(&db, &record.id , start);
+        assert_eq!(
+            updated.occurrence_overrides.len(),
+            1,
+            "起点与规则都没变时应保留按次状态"
+        );
+        assert_eq!(
+            updated.occurrence_overrides.get(&second.to_string()),
+            Some(&true)
+        );
     }
 }

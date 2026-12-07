@@ -44,7 +44,7 @@ export function createSchedule(input: ScheduleInput): Promise<ScheduleRecord> {
   return invokeCommand<ScheduleRecord>("create_schedule", { input });
 }
 
-/** 整体更新：附件与重复待办的按次完成状态不受影响。 */
+/** 整体更新：附件保留；按次完成状态在起点、重复规则或类型变化时会被清空。 */
 export function updateSchedule(schedule_id: string, input: ScheduleInput): Promise<ScheduleRecord> {
   return invokeCommand<ScheduleRecord>("update_schedule", {
     scheduleId: schedule_id,

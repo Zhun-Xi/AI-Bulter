@@ -395,7 +395,7 @@ pub struct ScheduleOccurrence {
     pub is_recurring: bool,
 }
 
-/// 新建/更新日程的统一入参；更新为整体替换（附件与按次状态不受影响）。
+/// 新建/更新日程的统一入参；更新为整体替换（附件保留，按次完成状态在起点/规则/类型变化时清空）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleInput {

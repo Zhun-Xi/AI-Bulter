@@ -843,13 +843,17 @@ function update_schedule(args: MockArgs): ScheduleRecord {
   const rule_changed =
     JSON.stringify(normalize_repeat(existing.repeatRule)) !==
     JSON.stringify(normalize_repeat(input.repeatRule ?? null));
+  // 实例身份由「起点 + 规则」共同决定：起点变了，旧 key 就命中不到新序列的实例。
+  // 与 Rust 侧 update_schedule 的清理条件保持一致。
+  const start_changed = existing.startAt !== (input.startAt ?? null);
 
   const rebuilt = build_record(input, existing.id, existing.createdAt, now, existing);
   rebuilt.status = existing.kind === rebuilt.kind ? existing.status : "open";
   rebuilt.attachments = existing.attachments;
-  rebuilt.occurrenceOverrides = rule_changed || existing.kind !== rebuilt.kind
-    ? {}
-    : existing.occurrenceOverrides;
+  rebuilt.occurrenceOverrides =
+    rule_changed || start_changed || existing.kind !== rebuilt.kind
+      ? {}
+      : existing.occurrenceOverrides;
 
   const database = loadMockDatabase();
   const index = database.schedules.findIndex((item) => item.id === schedule_id);
