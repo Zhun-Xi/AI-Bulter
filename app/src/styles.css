@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* Radix 浮层的 data-state 进出场工具类（animate-in / fade-in-0 / zoom-in-95 …）。 */
+@import "tw-animate-css";
 
 @theme {
   --color-canvas: #f4f5f7;
@@ -24,6 +26,19 @@
   --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;
   --font-mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  /* 动效节奏：只保留两档时长，与既有 150/200ms 一致；缓动统一走这一条。 */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/*
+ * 交互轴：细指针（鼠标）。按压缩放这类「桌面才有意义」的反馈只用这个变体，
+ * 触控端不加缩放 —— 否则会把 touch-target 垫出的 44px 热区一起缩小。
+ */
+@custom-variant fine {
+  @media (pointer: fine) {
+    @slot;
+  }
 }
 
 /*
@@ -107,6 +122,15 @@
     }
   }
 
+  @keyframes drawer-slide-out {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(-100%);
+    }
+  }
+
   @keyframes fade-rise {
     from {
       opacity: 0;
@@ -119,11 +143,16 @@
   }
 
   .drawer-slide {
-    animation: drawer-slide-in 180ms ease-out;
+    animation: drawer-slide-in 180ms var(--ease-out-soft);
+  }
+
+  /* 关闭时先播退场再卸载；时长与入场对称，避免「滑进来快、关掉瞬没」。 */
+  .drawer-slide-out {
+    animation: drawer-slide-out 180ms var(--ease-out-soft) forwards;
   }
 
   .fade-rise {
-    animation: fade-rise 220ms ease-out both;
+    animation: fade-rise 220ms var(--ease-out-soft) both;
   }
 
   body {
@@ -179,14 +208,24 @@
   }
 
   .sheet-rise {
-    animation: sheet-rise-in 220ms ease-out;
+    animation: sheet-rise-in 220ms var(--ease-out-soft);
   }
 
+  /*
+   * 「减少动态效果」的全局兜底。
+   *
+   * 关键：只把时长压到 0.01ms，不写 animation: none。
+   * Radix 的 Presence 靠 animationend 决定何时卸载，animation-name 必须还在，
+   * 否则弹层会「动画没了、DOM 也永远不卸载」。
+   */
   @media (prefers-reduced-motion: reduce) {
-    .drawer-slide,
-    .fade-rise,
-    .sheet-rise {
-      animation: none;
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
     }
   }
 }
@@ -363,5 +402,81 @@
   }
   50% {
     opacity: 0.25;
+  }
+}
+
+/*
+ * 流式过程中新追加的 Markdown 块淡入。
+ *
+ * React 按位置复用 DOM 节点：已有块不会重新挂载，只有新块播一次，
+ * 所以不会跟着每个 token 重播。这里只动 opacity/translate，不动布局高度 ——
+ * 消息列表靠 scrollHeight 贴底，任何高度动画都会让自动滚动抖。
+ */
+.markdown-content-streaming > * {
+  animation: block-fade-in 180ms var(--ease-out-soft) both;
+}
+
+@keyframes block-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/*
+ * 路由切换的 View Transition。
+ *
+ * 只有支持 document.startViewTransition 的浏览器/WebView 才会触发；
+ * 不支持时前端直接 navigate，无副作用。侧栏与页头的会话标题共用
+ * chat-title 这个名称，切换会话时会从侧栏位置滑到页头位置。
+ */
+::view-transition-old(root) {
+  animation: page-fade-out 150ms var(--ease-out-soft) both;
+}
+
+::view-transition-new(root) {
+  animation: page-fade-in 220ms var(--ease-out-soft) both;
+}
+
+@keyframes page-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes page-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+::view-transition-group(chat-title) {
+  animation-duration: 260ms;
+  animation-timing-function: var(--ease-out-soft);
+}
+
+/* 共享元素在过渡期间要脱离文档流参与动画，避免被父级 overflow 裁掉。 */
+[data-view-transition-title] {
+  view-transition-name: chat-title;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .markdown-content-streaming > * {
+    animation: none;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  ::view-transition-group(chat-title) {
+    animation: none;
   }
 }
