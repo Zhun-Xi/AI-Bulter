@@ -42,7 +42,9 @@ export function Button({
       type={type}
       className={cn(
         "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-control font-medium",
-        "transition-[background-color,border-color,color,box-shadow] duration-150",
+        "transition-[background-color,border-color,color,box-shadow,transform] duration-150",
+        // 按压缩放只给细指针（鼠标）：触控端缩放会把 44px 热区一起缩小。
+        "fine:active:scale-[0.97] motion-reduce:transition-none",
         "disabled:cursor-not-allowed",
         VARIANT_CLASS[variant],
         SIZE_CLASS[size],

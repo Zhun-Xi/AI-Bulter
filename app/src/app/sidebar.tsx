@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import type { LucideIcon } from "lucide-react";
 import app_icon_url from "@/assets/app_icon.png";
 import {
@@ -666,12 +667,18 @@ function SessionGroup({
   onNavigate?: () => void;
   empty_text?: string;
 }) {
+  // 置顶、删除、移文件夹时让行平滑让位，而不是瞬间重排。
+  const [list_ref] = useAutoAnimate<HTMLDivElement>({
+    duration: 180,
+    easing: "ease-out",
+  });
+
   return (
     <div>
       <div className="px-2 pb-1 text-[10.5px] font-medium tracking-wide text-[#6f747c]">
         {title}
       </div>
-      <div className="flex flex-col gap-0.5">
+      <div ref={list_ref} className="flex flex-col gap-0.5">
         {conversations.length === 0 ? (
           <p className="px-2 py-1 text-[12px] text-muted">{empty_text ?? "暂无会话"}</p>
         ) : (
@@ -708,6 +715,12 @@ function FolderGroup({
   on_rename: () => void;
   on_delete: () => void;
 }) {
+  // 文件夹里的会话同样走 FLIP：展开收起与增删都有位置过渡。
+  const [list_ref] = useAutoAnimate<HTMLDivElement>({
+    duration: 180,
+    easing: "ease-out",
+  });
+
   return (
     <div>
       <div className="group flex items-center gap-1 px-2 pb-1">
@@ -754,7 +767,7 @@ function FolderGroup({
       </div>
       {/* 文件夹收起时用高度过渡，会话行不会被瞬间抽走。 */}
       <Collapse open={!collapsed}>
-        <div className="flex flex-col gap-0.5">
+        <div ref={list_ref} className="flex flex-col gap-0.5">
           {conversations.length === 0 ? (
             <p className="px-2 py-1 text-[12px] text-muted">暂无会话</p>
           ) : (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import {
   Archive,
   Brain,
@@ -283,6 +284,11 @@ export function MemoryPage() {
   const [list_error, setListError] = useState<string | null>(null);
   const [is_fallback_search, setFallbackSearch] = useState(false);
   const [list_reload_token, setListReloadToken] = useState(0);
+  // 筛选/归档/删除后让行平滑让位，而不是瞬间重排。
+  const [records_list_ref] = useAutoAnimate<HTMLDivElement>({
+    duration: 180,
+    easing: "ease-out",
+  });
 
   const [selected_id, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
@@ -1486,7 +1492,7 @@ export function MemoryPage() {
                 />
               )
             ) : (
-              <div className="flex min-w-0 flex-col divide-y divide-line/70">
+              <div ref={records_list_ref} className="flex min-w-0 flex-col divide-y divide-line/70">
                 {records.map((record) => (
                   <button
                     key={record.id}

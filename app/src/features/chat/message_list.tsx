@@ -162,19 +162,26 @@ export function MessageList({ model_selection }: MessageListProps) {
 function MessageSkeleton() {
   return (
     <div className="flex flex-col gap-6" aria-label="正在加载会话" role="status">
+      {/* 三块错峰起搏：同一节奏整体闪烁会像「卡住」，错开更像在加载。 */}
       <div className="flex justify-end">
         <div className="h-10 w-2/5 animate-pulse rounded-2xl bg-canvas" />
       </div>
       <div className="flex gap-2.5">
-        <div className="size-6 shrink-0 animate-pulse rounded-full bg-canvas" />
+        <div
+          className="size-6 shrink-0 animate-pulse rounded-full bg-canvas"
+          style={{ animationDelay: "80ms" }}
+        />
         <div className="flex flex-1 flex-col gap-2">
-          <div className="h-4 w-4/5 animate-pulse rounded bg-canvas" />
-          <div className="h-4 w-3/5 animate-pulse rounded bg-canvas" />
-          <div className="h-4 w-2/5 animate-pulse rounded bg-canvas" />
+          <div className="h-4 w-4/5 animate-pulse rounded bg-canvas" style={{ animationDelay: "160ms" }} />
+          <div className="h-4 w-3/5 animate-pulse rounded bg-canvas" style={{ animationDelay: "240ms" }} />
+          <div className="h-4 w-2/5 animate-pulse rounded bg-canvas" style={{ animationDelay: "320ms" }} />
         </div>
       </div>
       <div className="flex justify-end">
-        <div className="h-10 w-1/3 animate-pulse rounded-2xl bg-canvas" />
+        <div
+          className="h-10 w-1/3 animate-pulse rounded-2xl bg-canvas"
+          style={{ animationDelay: "400ms" }}
+        />
       </div>
     </div>
   );

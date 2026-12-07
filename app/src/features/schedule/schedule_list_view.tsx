@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { Bell, CheckSquare, CalendarDays } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { formatRelativeTime } from "@/shared/lib/format_time";
@@ -14,6 +15,11 @@ export interface ScheduleListViewProps {
 
 export function ScheduleListView({ occurrences, on_open, on_toggle }: ScheduleListViewProps) {
   const groups = useMemo(() => group_by_day(occurrences), [occurrences]);
+  // 勾选完成、按类型筛选后让行平滑让位。
+  const [rows_ref] = useAutoAnimate<HTMLDivElement>({
+    duration: 180,
+    easing: "ease-out",
+  });
 
   if (groups.length === 0) {
     return (
@@ -47,7 +53,7 @@ export function ScheduleListView({ occurrences, on_open, on_toggle }: ScheduleLi
             </h2>
             <span className="text-[11px] text-muted">{group.items.length} 项</span>
           </div>
-          <div className="flex flex-col p-1.5">
+          <div ref={rows_ref} className="flex flex-col p-1.5">
             {group.items.map((occurrence) => (
               <OccurrenceRow
                 key={occurrence.occurrenceId}

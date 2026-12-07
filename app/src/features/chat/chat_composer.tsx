@@ -370,6 +370,8 @@ export function ChatComposer({
           className={cn(
             "pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-panel border-2 border-dashed",
             "border-line-strong bg-bg/90 text-fg",
+            // 提示层只是状态反馈：淡入 + 极轻微放大，且不拦截 drop。
+            "animate-in fade-in-0 zoom-in-95 duration-150",
           )}
         >
           <span className="text-[13px] font-medium">松开以添加文件</span>

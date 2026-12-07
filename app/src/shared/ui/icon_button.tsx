@@ -24,7 +24,10 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150",
+        "inline-flex shrink-0 items-center justify-center rounded-control text-muted",
+        "transition-[color,background-color,transform] duration-150",
+        // 按压缩放只给细指针（鼠标）；触控端缩放会连带缩小 44px 热区。
+        "fine:active:scale-[0.94] motion-reduce:transition-none",
         "hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
         variant === "secondary" && "border border-line bg-bg text-fg hover:border-line-strong",
         // 触控环境下的热区不小于 44px；调用点不必再手工补。
