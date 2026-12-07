@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Brain, ChevronRight, FileText, RefreshCw, Wrench } from "lucide-react";
 import type {
@@ -307,6 +307,8 @@ function ReasoningBlock({
   default_open?: boolean;
 }) {
   const [is_open, setOpen] = useState(default_open);
+  /** 用户是否手动干预过：干预后不再被「流式自动展开」覆盖。 */
+  const is_user_controlled = useRef(false);
 
   // 停止时从「生成中」切到「仅思考」需要自动展开，不能让内容藏在折叠区里。
   useEffect(() => {
@@ -315,13 +317,31 @@ function ReasoningBlock({
     }
   }, [default_open]);
 
+  /**
+   * 流式期间自动展开思考区。
+   *
+   * 原来的行为是全程折叠、只露一行「思考中…」——真模型推理要几秒到几十秒，
+   * 用户扫一眼只会看到「AI 没在想过」。展开后能实时看到推理在往下写。
+   * 一旦用户自己点过收起/展开，就不再自动干预。
+   */
+  useEffect(() => {
+    if (is_streaming && !is_user_controlled.current) {
+      setOpen(true);
+    }
+  }, [is_streaming]);
+
+  function handleToggle(): void {
+    is_user_controlled.current = true;
+    setOpen((value) => !value);
+  }
+
   return (
     <div className="w-full overflow-hidden rounded-card border border-line bg-canvas/60">
       <button
         type="button"
         aria-expanded={is_open}
         aria-label={is_open ? "收起思考过程" : "展开思考过程"}
-        onClick={() => setOpen((value) => !value)}
+        onClick={handleToggle}
         className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] text-muted transition-colors hover:text-fg touch:min-h-11"
       >
         <ChevronRight
