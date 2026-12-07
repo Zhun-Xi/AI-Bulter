@@ -29,7 +29,12 @@ export function ScrollArea({ children, className, viewportClassName }: ScrollAre
       </ScrollAreaPrimitive.Viewport>
       <ScrollAreaPrimitive.Scrollbar
         orientation="vertical"
-        className="flex w-2 touch-none select-none p-0.5"
+        className={cn(
+          "flex w-2 touch-none select-none p-0.5",
+          // 滚动条按 Radix 的显示状态渐隐，避免滚动结束瞬间消失。
+          "transition-opacity duration-150",
+          "data-[state=hidden]:opacity-0 data-[state=visible]:opacity-100",
+        )}
       >
         <ScrollAreaPrimitive.Thumb className="flex-1 rounded-full bg-zinc-300" />
       </ScrollAreaPrimitive.Scrollbar>

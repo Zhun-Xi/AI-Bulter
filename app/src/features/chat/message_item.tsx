@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Brain, ChevronDown, ChevronRight, FileText, RefreshCw, Wrench } from "lucide-react";
+import { Brain, ChevronRight, FileText, RefreshCw, Wrench } from "lucide-react";
 import type {
   ConversationNode,
   ToolApprovalDecision,
   ToolApprovalRequest,
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { Collapse } from "@/shared/ui/collapse";
 import { formatGenerationError } from "@/shared/lib/generation_error";
 import { Button } from "@/shared/ui/button";
 import { MarkdownContent } from "@/shared/ui/markdown_content";
@@ -248,30 +249,12 @@ function ToolCallsGroup({
     </>
   );
 
-  if (!expanded) {
-    return (
-      <button
-        type="button"
-        aria-expanded={false}
-        onClick={() => setExpanded(true)}
-        className={cn(
-          "flex items-center gap-1.5 self-start rounded-control border border-line bg-canvas px-2.5 py-1.5",
-          "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
-          "touch:min-h-11",
-        )}
-      >
-        {summary}
-        <ChevronRight size={13} className="shrink-0" />
-      </button>
-    );
-  }
-
   return (
     <div className="flex flex-col gap-1.5">
       <button
         type="button"
-        aria-expanded={true}
-        onClick={() => setExpanded(false)}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
         className={cn(
           "flex items-center gap-1.5 self-start rounded-control border border-line bg-canvas px-2.5 py-1.5",
           "text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg",
@@ -279,26 +262,37 @@ function ToolCallsGroup({
         )}
       >
         {summary}
-        <ChevronDown size={13} className="shrink-0" />
+        <ChevronRight
+          size={13}
+          className={cn(
+            "shrink-0 transition-transform duration-200",
+            expanded && "rotate-90",
+          )}
+        />
       </button>
-      {tool_calls.map((tool_call) => (
-        // data 属性供 MessageList 定位审批卡并滚动到完整可见。
-        <div key={tool_call.id} data-tool-call-id={tool_call.id}>
-          <ToolCallCard
-            tool_call={tool_call}
-            on_resolve_approval={
-              pending_approval?.toolCallId === tool_call.id
-                ? on_resolve_approval
-                : undefined
-            }
-            approval_summary={
-              pending_approval?.toolCallId === tool_call.id
-                ? pending_approval?.summary ?? null
-                : null
-            }
-          />
+      {/* 展开列表高度过渡；流式期间为 0，避免与自动贴底抢时序。 */}
+      <Collapse open={expanded} duration={is_node_streaming ? 0 : 200}>
+        <div className="flex flex-col gap-1.5">
+          {tool_calls.map((tool_call) => (
+            // data 属性供 MessageList 定位审批卡并滚动到完整可见。
+            <div key={tool_call.id} data-tool-call-id={tool_call.id}>
+              <ToolCallCard
+                tool_call={tool_call}
+                on_resolve_approval={
+                  pending_approval?.toolCallId === tool_call.id
+                    ? on_resolve_approval
+                    : undefined
+                }
+                approval_summary={
+                  pending_approval?.toolCallId === tool_call.id
+                    ? pending_approval?.summary ?? null
+                    : null
+                }
+              />
+            </div>
+          ))}
         </div>
-      ))}
+      </Collapse>
     </div>
   );
 }
@@ -340,11 +334,15 @@ function ReasoningBlock({
           <span className="ml-1 inline-block size-1.5 animate-pulse rounded-full bg-muted" />
         ) : null}
       </button>
-      {is_open ? (
+      {/*
+        思考区高度过渡；流式期间时长为 0，避免与消息列表的自动贴底抢时序。
+        内容常挂载，收起时由 Collapse 的 inert 挡住键盘与读屏。
+      */}
+      <Collapse open={is_open} duration={is_streaming ? 0 : 200}>
         <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-t border-line/70 px-2.5 py-2 text-[12.5px] leading-[1.7] text-muted">
           {text}
         </div>
-      ) : null}
+      </Collapse>
     </div>
   );
 }

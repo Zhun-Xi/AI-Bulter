@@ -1309,7 +1309,7 @@ export function MemoryPage() {
         </Collapse>
         </div>
 
-        {pending_cleanups.length > 0 ? (
+        <Collapse open={pending_cleanups.length > 0}>
           <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-panel border border-line bg-canvas p-3 text-[12.5px] text-fg">
             <Info size={15} className="shrink-0" />
             <p className="min-w-0 flex-1">
@@ -1323,7 +1323,7 @@ export function MemoryPage() {
               处理
             </Button>
           </div>
-        ) : null}
+        </Collapse>
 
         <div className="min-w-0 shrink-0 rounded-panel border border-line bg-bg p-4 shadow-card">
           {/*

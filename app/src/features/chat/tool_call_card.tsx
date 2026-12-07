@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
+import { ChevronRight, Wrench } from "lucide-react";
 import type {
   ToolApprovalDecision,
   ToolCallStatus,
@@ -7,6 +7,7 @@ import type {
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
+import { Collapse } from "@/shared/ui/collapse";
 
 const STATUS_LABEL: Record<ToolCallStatus, string> = {
   running: "执行中",
@@ -106,11 +107,13 @@ export function ToolCallCard({
         onClick={() => setExpanded((value) => !value)}
         className="mt-1 flex min-h-11 w-full min-w-0 items-start gap-1 rounded-control py-1 text-left hover:bg-bg"
       >
-        {is_expanded ? (
-          <ChevronDown size={13} className="mt-0.5 shrink-0 text-muted" />
-        ) : (
-          <ChevronRight size={13} className="mt-0.5 shrink-0 text-muted" />
-        )}
+        <ChevronRight
+          size={13}
+          className={cn(
+            "mt-0.5 shrink-0 text-muted transition-transform duration-200",
+            is_expanded && "rotate-90",
+          )}
+        />
         <span
           className={cn(
             "min-w-0 flex-1 text-[12px] leading-relaxed text-muted",
@@ -121,7 +124,7 @@ export function ToolCallCard({
         </span>
       </button>
 
-      {is_expanded ? (
+      <Collapse open={is_expanded}>
         <div className="mt-1 min-w-0 rounded-control bg-bg px-2 py-1.5">
           <p className="text-[10.5px] text-muted">技术详情</p>
           <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-[11px]">
@@ -153,7 +156,7 @@ export function ToolCallCard({
             </div>
           ) : null}
         </div>
-      ) : null}
+      </Collapse>
 
       {tool_call.errorMessage ? (
         <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-danger">

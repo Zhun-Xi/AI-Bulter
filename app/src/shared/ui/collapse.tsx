@@ -6,6 +6,13 @@ export interface CollapseProps {
   open: boolean;
   children: ReactNode;
   className?: string;
+  /**
+   * 过渡时长（ms），默认 200。
+   *
+   * 流式生成期间传 0：消息列表靠 scrollHeight 自动贴底，高度动画会和它抢时序，
+   * 表现为「已经在流式输出、页面却看着没动」。
+   */
+  duration?: number;
 }
 
 /**
@@ -15,14 +22,15 @@ export interface CollapseProps {
  * 且不需要测量 DOM。收起时 `inert` + `aria-hidden`，键盘与读屏都不会进入不可见内容。
  * 系统开启「减少动态效果」时不做过渡。
  */
-export function Collapse({ open, children, className }: CollapseProps) {
+export function Collapse({ open, children, className, duration = 200 }: CollapseProps) {
   return (
     <div
       className={cn(
-        "grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none",
-        open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+        "grid grid-rows-[0fr] transition-[grid-template-rows] ease-out motion-reduce:transition-none",
+        open && "grid-rows-[1fr]",
         className,
       )}
+      style={{ transitionDuration: `${duration}ms` }}
       aria-hidden={!open}
       inert={!open}
     >

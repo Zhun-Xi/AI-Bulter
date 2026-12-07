@@ -22,6 +22,7 @@ import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { PRIMARY_NAV_ENTRIES, type PrimaryNavEntry } from "@/shared/lib/nav_entries";
 import { SETTINGS_NAV_ENTRIES } from "@/shared/lib/settings_entries";
 import { Button } from "@/shared/ui/button";
+import { Collapse } from "@/shared/ui/collapse";
 import { IconButton } from "@/shared/ui/icon_button";
 import { ScrollArea } from "@/shared/ui/scroll_area";
 import { Tooltip } from "@/shared/ui/tooltip";
@@ -461,8 +462,9 @@ export function Sidebar({
                   />
                 </IconButton>
               </div>
-              {is_settings_expanded ? (
-                <div className="mb-1 mt-0.5 flex flex-col gap-0.5 pl-2">
+              {/* 设置子菜单展开：高度过渡，收起时 inert 挡住 Tab 焦点。 */}
+              <Collapse open={is_settings_expanded}>
+                <div className="mb-1 mt-0.5 flex flex-col gap-0.5 pb-1 pl-2">
                   {SETTINGS_NAV_ENTRIES.map((entry) => (
                     <NavEntry
                       key={entry.to}
@@ -474,7 +476,7 @@ export function Sidebar({
                     />
                   ))}
                 </div>
-              ) : null}
+              </Collapse>
             </>
           )}
         </div>
@@ -750,7 +752,8 @@ function FolderGroup({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      {collapsed ? null : (
+      {/* 文件夹收起时用高度过渡，会话行不会被瞬间抽走。 */}
+      <Collapse open={!collapsed}>
         <div className="flex flex-col gap-0.5">
           {conversations.length === 0 ? (
             <p className="px-2 py-1 text-[12px] text-muted">暂无会话</p>
@@ -765,7 +768,7 @@ function FolderGroup({
             ))
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   );
 }
