@@ -149,6 +149,7 @@ export function AppShell() {
         open={embedding_prompt.is_prompt_open}
         on_download={embedding_prompt.handleDownload}
         on_skip={embedding_prompt.handleSkip}
+        on_imported={embedding_prompt.handleImported}
       />
 
       <EmbeddingEnablePrompt

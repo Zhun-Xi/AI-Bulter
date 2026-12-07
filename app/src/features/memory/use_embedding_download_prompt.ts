@@ -175,6 +175,15 @@ export function useEmbeddingDownloadPrompt() {
     startDownload();
   }
 
+  /**
+   * 问询窗里直接导入了模型：关闭询问窗并刷新状态。
+   * 导入函数自身已负责「就绪后自动开启记忆库」，这里只同步界面。
+   */
+  function handleImported(): void {
+    setPromptOpen(false);
+    void refreshState();
+  }
+
   function handleSkip(never_ask_again: boolean): void {
     if (never_ask_again) {
       markEmbeddingPromptDismissed();
@@ -193,6 +202,7 @@ export function useEmbeddingDownloadPrompt() {
     is_enabling,
     handleDownload,
     handleSkip,
+    handleImported,
     enableMemoryServer,
     startDownload,
     dismissBadge: () => setBadgeDismissed(true),

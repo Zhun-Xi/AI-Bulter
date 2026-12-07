@@ -16,7 +16,8 @@ import {
 } from "lucide-react";
 import { PageHeader } from "@/app/page_header";
 import { Collapse } from "@/shared/ui/collapse";
-import { listMcpServers, setMcpServerEnabled } from "@/api/mcp_api";
+import { importMemoryModelFromFile } from "./import_memory_model";
+import { listMcpServers } from "@/api/mcp_api";
 import {
   createMemory,
   deleteMemory,
@@ -25,12 +26,10 @@ import {
   getMemoryEvidenceUsage,
   getMemorySettings,
   getMemoryStats,
-  importMemoryEmbedding,
   listMemories,
   listPendingEvidenceCleanups,
   loadMemoryEmbedding,
   openEvidenceFolder,
-  pickMemoryModelSource,
   saveMemorySettings,
   searchMemories,
   setMemoryStatus,
@@ -745,54 +744,17 @@ export function MemoryPage() {
     }
   }
 
-  /** 导入成功后自动启用内置记忆库；失败只提示，不回滚已导入的模型。 */
-  async function enableBuiltinMemoryServerAfterImport(): Promise<void> {
-    try {
-      const servers = await listMcpServers();
-      const memory_server = servers.find((server) => server.id === "builtin-memory");
-      if (memory_server?.enabled) {
-        return;
-      }
-      await setMcpServerEnabled("builtin-memory", true);
-    } catch (error) {
-      pushToast(
-        readErrorMessage(error, "记忆功能自动开启失败，请到「设置 → MCP」手动开启"),
-        "error",
-      );
-    }
-  }
-
-  /** 从压缩包导入向量模型：离线场景替代下载（例如从电脑拷到手机）。 */
+  /** 从文件导入向量模型：离线场景替代下载（例如从电脑拷到手机）。 */
   async function handleImportEmbedding(kind: MemoryModelSourceKind): Promise<void> {
     if (is_embedding_loading || embedding?.state === "loading") {
       return;
     }
-    let source: string | null = null;
-    try {
-      source = await pickMemoryModelSource(kind);
-    } catch (error) {
-      pushToast(readErrorMessage(error, "打开文件选择器失败"), "error");
-      return;
-    }
-    if (!source) {
-      return;
-    }
     setEmbeddingLoading(true);
     try {
-      const status = await importMemoryEmbedding(source);
-      setEmbedding(status);
-      if (status.state === "ready") {
-        // 导入的目的就是离线用上语义记忆：模型已就绪时顺手把内置记忆库打开，
-        // 否则用户以为「导入成功」却查不到任何记忆。
-        await enableBuiltinMemoryServerAfterImport();
-        pushToast("向量模型已导入并加载完成，记忆功能已开启");
-      } else if (status.state === "failed") {
-        pushToast(status.error ?? "模型文件已导入，但加载失败", "error");
-      } else {
-        pushToast("模型文件已导入");
+      const status = await importMemoryModelFromFile(kind);
+      if (status) {
+        setEmbedding(status);
       }
-    } catch (error) {
-      pushToast(readErrorMessage(error, "导入向量模型失败"), "error");
     } finally {
       setEmbeddingLoading(false);
     }

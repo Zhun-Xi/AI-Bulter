@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { Button } from "@/shared/ui/button";
+import { importMemoryModelFromFile } from "./import_memory_model";
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/shared/ui/dialog";
 
 /** 「不再询问」写入 localStorage 的键；永久记住，重启应用也不弹。 */
@@ -28,6 +30,8 @@ export interface EmbeddingDownloadPromptProps {
   on_download: (never_ask_again: boolean) => void;
   /** 用户选择「暂不」，或直接关闭弹窗。 */
   on_skip: (never_ask_again: boolean) => void;
+  /** 从文件导入成功后回调（模型已就绪并自动开启记忆）。 */
+  on_imported?: () => void;
 }
 
 /**
@@ -40,7 +44,26 @@ export function EmbeddingDownloadPrompt({
   open,
   on_download,
   on_skip,
+  on_imported,
 }: EmbeddingDownloadPromptProps) {
+  const [is_importing, setImporting] = useState(false);
+
+  /** 从 zip / 文件夹导入模型：就地完成，不需要再下载 465MB。 */
+  async function handleImport(kind: "zip" | "folder"): Promise<void> {
+    if (is_importing) {
+      return;
+    }
+    setImporting(true);
+    try {
+      const status = await importMemoryModelFromFile(kind);
+      if (status?.state === "ready") {
+        on_imported?.();
+      }
+    } finally {
+      setImporting(false);
+    }
+  }
+
   return (
     <Dialog
       open={open}
@@ -57,6 +80,34 @@ export function EmbeddingDownloadPrompt({
           description="记忆检索需要它把文字转成向量。约 465MB，下载后完全离线可用。"
         />
 
+        {/*
+          已经用电脑下好模型的人不该再等一次 465MB 下载：
+          这里直接给离线导入入口，导入成功与下载完成走同一条「已就绪」路径。
+        */}
+        <div className="flex flex-col gap-2 rounded-control border border-line bg-canvas p-3">
+          <p className="text-[12px] text-muted">
+            已经有模型文件？可直接导入，无需下载：
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={is_importing}
+              onClick={() => void handleImport("zip")}
+            >
+              {is_importing ? "导入中…" : "从 zip 导入"}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={is_importing}
+              onClick={() => void handleImport("folder")}
+            >
+              从文件夹导入
+            </Button>
+          </div>
+        </div>
+
         <DialogFooter>
           {/* 「不再询问」放左下角，作为一次性的放弃声明，不与主操作并列。 */}
           <button
@@ -66,10 +117,10 @@ export function EmbeddingDownloadPrompt({
           >
             不再询问
           </button>
-          <Button variant="secondary" onClick={() => on_skip(false)}>
+          <Button variant="secondary" disabled={is_importing} onClick={() => on_skip(false)}>
             暂不
           </Button>
-          <Button variant="primary" onClick={() => on_download(false)}>
+          <Button variant="primary" disabled={is_importing} onClick={() => on_download(false)}>
             下载
           </Button>
         </DialogFooter>
