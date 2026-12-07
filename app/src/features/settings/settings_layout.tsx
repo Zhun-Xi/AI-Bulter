@@ -1,9 +1,12 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { PageHeader } from "@/app/page_header";
 import { cn } from "@/shared/lib/cn";
+import { navigateWithTransition } from "@/shared/lib/navigate_with_transition";
 import { SETTINGS_NAV_ENTRIES } from "@/shared/lib/settings_entries";
 
 export function SettingsLayout() {
+  const navigate = useNavigate();
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       <PageHeader title="设置" subtitle="管理模型、人格与集成" />
@@ -18,6 +21,13 @@ export function SettingsLayout() {
             <NavLink
               key={entry.to}
               to={entry.to}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                  return;
+                }
+                event.preventDefault();
+                navigateWithTransition(navigate, entry.to);
+              }}
               className={({ isActive }) =>
                 cn(
                   "flex min-h-9 touch:min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] transition-colors",

@@ -4,6 +4,7 @@ import { ArrowUpRight, GitBranch, Menu } from "lucide-react";
 import type { ConversationSummary } from "@/types/domain";
 import { Button } from "@/shared/ui/button";
 import { IconButton } from "@/shared/ui/icon_button";
+import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { Tooltip } from "@/shared/ui/tooltip";
 import { useAppStore } from "@/stores/app_store";
 import { useSessionStore } from "@/stores/session_store";
@@ -26,6 +27,7 @@ export function ChatHeader({
   is_branch_tree_available,
 }: ChatHeaderProps) {
   const openSidebarOverlay = useAppStore((state) => state.openSidebarOverlay);
+  const is_narrow = useIsNarrow();
   const convertTemp = useSessionStore((state) => state.convertTemp);
   const navigate = useNavigate();
   const [is_converting, setConverting] = useState(false);
@@ -51,7 +53,13 @@ export function ChatHeader({
       </IconButton>
 
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h1 className="truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">
+        <h1
+          className="truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg"
+          // 与侧栏当前会话标题共用同一个 view-transition-name。
+          // 窄屏抽屉里也会带名字，那时页头不参与（避免两个同名节点被浏览器丢弃）；
+          // 宽/中屏侧栏与页头同屏，名字只在这里。
+          data-view-transition-title={conversation && !is_narrow ? "" : undefined}
+        >
           {title}
         </h1>
         {conversation?.isTemp ? (
