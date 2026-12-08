@@ -4,18 +4,21 @@ import { useEffect, useRef } from "react";
  * 起手判定（任意处右滑版）。
  *
  * 手机整屏都能起手，误触代价比「只有左缘」高得多，所以方向锁更严：
- * 横向位移先过 16px，且必须明显大于纵向位移（1.25 倍），才判定为横滑。
+ * 横向位移先过 12px，且必须明显大于纵向位移（1.15 倍），才判定为横滑。
+ * 阈值不宜过大：用户抱怨「很难拉出来」，大部分是起步那一下被卡掉了。
  */
-const HORIZONTAL_SLOP = 16;
-const VERTICAL_DOMINANCE = 1.25;
+const HORIZONTAL_SLOP = 12;
+const VERTICAL_DOMINANCE = 1.15;
 /** 松手吸附：位移取「抽屉宽度 35%」与 88px 的较小值，短抽屉也够得着。 */
 const OPEN_THRESHOLD_RATIO = 0.35;
 const OPEN_THRESHOLD_MAX_PX = 88;
 /** 快速轻扫（px/ms）时忽略位移阈值，直接按方向判定。 */
-const FLING_VELOCITY = 0.35;
+const FLING_VELOCITY = 0.25;
 /**
- * 最左侧这条窄带留给系统返回手势（Android 手势导航的边缘区）。
- * 从这里起手一律不管，避免和「右滑返回」抢。
+ * 无排除带时（三键导航 / 系统拒绝排除），最左侧这条窄带留给系统返回手势。
+ *
+ * 有排除带时不再做这个守卫：排除带本身就是为了把这段区域从系统手势里要回来，
+ * 再挡一刀等于白排除——这正是之前「几乎拉不出来」的直接原因。
  */
 const SYSTEM_EDGE_GUARD_PX = 24;
 
@@ -145,17 +148,17 @@ export function useSwipeDrawer({
       if (latest.current.is_open) {
         return;
       }
-      // 最左缘让给系统返回手势。
-      if (event.clientX <= SYSTEM_EDGE_GUARD_PX) {
-        return;
-      }
-      // 有系统手势排除带时只在这条带内起手：带外横滑会被 SystemUI 抢走，
+      // 有排除带时只在这条带内起手：带外横滑会被 SystemUI 抢走，
       // 表现为「拖到一半抽屉消失」，不如干脆不接管。
       const band = readSwipeBand();
-      if (band && band.top >= 0) {
+      const has_band = band !== null && band.top >= 0;
+      if (has_band) {
         if (event.clientY < band.top || event.clientY > band.bottom) {
           return;
         }
+      } else if (event.clientX <= SYSTEM_EDGE_GUARD_PX) {
+        // 没有排除带（三键导航等）时，最左缘留给系统返回手势。
+        return;
       }
       // 输入框、可选文本区域里不能起手：那些地方横滑是在拖选文本。
       const target = event.target;

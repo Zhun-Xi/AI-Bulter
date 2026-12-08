@@ -3,7 +3,12 @@ import { Bell } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { useBreakpoint } from "@/shared/lib/use_breakpoint";
 import type { ScheduleOccurrence } from "@/types/domain";
-import { SCHEDULE_KIND_STYLES, format_clock, weekday_label } from "./schedule_format";
+import {
+  SCHEDULE_KIND_STYLES,
+  describe_time_of_span,
+  format_clock,
+  weekday_label,
+} from "./schedule_format";
 
 const START_HOUR = 0;
 const END_HOUR = 24;
@@ -74,7 +79,7 @@ export function ScheduleTimelineView({
     // 仅在进入页面、换天或横竖屏切换时滚动，用户手动翻动后不再打扰。
   }, [date, is_narrow]);
 
-  const { blocks, markers } = useMemo(
+  const { blocks, markers, cross_day } = useMemo(
     () => layout_occurrences(occurrences, day_start, day_end),
     [occurrences, day_start, day_end],
   );
@@ -95,6 +100,7 @@ export function ScheduleTimelineView({
             on_open={on_open}
             on_toggle={on_toggle}
           />
+          <CrossDayTodoList items={cross_day} on_open={on_open} on_toggle={on_toggle} />
         </div>
       </section>
     );
@@ -178,6 +184,11 @@ export function ScheduleTimelineView({
             ) : null}
           </div>
         </div>
+        {cross_day.length > 0 ? (
+          <div className="border-t border-line/70 px-3 pb-3 md:px-4 md:pb-4">
+            <CrossDayTodoList items={cross_day} on_open={on_open} on_toggle={on_toggle} />
+          </div>
+        ) : null}
       </div>
     </section>
   );
@@ -197,27 +208,48 @@ function TimelineHeader({ title, subtitle }: { title: string; subtitle: string }
 /**
  * 区间图着色：把时间重叠的条目分到不同列。
  * 事件/待办窗口进入 blocks；提醒进入 markers（点标记）。
+ *
+ * 跨天的**待办**不参与时间线布局：它的开始和结束分属两天，
+ * 按当天裁剪后会变成一条占满全天的大块，既挡视线又几乎没有信息量。
+ * 这类条目收集到 `cross_day`，由时间线下方单独列成清单。
+ * 跨天事件仍按原样裁剪显示（事件本身有明确起止，整段可见有意义）。
  */
 function layout_occurrences(
   occurrences: ScheduleOccurrence[],
   day_start: number,
   day_end: number,
-): { blocks: BlockItem[]; markers: MarkerItem[] } {
+): { blocks: BlockItem[]; markers: MarkerItem[]; cross_day: ScheduleOccurrence[] } {
   const blocks: BlockItem[] = [];
   const reminders: ScheduleOccurrence[] = [];
+  const cross_day: ScheduleOccurrence[] = [];
 
   for (const occurrence of occurrences) {
-    const start = Math.max(occurrence.startAt, day_start);
-    const raw_end = occurrence.endAt ?? day_end;
-    const end = Math.min(raw_end, day_end);
-    if (start >= end && occurrence.kind !== "reminder") {
-      continue;
-    }
     if (occurrence.kind === "reminder") {
       if (occurrence.startAt < day_start || occurrence.startAt > day_end) {
         continue;
       }
       reminders.push(occurrence);
+      continue;
+    }
+
+    // 跨天待办：开始早于今天、或结束晚于今天结束时刻，都算跨天。
+    const is_cross_day =
+      occurrence.kind === "todo" &&
+      (occurrence.startAt < day_start || (occurrence.endAt ?? day_start) > day_end);
+    if (is_cross_day) {
+      // 只在该待办覆盖今天时才列出：开始不晚于今天结束、且结束不早于今天开始。
+      const covers_today =
+        occurrence.startAt <= day_end && (occurrence.endAt ?? day_end) >= day_start;
+      if (covers_today) {
+        cross_day.push(occurrence);
+      }
+      continue;
+    }
+
+    const start = Math.max(occurrence.startAt, day_start);
+    const raw_end = occurrence.endAt ?? day_end;
+    const end = Math.min(raw_end, day_end);
+    if (start >= end) {
       continue;
     }
     const top = ((start - day_start) / 86_400_000) * 24 * HOUR_HEIGHT_PX;
@@ -233,7 +265,8 @@ function layout_occurrences(
 
   assign_columns(blocks);
   const markers = assign_marker_columns(reminders, day_start);
-  return { blocks, markers };
+  cross_day.sort((left, right) => left.startAt - right.startAt);
+  return { blocks, markers, cross_day };
 }
 
 /** 贪心分列：按开始时间排序，重叠的依次放进新列。 */
@@ -402,7 +435,7 @@ function ScheduleBlockCard({
   const style = SCHEDULE_KIND_STYLES[occurrence.kind];
   const is_done = occurrence.status === "done";
   const is_overdue = occurrence.status === "overdue";
-  const time_text = describe_time(occurrence);
+  const time_text = describe_time_of_span(occurrence);
 
   return (
     <div
@@ -474,6 +507,110 @@ function ScheduleBlockCard({
   );
 }
 
+/**
+ * 跨天待办清单：时间线下方的独立区块。
+ *
+ * 跨天待办的起止分属两天，画进小时网格只会变成占满全天的大块；
+ * 这里用普通清单展示「哪天到哪天」，信息更完整也更省地方。
+ */
+function CrossDayTodoList({
+  items,
+  on_open,
+  on_toggle,
+}: {
+  items: ScheduleOccurrence[];
+  on_open: (occurrence: ScheduleOccurrence) => void;
+  on_toggle: (occurrence: ScheduleOccurrence) => void;
+}) {
+  if (items.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex flex-col gap-2 px-3 pb-3 pt-3 md:px-4 md:pb-4">
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-[13px] font-medium tracking-[-0.01em] text-fg">跨天待办</h3>
+        <span className="text-[11px] text-muted">{items.length} 项 · 不在小时线上</span>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        {items.map((occurrence) => {
+          const style = SCHEDULE_KIND_STYLES[occurrence.kind];
+          const is_done = occurrence.status === "done";
+          const is_overdue = occurrence.status === "overdue";
+          return (
+            <div
+              key={occurrence.occurrenceId}
+              role="button"
+              tabIndex={0}
+              onClick={() => on_open(occurrence)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  on_open(occurrence);
+                }
+              }}
+              className={cn(
+                "relative flex min-w-0 cursor-pointer items-start gap-2 rounded-card border bg-canvas/60 py-2 pl-3.5 pr-2.5",
+                "transition-[border-color,background-color] hover:border-line-strong hover:bg-canvas",
+                is_overdue ? "border-danger/40" : "border-line",
+                is_done && "opacity-60",
+              )}
+            >
+              <span className={cn("absolute inset-y-0 left-0 w-[3px]", style.bar_class)} />
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-full border px-2 text-[10.5px] leading-5",
+                      style.tag_class,
+                    )}
+                  >
+                    {style.label}
+                  </span>
+                  <span
+                    className={cn(
+                      "truncate text-[12px] font-medium",
+                      is_done ? "text-muted line-through" : "text-fg",
+                    )}
+                  >
+                    {occurrence.title}
+                  </span>
+                </div>
+                <p
+                  className={cn(
+                    "mt-0.5 text-[11px] leading-snug break-words",
+                    is_overdue ? "text-danger" : "text-muted",
+                  )}
+                >
+                  {describe_time_of_span(occurrence)}
+                  {occurrence.subtasksTotal > 0
+                    ? ` · 子任务 ${occurrence.subtasksDone}/${occurrence.subtasksTotal}`
+                    : ""}
+                  {occurrence.isRecurring ? " · 重复" : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={is_done ? "标记未完成" : "标记完成"}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  on_toggle(occurrence);
+                }}
+                className={cn(
+                  "touch-target mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px]",
+                  is_done
+                    ? "border-line-strong bg-fg text-bg"
+                    : "border-line hover:border-line-strong",
+                )}
+              >
+                {is_done ? "✓" : ""}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /** 时间轴上的提醒点标记。 */
 function ReminderMarker({
   occurrence,
@@ -513,18 +650,3 @@ function ReminderMarker({
   );
 }
 
-function describe_time(occurrence: ScheduleOccurrence): string {
-  const start = format_clock(occurrence.startAt);
-  if (occurrence.kind === "reminder") {
-    return start;
-  }
-  if (occurrence.endAt === null) {
-    return `${start} 起 · 无截止`;
-  }
-  const end_date = new Date(occurrence.endAt);
-  const start_date = new Date(occurrence.startAt);
-  const same_day = start_date.toDateString() === end_date.toDateString();
-  return same_day
-    ? `${start}–${format_clock(occurrence.endAt)}`
-    : `${start} – ${end_date.getMonth() + 1}/${end_date.getDate()} ${format_clock(occurrence.endAt)}`;
-}

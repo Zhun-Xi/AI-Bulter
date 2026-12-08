@@ -149,13 +149,24 @@ class MainActivity : TauriActivity() {
             }
             val density = resources.displayMetrics.density
             val edge_px = (SWIPE_EXCLUSION_EDGE_DP * density).toInt().coerceAtLeast(1)
-            // 排除带高度：AOSP 对每条边可排除的高度有上限，这里按 200dp 取（常见实现口径），
-            // 再与视口 60% 取较小值，避免小窗/横屏时过高。系统超限部分会自动忽略，不会报错。
+            // 排除带高度：AOSP 对每条边的可排除**高度**有上限（约 200dp），宽度没有类似限制。
+            // 所以把整条竖带做宽、只受高度约束：宽度给到 40dp，手指不必贴着屏幕边缘起手。
             val limit_px = (SYSTEM_GESTURE_EXCLUSION_LIMIT_DP * density).toInt()
-            val band_height = minOf(limit_px, (height * 0.6f).toInt()).coerceAtLeast(edge_px)
-            val band_top = ((height - band_height) / 2).coerceAtLeast(0)
+            // 尽量用满上限，同时避开状态栏与底部手势条（各留 8dp 余量）。
+            val safe_top_px = (8 * density).toInt()
+            val safe_bottom_px = (8 * density).toInt()
+            val usable_height = (height - safe_top_px - safe_bottom_px).coerceAtLeast(edge_px)
+            val band_height = minOf(limit_px, usable_height).coerceAtLeast(edge_px)
+            // 纵向居中：让用户在屏幕中部随手一划就能拉出来，而不是只能从某个固定高度起手。
+            val band_top = (safe_top_px + (usable_height - band_height) / 2).coerceAtLeast(0)
             val rect = Rect(0, band_top, edge_px, band_top + band_height)
+            // 同时挂到根容器与 WebView：部分设备只认「直接接收触摸的 View」上的排除区，
+            // WebView 内部有独立触摸层，单独设置可能不生效。
             ViewCompat.setSystemGestureExclusionRects(webView, listOf(rect))
+            val content_root = findViewById<View>(android.R.id.content)
+            if (content_root != null) {
+                ViewCompat.setSystemGestureExclusionRects(content_root, listOf(rect))
+            }
             // 把这条带的 CSS 像素范围告诉网页，前端只在这里启用右滑。
             safe_area_bridge.swipe_band_top_css_px = band_top / density
             safe_area_bridge.swipe_band_bottom_css_px = (band_top + band_height) / density
@@ -538,8 +549,14 @@ class MainActivity : TauriActivity() {
         const val ATTACHMENT_KEEP_MS = 7L * 24 * 60 * 60 * 1000
         /** 与后端 MAX_MEDIA_BYTES 一致：单文件 20 MB。 */
         const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
-        /** 右滑排除带的左缘宽度（dp）；24dp 足够起手，又不会明显挤压系统返回区。 */
-        const val SWIPE_EXCLUSION_EDGE_DP = 24f
+        /**
+         * 排除带的左缘宽度（dp）。
+         *
+         * 系统只限制每条边可排除的**高度**（约 200dp），宽度可以放宽；
+         * 24dp 太窄，手指很难落在里面，是「右滑拉不出抽屉」的主因之一。
+         * 40dp 在常见手机上约等于一个指腹宽度。
+         */
+        const val SWIPE_EXCLUSION_EDGE_DP = 40f
         /** 系统对每条边可排除高度的常见上限（dp）；超过部分由系统静默忽略。 */
         const val SYSTEM_GESTURE_EXCLUSION_LIMIT_DP = 200f
     }

@@ -142,17 +142,27 @@ export function SchedulePage() {
            */}
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <span className="text-[12px] text-muted max-md:hidden">视图</span>
-            {VIEW_OPTIONS.map((option) => (
-              <Button
-                key={option.value}
-                size="sm"
-                variant={view === option.value ? "primary" : "secondary"}
-                onClick={() => setView(option.value)}
-              >
-                <option.icon size={14} />
-                {option.label}
-              </Button>
-            ))}
+            {VIEW_OPTIONS.map((option) => {
+              const is_current = view === option.value;
+              return (
+                <Button
+                  key={option.value}
+                  size="sm"
+                  // primary/secondary 视觉一致，光靠变体区分不出当前视图，
+                  // 这里显式给非当前项压暗：当前项深边框 + 深字，另一项灰字灰边。
+                  className={cn(
+                    is_current
+                      ? "border-fg/40 bg-bg font-medium text-fg"
+                      : "border-line bg-transparent text-muted hover:border-line-strong hover:text-fg",
+                  )}
+                  aria-pressed={is_current}
+                  onClick={() => setView(option.value)}
+                >
+                  <option.icon size={14} />
+                  {option.label}
+                </Button>
+              );
+            })}
             <div className="flex items-center gap-2 max-md:hidden">
               {(
                 [

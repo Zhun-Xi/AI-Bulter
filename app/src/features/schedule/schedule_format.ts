@@ -147,7 +147,13 @@ export function describe_trigger(spec: TriggerSpec | null): string {
   }
 }
 
-/** 列表/时间轴共用的一次日程时间描述。 */
+/**
+ * 列表/时间轴共用的一次日程时间描述。
+ *
+ * 同一天只显示「HH:MM–HH:MM」；跨天必须把**两端**的日期都带上——
+ * 原来只给结束侧补日期，开始侧仍只有时分，用户看到「08:00 – 12/31 23:59」
+ * 无法判断这是哪天开始的。
+ */
 export function describe_time_of_span(occurrence: {
   kind: ScheduleKind;
   startAt: number;
@@ -162,10 +168,20 @@ export function describe_time_of_span(occurrence: {
   }
   const end_date = new Date(occurrence.endAt);
   const start_date = new Date(occurrence.startAt);
-  const same_day = start_date.toDateString() === end_date.toDateString();
-  return same_day
-    ? `${start}–${format_clock(occurrence.endAt)}`
-    : `${start} – ${end_date.getMonth() + 1}/${end_date.getDate()} ${format_clock(occurrence.endAt)}`;
+  const same_day =
+    start_date.getFullYear() === end_date.getFullYear() &&
+    start_date.getMonth() === end_date.getMonth() &&
+    start_date.getDate() === end_date.getDate();
+  if (same_day) {
+    return `${start}–${format_clock(occurrence.endAt)}`;
+  }
+  // 跨天：两端都补日期；跨年时补全到年份，避免 12/31 → 1/1 被读错。
+  const same_year = start_date.getFullYear() === end_date.getFullYear();
+  const date_label = (date: Date): string =>
+    same_year
+      ? `${date.getMonth() + 1}/${date.getDate()}`
+      : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+  return `${date_label(start_date)} ${start} – ${date_label(end_date)} ${format_clock(occurrence.endAt)}`;
 }
 
 /** 触发日期段的选项列表。 */
