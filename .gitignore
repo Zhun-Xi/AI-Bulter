@@ -65,3 +65,20 @@ _qa_evidence_*/
 
 # Agent 本地计划缓存
 .zcode/
+
+# 验收/复测证据与临时脚本（可重新生成，不入库）
+_wf_evidence/
+_uats2_evidence/
+_v3cmp_result*
+_checkprompt.py
+
+# 本地 bug 记录与缺陷报告
+暂放bug/
+静态代码分析缺陷报告.md
+
+# AI IDE 计划文档与本地设置
+.trae/
+.arts/
+
+# 图标设计原型与探索稿（本地设计资产，不入库）
+prototypes/
