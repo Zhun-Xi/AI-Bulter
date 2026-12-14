@@ -54,6 +54,9 @@ zip = { version = "9.8", default-features = false, features = ["deflate-flate2"]
 # UniGB-UTF16-H）会直接 panic，且无法还原中文文本。
 hayro = "0.9"
 tempfile = "3"
+# 纯文本解码：UTF-8 失败时用 GB18030 兜底，避免中文 .txt/.log/.csv 乱码。
+# 该 crate 已由 calamine 与 zip 传递引入，显式声明是为了把它固定为直接依赖。
+encoding_rs = "0.8"
 
 # 本地跨端向量模型：只启用 ONNX CPU 推理与 rustls TLS，关闭图像/GPU 等无关特性。
 # 不使用 hf-hub：模型文件由 memory::embedder 通过 reqwest 自行下载，规避镜像 HEAD/Content-Range 兼容问题。

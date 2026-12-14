@@ -62,6 +62,8 @@ pub struct AgentModel {
     pub reasoning: Option<ReasoningParams>,
     /// 用户追加的请求体字段；已排除保留键。
     pub extra_params: serde_json::Map<String, serde_json::Value>,
+    /// 该模型是否接受图片输入；决定文档内嵌图片内联还是降级为文本说明。
+    pub allows_image: bool,
 }
 
 pub struct AgentRun<'a> {
@@ -353,6 +355,12 @@ async fn drive_agent(
         .iter()
         .any(|definition| definition.server_id == crate::memory::BUILTIN_MEMORY_SERVER_ID);
     let recall_block = load_recall_block(state, &memory_context).await;
+    // 媒体能力在一次运行内不变：先算好，避免每轮装配都查库。
+    let media_capability = if model.allows_image {
+        crate::llm::prompt_builder::MediaCapability::FULL
+    } else {
+        crate::llm::prompt_builder::MediaCapability::TEXT_ONLY
+    };
     let mut assembled = match compaction::assemble_context(
         provider,
         model,
@@ -363,6 +371,7 @@ async fn drive_agent(
         false,
         recall_block.as_deref(),
         memory_enabled,
+        media_capability,
     )
     .await
     {
@@ -433,6 +442,7 @@ async fn drive_agent(
                         true,
                         recall_block.as_deref(),
                         memory_enabled,
+                        media_capability,
                     )
                     .await
                     {
@@ -1341,6 +1351,7 @@ mod tests {
             model_config_id: "cfg-test".to_string(),
             reasoning: None,
             extra_params: Default::default(),
+            allows_image: true,
         }
     }
 
@@ -1608,6 +1619,7 @@ mod tests {
                 model_config_id: "cfg-test".to_string(),
                 reasoning: None,
                 extra_params: Default::default(),
+                allows_image: true,
             },
             cancel,
             sink,
@@ -2298,6 +2310,7 @@ mod tests {
                 model_config_id: "cfg-test".to_string(),
                 reasoning: None,
                 extra_params: Default::default(),
+                allows_image: true,
             },
             cancel,
             sink: &sink,
@@ -2414,6 +2427,7 @@ mod tests {
                 model_config_id: "cfg-test".to_string(),
                 reasoning: None,
                 extra_params: Default::default(),
+                allows_image: true,
             },
             cancel,
             sink: &sink,

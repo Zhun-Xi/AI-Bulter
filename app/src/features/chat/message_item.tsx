@@ -150,16 +150,29 @@ export function MessageItem({
               is_user && "justify-end",
             )}
           >
-            {node.attachments.map((attachment, index) => (
-              <span
-                key={`${attachment.name}-${index}`}
-                title={`${attachment.name} · ${attachment.text.length} 字`}
-                className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-[11.5px] text-muted"
-              >
-                <FileText size={12} className="shrink-0" />
-                <span className="truncate">{attachment.name}</span>
-              </span>
-            ))}
+            {node.attachments.map((attachment, index) => {
+              const image_count = attachment.images?.length ?? 0;
+              // 图片附件没有字符数，标题不能一律写「0 字」。
+              const title =
+                attachment.kind === "image" || attachment.kind === "video"
+                  ? `${attachment.name} · ${attachment.kind === "video" ? "视频" : "图片"}`
+                  : `${attachment.name} · ${attachment.text.length} 字${
+                      image_count > 0 ? ` · 含 ${image_count} 张图片` : ""
+                    }`;
+              return (
+                <span
+                  key={`${attachment.name}-${index}`}
+                  title={title}
+                  className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-[11.5px] text-muted"
+                >
+                  <FileText size={12} className="shrink-0" />
+                  <span className="truncate">{attachment.name}</span>
+                  {image_count > 0 ? (
+                    <span className="shrink-0 text-[10.5px]">图片 × {image_count}</span>
+                  ) : null}
+                </span>
+              );
+            })}
           </div>
         ) : null}
 

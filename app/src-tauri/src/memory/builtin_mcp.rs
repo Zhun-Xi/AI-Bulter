@@ -926,6 +926,7 @@ mod tests {
             source_path: Some(source_path.to_string_lossy().into_owned()),
             kind: "text".into(),
             mime_type: None,
+            images: Vec::new(),
         }];
 
         let added = execute(
@@ -973,6 +974,7 @@ mod tests {
             source_path: None,
             kind: "text".into(),
             mime_type: None,
+            images: Vec::new(),
         }];
 
         let added = execute(

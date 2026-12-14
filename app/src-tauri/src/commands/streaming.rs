@@ -33,6 +33,8 @@ struct ActiveModel {
     context_window: i64,
     reasoning: Option<ReasoningParams>,
     extra_params: serde_json::Map<String, serde_json::Value>,
+    /// 该模型是否声明支持图片输入；决定文档内嵌图片内联还是降级。
+    allows_image: bool,
 }
 
 fn resolve_active_model(
@@ -98,6 +100,10 @@ fn resolve_active_model(
         .secrets
         .get_api_key(&config.id)?
         .ok_or(AppError::NotConfigured)?;
+    // 图片能力在解析阶段一次定下，避免装配/校验两处各自查库导致口径漂移。
+    let allows_image = setting
+        .map(|setting| setting.input_types.iter().any(|item| item == "image"))
+        .unwrap_or(false);
     let extra_params = crate::llm::extra_params::build_body_params(&config.extra_params);
     Ok(ActiveModel {
         id: config.id,
@@ -110,6 +116,7 @@ fn resolve_active_model(
         context_window,
         reasoning,
         extra_params,
+        allows_image,
     })
 }
 
@@ -117,6 +124,10 @@ fn resolve_active_model(
 ///
 /// 规则：文档附件要求 `text` 或 `pdf`（`.pdf` 需要 `pdf`）；图片要求 `image`；
 /// 视频要求 `video`。模型没有声明任何输入类型时按「只支持文本」处理。
+///
+/// **文档内嵌图片不参与拒绝**：文档本身按 `text` 放行，图片在装配阶段按模型能力
+/// 降级为文本说明（对齐 ZCode 的 `projectMessagesForInputFormat`）。理由是用户选的是
+/// 「一份文档」，不该因为文档里恰好带图就整份发不出去。
 fn validate_attachments_against_model(
     state: &AppState,
     model: &ActiveModel,
@@ -174,6 +185,7 @@ impl ActiveModel {
             model_config_id: self.id,
             reasoning: self.reasoning,
             extra_params: self.extra_params,
+            allows_image: self.allows_image,
         }
     }
 }
@@ -293,9 +305,14 @@ pub async fn send_message(
     result
 }
 
-/// 单条消息最多携带的附件数量与提取文本总字符上限。
+/// 单条消息最多携带的附件数量、提取文本总字符上限与媒体总字节上限。
 const MAX_ATTACHMENTS: usize = 10;
 const MAX_ATTACHMENT_TOTAL_CHARS: usize = 400_000;
+/// 单条消息携带的全部媒体（独立图片/视频 + 文档内嵌图片）编码前的字节上限。
+///
+/// 取 32MB：比 ZCode 的 40MiB 保守，给正文和工具结果留出余量；
+/// 超出后 base64 体积会翻到 43MB 以上，很多网关会直接拒收。
+const MAX_ATTACHMENT_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 
 fn normalize_attachments(
     attachments: Option<Vec<ConversationAttachment>>,
@@ -306,7 +323,11 @@ fn normalize_attachments(
         .filter_map(|mut attachment| {
             attachment.name = attachment.name.trim().to_string();
             attachment.text = attachment.text.trim().to_string();
-            if attachment.name.is_empty() && attachment.text.is_empty() {
+            // 纯图文档（扫描件）文本为空但有内嵌图片，不能因此被丢弃。
+            if attachment.name.is_empty()
+                && attachment.text.is_empty()
+                && attachment.images.is_empty()
+            {
                 return None;
             }
             if attachment.name.is_empty() {
@@ -327,6 +348,19 @@ fn normalize_attachments(
     if total_chars > MAX_ATTACHMENT_TOTAL_CHARS {
         return Err(AppError::InvalidInput(format!(
             "附件文本总长度不能超过 {MAX_ATTACHMENT_TOTAL_CHARS} 字"
+        )));
+    }
+    // 图片没有字符数概念，只能按字节兜住：10 张 20MB 的内嵌图会拼出 200MB 请求体。
+    // 独立图片/视频附件的体积由单文件 20MB 上限约束，这里只统计内嵌图片。
+    let total_media_bytes: u64 = normalized
+        .iter()
+        .flat_map(|attachment| attachment.images.iter())
+        .map(|image| image.size_bytes)
+        .sum();
+    if total_media_bytes > MAX_ATTACHMENT_MEDIA_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "附件图片合计超过 {} MB 上限，请减少附件或压缩图片后重试",
+            MAX_ATTACHMENT_MEDIA_BYTES / 1024 / 1024
         )));
     }
     Ok(normalized)

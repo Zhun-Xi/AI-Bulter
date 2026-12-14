@@ -181,6 +181,33 @@ pub struct ConversationAttachment {
     /// 图片/视频的 MIME；文档为 `None`。
     #[serde(default)]
     pub mime_type: Option<String>,
+    /// 文档内嵌图片；仅在文档附件上非空，图片/视频附件与旧数据均为空。
+    #[serde(default)]
+    pub images: Vec<ConversationAttachmentImage>,
+}
+
+/// 从文档里提取出来的一张内嵌图片。
+///
+/// 这类图片没有独立的用户文件，必须由后端按内容寻址落盘后再引用；
+/// `stored_path` 指向的是派生副本，删除后可由原文档重新提取。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationAttachmentImage {
+    /// 展示名，如 `page-2.png` / `image3.png`（取自压缩包内路径末段）。
+    pub name: String,
+    pub mime_type: String,
+    /// 所属 section 序号：PPT 为幻灯片序号、PDF 为页码；Word/Excel 无法归属时为 `None`。
+    #[serde(default)]
+    pub section_index: Option<usize>,
+    /// 所属 section 的展示标签（如「第 2 页」「幻灯片 2」）。
+    ///
+    /// 落盘时就记录下来：附件只持久化拼接后的整段正文，装配阶段已拿不到分段标题，
+    /// 缺了它就无法在提示词里说明图片属于哪一页。
+    #[serde(default)]
+    pub section_label: Option<String>,
+    /// 落盘后的绝对路径（`<数据目录>/raw/attachments/<sha256>.<ext>`）。
+    pub stored_path: String,
+    pub size_bytes: u64,
 }
 
 /// 旧数据没有 `kind` 字段，一律按文本附件处理。
@@ -477,6 +504,47 @@ mod tests {
         assert_eq!(value["origin"], "edited_copy");
         assert_eq!(value["role"], "assistant");
         assert!(value.get("generationMeta").is_none());
+    }
+
+    #[test]
+    fn attachment_without_images_field_still_deserializes() {
+        // 旧节点 JSON 没有 images 字段：必须能按空列表读取，否则历史会话打不开。
+        let raw = r#"{"name":"a.docx","text":"正文","sourcePath":null,"kind":"text","mimeType":null}"#;
+        let attachment: ConversationAttachment =
+            serde_json::from_str(raw).expect("旧附件应可反序列化");
+        assert!(attachment.images.is_empty());
+        assert_eq!(attachment.name, "a.docx");
+        assert_eq!(attachment.kind, "text");
+    }
+
+    #[test]
+    fn attachment_with_images_round_trips() {
+        let attachment = ConversationAttachment {
+            name: "报告.pdf".into(),
+            text: "正文".into(),
+            source_path: None,
+            kind: "text".into(),
+            mime_type: None,
+            images: vec![ConversationAttachmentImage {
+                name: "page-1.png".into(),
+                mime_type: "image/png".into(),
+                section_index: Some(0),
+                section_label: Some("第 1 页".into()),
+                stored_path: "/data/raw/attachments/abc.png".into(),
+                size_bytes: 1024,
+            }],
+        };
+        let value = serde_json::to_value(&attachment).expect("序列化失败");
+        // 前端按 camelCase 读取，字段名必须对齐。
+        assert_eq!(value["images"][0]["mimeType"], "image/png");
+        assert_eq!(value["images"][0]["sectionIndex"], 0);
+        assert_eq!(value["images"][0]["sectionLabel"], "第 1 页");
+        assert_eq!(value["images"][0]["storedPath"], "/data/raw/attachments/abc.png");
+        assert_eq!(value["images"][0]["sizeBytes"], 1024);
+
+        let restored: ConversationAttachment =
+            serde_json::from_value(value).expect("反序列化失败");
+        assert_eq!(restored, attachment);
     }
 
     #[test]

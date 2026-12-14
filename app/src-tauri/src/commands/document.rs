@@ -3,14 +3,26 @@
 use std::path::Path;
 
 use serde::Serialize;
+use tauri::State;
 
 use crate::error::{AppError, AppResult};
-use crate::ingest::document::{DocumentTextSection, extract_document};
+use crate::ingest::document::{DocumentImage, DocumentTextSection, extract_document};
+use crate::memory::hash::sha256_hex_bytes;
+use crate::AppState;
 
 /// 单个附件允许发送的最大字符数；超出部分截断并提示。
 pub const MAX_ATTACHMENT_CHARS: usize = 120_000;
 /// 图片/视频附件允许的最大字节数（20 MB）；超出直接拒绝，避免请求体过大。
 pub const MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
+/// 单个文档附件最多带出的内嵌图片数；超出按 section 归属优先保留。
+pub const MAX_DOC_IMAGES: usize = 10;
+/// 文档内嵌图片的落盘目录（相对数据目录）。
+const ATTACHMENT_IMAGE_DIR: &str = "raw/attachments";
+/// 多模态模型普遍接受的图片 MIME 白名单。
+///
+/// 提取层会把 emf/wmf/svg/tiff/bmp 也识别成图片，但这些格式主流视觉模型不接受，
+/// 送到请求体只会让厂商报错，因此在这里收敛掉。
+const SENDABLE_IMAGE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +38,21 @@ pub struct UploadedDocument {
     pub mime_type: Option<String>,
     /// 图片/视频的 base64 载荷；文档为 `None`。不落库，仅随本次请求发送。
     pub data_base64: Option<String>,
+    /// 文档内嵌图片；图片/视频附件与纯文本文件为空。
+    pub images: Vec<UploadedImage>,
+}
+
+/// 文档内嵌图片的元信息；载体本身已落盘，前端只拿路径。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadedImage {
+    pub name: String,
+    pub mime_type: String,
+    pub section_index: Option<usize>,
+    /// segment 展示标签（「第 2 页」「幻灯片 2」）；装配提示词时用它说明图片归属。
+    pub section_label: Option<String>,
+    pub stored_path: String,
+    pub size_bytes: u64,
 }
 
 /// 按扩展名推断媒体类别与 MIME；不是媒体时返回 `None`。
@@ -81,18 +108,26 @@ fn strip_uuid_prefix(name: &str) -> &str {
 }
 
 #[tauri::command]
-pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocument> {
-    reject_android_uri(&path)?;
-    let media = media_info(Path::new(&path));
-    let name = Path::new(&path)
+pub async fn extract_document_for_upload(
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<UploadedDocument> {
+    extract_document_core(&state.data_dir, &path).await
+}
+
+/// 命令的实际实现；与 `State` 解耦，便于单元测试直接注入数据目录。
+pub(crate) async fn extract_document_core(data_dir: &Path, path: &str) -> AppResult<UploadedDocument> {
+    reject_android_uri(path)?;
+    let media = media_info(Path::new(path));
+    let name = Path::new(path)
         .file_name()
         .and_then(|value| value.to_str())
         .map(strip_uuid_prefix)
         .map(str::to_string)
-        .unwrap_or_else(|| path.clone());
+        .unwrap_or_else(|| path.to_string());
     // 图片/视频不做文本提取，直接读字节交给前端，发送时再编码进多模态消息体。
     if let Some((kind, mime_type)) = media {
-        let metadata = tokio::fs::metadata(&path)
+        let metadata = tokio::fs::metadata(path)
             .await
             .map_err(|err| AppError::Document(format!("无法读取文件信息（{path}）: {err}")))?;
         if !metadata.is_file() {
@@ -105,10 +140,10 @@ pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocu
                 MAX_MEDIA_BYTES / 1024 / 1024
             )));
         }
-        let bytes = tokio::fs::read(&path)
+        let bytes = tokio::fs::read(path)
             .await
             .map_err(|err| AppError::Document(format!("读取文件失败（{path}）: {err}")))?;
-        let source_path = std::path::absolute(Path::new(&path))
+        let source_path = std::path::absolute(Path::new(path))
             .ok()
             .map(|value| value.to_string_lossy().into_owned());
         return Ok(UploadedDocument {
@@ -119,21 +154,26 @@ pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocu
             kind: kind.to_string(),
             mime_type: Some(mime_type.to_string()),
             data_base64: Some(base64_encode(&bytes)),
+            images: Vec::new(),
         });
     }
 
-    let material = extract_document(Path::new(&path)).await?;
+    let material = extract_document(Path::new(path)).await?;
+    let mut warnings = material.warnings.clone();
+    // 内嵌图片按内容寻址落盘：文档本身只读，图片必须成为独立文件才能被后续请求引用。
+    let images = land_document_images(data_dir, &material.images, &material.texts, &mut warnings)?;
+
     let joined = join_sections(&material.texts);
     let trimmed = joined.trim();
-    if trimmed.is_empty() {
+    // 纯图文档（扫描件、只有图的演示文稿）没有文本但图片非空，属于可发送的合法情况。
+    if trimmed.is_empty() && images.is_empty() {
         return Err(AppError::Document("未从文件中提取到可发送的文本".into()));
     }
     let (text, truncated) = truncate_chars(trimmed, MAX_ATTACHMENT_CHARS);
-    let mut warnings = material.warnings.clone();
     if truncated {
         warnings.push(format!("文本过长，已截断到 {MAX_ATTACHMENT_CHARS} 字"));
     }
-    let source_path = std::path::absolute(Path::new(&path))
+    let source_path = std::path::absolute(Path::new(path))
         .ok()
         .map(|value| value.to_string_lossy().into_owned());
     Ok(UploadedDocument {
@@ -144,7 +184,114 @@ pub async fn extract_document_for_upload(path: String) -> AppResult<UploadedDocu
         kind: "text".to_string(),
         mime_type: None,
         data_base64: None,
+        images,
     })
+}
+
+/// 把文档内嵌图片落盘，返回可随附件发送的元信息。
+///
+/// 三条规则按顺序生效：
+/// 1. MIME 白名单——只保留主流视觉模型接受的格式，其余跳过并写 warning；
+/// 2. 单图体积——超过 [`MAX_MEDIA_BYTES`] 跳过并写 warning；
+/// 3. 数量上限——按「有 section 归属的优先」保留前 [`MAX_DOC_IMAGES`] 张。
+///
+/// 落盘路径是内容寻址的（`<sha256>.<ext>`），同一张图在多份文档里只存一份。
+/// `sections` 用于把 `section_index` 翻译成可读标签（「第 2 页」「幻灯片 2」）：
+/// 附件只持久化拼接后的正文，装配阶段再也拿不到分段标题，必须在这里一次性记下。
+pub(crate) fn land_document_images(
+    data_dir: &Path,
+    images: &[DocumentImage],
+    sections: &[DocumentTextSection],
+    warnings: &mut Vec<String>,
+) -> AppResult<Vec<UploadedImage>> {
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut accepted: Vec<&DocumentImage> = Vec::new();
+    let mut skipped_mime = 0usize;
+    let mut skipped_size = 0usize;
+    for image in images {
+        if !SENDABLE_IMAGE_MIME_TYPES.contains(&image.mime_type.as_str()) {
+            skipped_mime += 1;
+            continue;
+        }
+        if image.bytes.len() as u64 > MAX_MEDIA_BYTES {
+            skipped_size += 1;
+            continue;
+        }
+        accepted.push(image);
+    }
+    if skipped_mime > 0 {
+        warnings.push(format!(
+            "{skipped_mime} 张图片的格式不受模型支持（仅支持 PNG/JPEG/WebP/GIF），已跳过"
+        ));
+    }
+    if skipped_size > 0 {
+        warnings.push(format!(
+            "{skipped_size} 张图片超过 {} MB 上限，已跳过",
+            MAX_MEDIA_BYTES / 1024 / 1024
+        ));
+    }
+
+    // 有 section 归属的图片信息量更大（能对应到页码/幻灯片），优先保留。
+    accepted.sort_by_key(|image| image.section_index.is_none());
+    if accepted.len() > MAX_DOC_IMAGES {
+        warnings.push(format!(
+            "文档内嵌图片超过 {MAX_DOC_IMAGES} 张上限，仅保留前 {MAX_DOC_IMAGES} 张"
+        ));
+        accepted.truncate(MAX_DOC_IMAGES);
+    }
+
+    let dir = data_dir.join(ATTACHMENT_IMAGE_DIR);
+    std::fs::create_dir_all(&dir).map_err(|err| {
+        AppError::Document(format!("创建附件图片目录失败（{}）: {err}", dir.display()))
+    })?;
+
+    let mut landed = Vec::with_capacity(accepted.len());
+    for image in accepted {
+        let digest = sha256_hex_bytes(&image.bytes);
+        let extension = image_extension(&image.mime_type);
+        let target = dir.join(format!("{digest}.{extension}"));
+        // 内容寻址：文件已存在说明同一张图已落过盘，直接复用。
+        if !target.is_file() {
+            std::fs::write(&target, &image.bytes).map_err(|err| {
+                AppError::Document(format!("写入附件图片失败（{}）: {err}", target.display()))
+            })?;
+        }
+        landed.push(UploadedImage {
+            name: image_display_name(&image.file_name),
+            mime_type: image.mime_type.clone(),
+            section_index: image.section_index,
+            section_label: image
+                .section_index
+                .and_then(|index| sections.iter().find(|section| section.index == index))
+                .and_then(|section| section.label.clone()),
+            stored_path: target.to_string_lossy().into_owned(),
+            size_bytes: image.bytes.len() as u64,
+        });
+    }
+    Ok(landed)
+}
+
+/// MIME 到落盘扩展名的映射；只处理白名单内的四种。
+fn image_extension(mime_type: &str) -> &'static str {
+    match mime_type {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    }
+}
+
+/// 展示名取压缩包内路径的末段：`ppt/media/image1.png` → `image1.png`。
+fn image_display_name(file_name: &str) -> String {
+    file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(file_name)
+        .to_string()
 }
 
 /// 标准 base64 编码；不引入额外依赖，按 3 字节一组处理。
@@ -306,10 +453,26 @@ mod tests {
         assert!(reject_android_uri("/storage/emulated/0/a.png").is_ok());
     }
 
+    /// 命令实现需要数据目录落盘内嵌图片；测试统一用临时目录。
+    fn temp_data_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ai-bulter-doc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时数据目录创建失败");
+        dir
+    }
+
+    fn document_image(file_name: &str, mime_type: &str, bytes: &[u8], index: Option<usize>) -> DocumentImage {
+        DocumentImage {
+            id: format!("img-{}", index.map_or(0, |value| value + 1)),
+            section_index: index,
+            file_name: file_name.to_string(),
+            mime_type: mime_type.to_string(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
     #[tokio::test]
     async fn upload_reads_local_image_as_media() {
-        let dir = std::env::temp_dir().join(format!("ai-bulter-upload-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("临时目录创建失败");
+        let dir = temp_data_dir();
         let path = dir.join("sample.png");
         // 1x1 PNG；只验证读字节与分类，不解析像素。
         let png_bytes: [u8; 67] = [
@@ -321,7 +484,7 @@ mod tests {
         ];
         std::fs::write(&path, png_bytes).expect("写测试图片失败");
 
-        let uploaded = extract_document_for_upload(path.to_string_lossy().into_owned())
+        let uploaded = extract_document_core(&dir, &path.to_string_lossy())
             .await
             .expect("本地图片应能读取");
         assert_eq!(uploaded.kind, "image");
@@ -329,14 +492,17 @@ mod tests {
         assert_eq!(uploaded.name, "sample.png");
         assert!(uploaded.data_base64.is_some(), "图片应按 base64 上送");
         assert!(uploaded.text.is_empty(), "图片不做文本提取");
+        assert!(uploaded.images.is_empty(), "独立图片不产生内嵌图片");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn upload_rejects_content_uri_before_touching_filesystem() {
-        let error = extract_document_for_upload(
-            "content://com.android.fileexplorer.myprovider/external_files/a.png".into(),
+        let dir = temp_data_dir();
+        let error = extract_document_core(
+            &dir,
+            "content://com.android.fileexplorer.myprovider/external_files/a.png",
         )
         .await
         .expect_err("content:// 应当被拒绝");
@@ -344,5 +510,198 @@ mod tests {
             !error.to_string().contains("os error"),
             "不应把 URI 当路径去打开：{error}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn plain_text_file_is_extracted_as_text_attachment() {
+        let dir = temp_data_dir();
+        let path = dir.join("notes.md");
+        std::fs::write(&path, "# 标题\n\n正文".as_bytes()).expect("写测试文件失败");
+
+        let uploaded = extract_document_core(&dir, &path.to_string_lossy())
+            .await
+            .expect("纯文本应能提取");
+        assert_eq!(uploaded.kind, "text");
+        assert_eq!(uploaded.name, "notes.md");
+        assert!(uploaded.text.contains("# 标题"));
+        assert!(uploaded.text.contains("正文"));
+        assert!(uploaded.images.is_empty());
+        assert!(uploaded.data_base64.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn binary_disguised_as_markdown_is_rejected() {
+        let dir = temp_data_dir();
+        let path = dir.join("fake.md");
+        std::fs::write(&path, b"PK\x03\x04\x00\x00binary").expect("写测试文件失败");
+
+        let error = extract_document_core(&dir, &path.to_string_lossy())
+            .await
+            .expect_err("二进制内容应被拒绝");
+        assert!(error.to_string().contains("疑似二进制文件"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn document_images_are_landed_by_content_hash() {
+        let dir = temp_data_dir();
+        let mut warnings = Vec::new();
+        let images = [
+            document_image("word/media/image1.png", "image/png", b"\x89PNG-one", Some(0)),
+            document_image("word/media/image2.png", "image/png", b"\x89PNG-two", Some(0)),
+        ];
+
+        let landed = land_document_images(&dir, &images, &[], &mut warnings).expect("落盘应成功");
+        assert_eq!(landed.len(), 2);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for item in &landed {
+            assert!(item.stored_path.ends_with(".png"), "{}", item.stored_path);
+            let stored = std::fs::read(&item.stored_path).expect("落盘文件应存在");
+            assert_eq!(stored.len() as u64, item.size_bytes);
+            assert!(item.stored_path.contains("raw"), "路径应在 raw 下: {}", item.stored_path);
+        }
+        // 展示名取压缩包路径末段。
+        assert_eq!(landed[0].name, "image1.png");
+        assert_eq!(landed[1].name, "image2.png");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identical_images_share_one_file() {
+        let dir = temp_data_dir();
+        let mut warnings = Vec::new();
+        let images = [
+            document_image("a.png", "image/png", b"same-bytes", Some(0)),
+            document_image("b.png", "image/png", b"same-bytes", Some(1)),
+        ];
+
+        let landed = land_document_images(&dir, &images, &[], &mut warnings).expect("落盘应成功");
+        assert_eq!(landed.len(), 2);
+        assert_eq!(
+            landed[0].stored_path, landed[1].stored_path,
+            "内容相同的图片应复用同一落盘文件"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsupported_image_mime_is_skipped_with_warning() {
+        let dir = temp_data_dir();
+        let mut warnings = Vec::new();
+        let images = [
+            document_image("word/media/a.emf", "image/emf", b"emf-bytes", Some(0)),
+            document_image("word/media/b.png", "image/png", b"png-bytes", Some(0)),
+        ];
+
+        let landed = land_document_images(&dir, &images, &[], &mut warnings).expect("落盘应成功");
+        assert_eq!(landed.len(), 1, "emf 必须被过滤");
+        assert_eq!(landed[0].mime_type, "image/png");
+        assert!(
+            warnings.iter().any(|warning| warning.contains("格式不受模型支持")),
+            "{warnings:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn images_are_capped_and_section_images_kept_first() {
+        let dir = temp_data_dir();
+        let mut warnings = Vec::new();
+        let mut images = Vec::new();
+        // 先放 3 张无归属图，再放 12 张有归属图；上限是 10，全部名额应给有归属的。
+        for index in 0..3 {
+            images.push(document_image(
+                &format!("orphan-{index}.png"),
+                "image/png",
+                format!("orphan-{index}").as_bytes(),
+                None,
+            ));
+        }
+        for index in 0..12 {
+            images.push(document_image(
+                &format!("page-{index}.png"),
+                "image/png",
+                format!("page-{index}").as_bytes(),
+                Some(index),
+            ));
+        }
+
+        let landed = land_document_images(&dir, &images, &[], &mut warnings).expect("落盘应成功");
+        assert_eq!(landed.len(), MAX_DOC_IMAGES);
+        assert!(
+            landed.iter().all(|item| item.section_index.is_some()),
+            "有归属的图片应优先保留: {landed:?}"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning.contains("上限")),
+            "{warnings:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_image_is_skipped() {
+        let dir = temp_data_dir();
+        let mut warnings = Vec::new();
+        // 构造一张刚好超过上限的图片：只验证判定，不真的写 20MB。
+        let oversized = vec![0u8; (MAX_MEDIA_BYTES + 1) as usize];
+        let images = [document_image("huge.png", "image/png", &oversized, Some(0))];
+
+        let landed = land_document_images(&dir, &images, &[], &mut warnings).expect("落盘应成功");
+        assert!(landed.is_empty(), "超限图片必须跳过");
+        assert!(
+            warnings.iter().any(|warning| warning.contains("超过")),
+            "{warnings:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_section_label_is_resolved_from_sections() {
+        let dir = temp_data_dir();
+        let mut warnings = Vec::new();
+        let images = [
+            document_image("page-2.png", "image/png", b"page-two", Some(1)),
+            document_image("orphan.png", "image/png", b"orphan", None),
+        ];
+        // 与 PDF/PPT 提取结果的形状一致：label 是「第 N 页」/「幻灯片 N」。
+        let sections = [
+            section(0, Some("第 1 页"), "第一页正文"),
+            section(1, Some("第 2 页"), "第二页正文"),
+        ];
+
+        let landed =
+            land_document_images(&dir, &images, &sections, &mut warnings).expect("落盘应成功");
+        let with_section = landed
+            .iter()
+            .find(|item| item.section_index == Some(1))
+            .expect("应保留有归属的图片");
+        assert_eq!(with_section.section_label.as_deref(), Some("第 2 页"));
+        let orphan = landed
+            .iter()
+            .find(|item| item.section_index.is_none())
+            .expect("应保留无归属的图片");
+        assert_eq!(orphan.section_label, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_images_produces_no_directory_side_effect() {
+        let dir = temp_data_dir();
+        let mut warnings = Vec::new();
+        let landed = land_document_images(&dir, &[], &[], &mut warnings).expect("空输入应成功");
+        assert!(landed.is_empty());
+        assert!(!dir.join(ATTACHMENT_IMAGE_DIR).exists(), "无图片时不应创建目录");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,8 +4,16 @@ use sha2::{Digest, Sha256};
 
 /// UTF-8 字节的 SHA-256，小写十六进制。
 pub fn sha256_hex(input: &str) -> String {
+    sha256_hex_bytes(input.as_bytes())
+}
+
+/// 任意字节的 SHA-256，小写十六进制。
+///
+/// 字符串版本只是先取 UTF-8 字节后复用本函数。二进制内容（图片、附件）
+/// 必须走这个入口，避免先转字符串再哈希导致非 UTF-8 字节失真。
+pub fn sha256_hex_bytes(input: &[u8]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
+    hasher.update(input);
     hex::encode(hasher.finalize())
 }
 
@@ -52,6 +60,20 @@ mod tests {
         assert_eq!(digest.len(), 64);
         assert_eq!(digest, sha256_hex("用户对花生过敏"));
         assert!(digest.chars().all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn sha256_hex_bytes_matches_string_version() {
+        // 字符串版本与字节版本必须一致，否则同一内容会算出两个不同的落盘路径。
+        assert_eq!(sha256_hex("abc"), sha256_hex_bytes(b"abc"));
+        assert_eq!(
+            sha256_hex_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        // 非 UTF-8 字节也必须能算：图片字节常见 0x89/0xFF 之类。
+        let digest = sha256_hex_bytes(&[0x89, 0x50, 0x4E, 0x47, 0xFF]);
+        assert_eq!(digest.len(), 64);
+        assert!(digest.chars().all(|ch| ch.is_ascii_hexdigit()));
     }
 
     #[test]

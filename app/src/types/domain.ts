@@ -54,6 +54,18 @@ export interface ToolApprovalRequest {
 
 export type ToolApprovalDecision = "allow_once" | "always_allow" | "deny";
 
+/** 文档内嵌图片的元信息；载体已由后端按内容寻址落盘。 */
+export interface ConversationAttachmentImage {
+  name: string;
+  mimeType: string;
+  /** 所属 section：PPT 为幻灯片序号、PDF 为页码；无法归属时为 null。 */
+  sectionIndex?: number | null;
+  /** 所属 section 的展示标签（「第 2 页」「幻灯片 2」）。 */
+  sectionLabel?: string | null;
+  storedPath: string;
+  sizeBytes: number;
+}
+
 /** 用户消息携带的文件提取文本。 */
 export interface ConversationAttachment {
   name: string;
@@ -64,6 +76,8 @@ export interface ConversationAttachment {
   kind?: AttachmentKind;
   /** 图片/视频的 MIME；文档为 null。 */
   mimeType?: string | null;
+  /** 文档内嵌图片；纯文本与媒体附件为空。 */
+  images?: ConversationAttachmentImage[];
 }
 
 /** 附件类别。 */
@@ -82,6 +96,8 @@ export interface UploadedDocument {
   mimeType?: string | null;
   /** 图片/视频的 base64 载荷；不落库，仅随本次请求发送。 */
   dataBase64?: string | null;
+  /** 文档内嵌图片；纯文本与媒体附件为空。 */
+  images?: ConversationAttachmentImage[];
 }
 
 /** 一次文件选择/拖拽的结果；单个文件失败不影响其他文件。 */

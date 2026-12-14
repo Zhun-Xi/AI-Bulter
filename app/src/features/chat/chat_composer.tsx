@@ -164,6 +164,16 @@ export function ChatComposer({
       }
       const is_pdf = document.name.toLowerCase().endsWith(".pdf");
       if (is_pdf ? can("pdf") || can("text") : can("text")) {
+        // 文档内嵌图片不拦整份文档：不支持图片时后端会把图片降级为文本说明，
+        // 用户选的是一份文档，不该因为文档里带图就发不出去。
+        if ((document.images?.length ?? 0) > 0 && !can("image")) {
+          pushToast(
+            `${document.name}：模型 ${model} 未声明支持图片输入，文档内 ${
+              document.images?.length ?? 0
+            } 张图片将只以文件名与页码说明呈现`,
+            "info",
+          );
+        }
         return true;
       }
       pushToast(
@@ -336,12 +346,14 @@ export function ChatComposer({
     const submitted = attachments;
     // kind/mimeType 必须一起带上：后端按 kind 区分文本与多模态媒体，
     // 只传 name/text 会让图片退化成空文本附件。
-    const payload = submitted.map(({ name, text, sourcePath, kind, mimeType }) => ({
+    // images 是文档内嵌图片的落盘元信息，不带则后端收不到图片归属。
+    const payload = submitted.map(({ name, text, sourcePath, kind, mimeType, images }) => ({
       name,
       text,
       sourcePath: sourcePath ?? null,
       kind: kind ?? "text",
       mimeType: mimeType ?? null,
+      images: images ?? [],
     }));
     // 先清空避免重复提交；失败时回填，草稿是空会话场景下的唯一副本。
     updateDraft("");
@@ -396,6 +408,12 @@ export function ChatComposer({
               >
                 <FileText size={12} className="shrink-0" />
                 <span className="truncate">{attachment.name}</span>
+                {attachment.images?.length ? (
+                  // 图片数与页码是用户判断「这份文档带图」的唯一线索，必须显式标出。
+                  <span className="shrink-0 rounded-full bg-line px-1.5 text-[10.5px] text-muted">
+                    图片 × {attachment.images.length}
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   aria-label={`移除附件 ${attachment.name}`}

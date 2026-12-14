@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::agent::agent_loop::AgentModel;
 use crate::error::{AppError, AppResult};
 use crate::llm::context_budget::{estimate_messages_tokens, estimate_text_tokens, BudgetThresholds};
-use crate::llm::prompt_builder;
+use crate::llm::prompt_builder::{self, MediaCapability};
 use crate::llm::provider::{ChatMessage, ChatProvider, ChatRequest};
 use crate::llm::stream_event::ContextCompactionKind;
 use crate::store::models::{ChatRole, ConversationNode};
@@ -137,6 +137,7 @@ fn cache_key(
 /// 装配本次请求的上下文，必要时执行微压缩与摘要压缩。
 ///
 /// 约束：不改 `path`、不写数据库；返回的第一条消息恒为原始系统提示词。
+/// `media_capability` 决定文档内嵌图片是内联发送还是降级为文本说明。
 #[allow(clippy::too_many_arguments)]
 pub async fn assemble_context(
     provider: &dyn ChatProvider,
@@ -148,8 +149,10 @@ pub async fn assemble_context(
     force_summary: bool,
     recall_block: Option<&str>,
     memory_enabled: bool,
+    media_capability: MediaCapability,
 ) -> AppResult<ContextAssembly> {
-    let mut messages = prompt_builder::build_request_messages(path, memory_enabled);
+    let mut messages =
+        prompt_builder::build_request_messages_with_capability(path, memory_enabled, media_capability);
     // 召回块只进入本次请求的最新用户消息，节点与系统提示词保持不变。
     append_recall_to_latest_user(&mut messages, recall_block);
     let mut events = Vec::new();
@@ -608,6 +611,7 @@ mod tests {
             model_config_id: "cfg-1".into(),
             reasoning: None,
             extra_params: Default::default(),
+            allows_image: true,
         }
     }
 
@@ -683,6 +687,7 @@ mod tests {
             false,
             None,
             true,
+            MediaCapability::FULL,
         )
         .await
         .expect("装配应成功");
@@ -727,6 +732,7 @@ mod tests {
             false,
             None,
             true,
+            MediaCapability::FULL,
         )
         .await
         .expect("装配应成功");
@@ -778,6 +784,7 @@ mod tests {
             false,
             None,
             true,
+            MediaCapability::FULL,
         )
         .await
         .expect("摘要失败不应让装配报错");
@@ -810,10 +817,32 @@ mod tests {
         let path = rounds_path(600, 200);
         let model = model(2000, None);
 
-        let first = assemble_context(&provider, &model, &cache, "c1", "a3", &path, false, None, true)
+        let first = assemble_context(
+            &provider,
+            &model,
+            &cache,
+            "c1",
+            "a3",
+            &path,
+            false,
+            None,
+            true,
+            MediaCapability::FULL,
+        )
             .await
             .expect("首次装配应成功");
-        let second = assemble_context(&provider, &model, &cache, "c1", "a3", &path, false, None, true)
+        let second = assemble_context(
+            &provider,
+            &model,
+            &cache,
+            "c1",
+            "a3",
+            &path,
+            false,
+            None,
+            true,
+            MediaCapability::FULL,
+        )
             .await
             .expect("二次装配应成功");
 
@@ -840,6 +869,7 @@ mod tests {
             true,
             None,
             true,
+            MediaCapability::FULL,
         )
         .await
         .expect("强制摘要应成功");
@@ -883,6 +913,7 @@ mod tests {
             false,
             None,
             true,
+            MediaCapability::FULL,
         )
         .await
         .expect("装配应成功");
@@ -978,6 +1009,7 @@ mod tests {
             false,
             Some("【相关长期记忆】\n- 用户对花生过敏"),
             true,
+            MediaCapability::FULL,
         )
         .await
         .expect("装配应成功");

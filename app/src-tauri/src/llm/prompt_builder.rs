@@ -7,7 +7,7 @@
 use chrono::Local;
 
 use crate::memory::prompt::{MEMORY_PROMPT_VERSION, MEMORY_USAGE_PROMPT};
-use crate::store::models::{ChatRole, ConversationNode};
+use crate::store::models::{ChatRole, ConversationAttachment, ConversationNode};
 
 use super::provider::{ChatMessage, ChatMessageMedia};
 
@@ -76,6 +76,24 @@ pub fn build_chat_messages(path_nodes: &[ConversationNode]) -> Vec<ChatMessage> 
     build_request_messages(path_nodes, true)
 }
 
+/// 媒体能力：当前模型是否接受图片输入。
+///
+/// 只在装配阶段用于「文档内嵌图片」的降级判断：不支持图片时把图片换成文本说明，
+/// 而不是让整份文档发送失败（对齐 ZCode 的 `projectMessagesForInputFormat`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaCapability {
+    pub allows_image: bool,
+}
+
+impl MediaCapability {
+    /// 全能力：图片照常内联。
+    pub const FULL: Self = Self { allows_image: true };
+    /// 只支持文本：图片降级为文字说明。
+    pub const TEXT_ONLY: Self = Self {
+        allows_image: false,
+    };
+}
+
 /// 把活跃路径装配成请求消息。
 ///
 /// - 普通节点直接使用 `content`；
@@ -84,6 +102,15 @@ pub fn build_chat_messages(path_nodes: &[ConversationNode]) -> Vec<ChatMessage> 
 pub fn build_request_messages(
     path_nodes: &[ConversationNode],
     memory_enabled: bool,
+) -> Vec<ChatMessage> {
+    build_request_messages_with_capability(path_nodes, memory_enabled, MediaCapability::FULL)
+}
+
+/// 带媒体能力的装配入口；模型不支持图片时文档内嵌图片降级为文本说明。
+pub fn build_request_messages_with_capability(
+    path_nodes: &[ConversationNode],
+    memory_enabled: bool,
+    capability: MediaCapability,
 ) -> Vec<ChatMessage> {
     let mut messages = Vec::with_capacity(path_nodes.len() + 1);
     messages.push(system_message(memory_enabled));
@@ -105,14 +132,14 @@ pub fn build_request_messages(
                 continue;
             }
         }
-        let content = wire_content(node);
+        let content = wire_content(node, capability);
         if content.trim().is_empty() {
             continue;
         }
         messages.push(ChatMessage {
             role: node.role,
             content: Some(content),
-            media: media_of(node),
+            media: media_of(node, capability),
             tool_calls: None,
             tool_call_id: None,
         });
@@ -122,29 +149,69 @@ pub fn build_request_messages(
 
 /// 收集节点上的图片/视频附件，转成 provider 可编码的媒体载荷。
 ///
+/// 两类来源都要收：
+/// - 独立图片/视频附件：直接读 `source_path`；
+/// - 文档内嵌图片：读 `images[*].stored_path`（内容寻址落盘的派生副本）。
+///
+/// 模型不支持图片时内嵌图片不发送，改由 [`embedded_image_manifest`] 在正文里说明
+/// 「已省略」，避免用户误以为模型看过图。
+///
 /// 只有源文件仍可读时才带上；文件被移动/删除则跳过，不阻塞整轮请求。
-fn media_of(node: &ConversationNode) -> Vec<ChatMessageMedia> {
+fn media_of(node: &ConversationNode, capability: MediaCapability) -> Vec<ChatMessageMedia> {
     let mut media = Vec::new();
     for attachment in &node.attachments {
-        if attachment.kind == "text" {
-            continue;
+        if attachment.kind != "text" {
+            media.extend(read_standalone_media(attachment));
         }
-        let (Some(path), Some(mime_type)) =
-            (attachment.source_path.as_ref(), attachment.mime_type.as_ref())
-        else {
-            continue;
-        };
-        match std::fs::read(path) {
+        media.extend(read_embedded_images(attachment, capability));
+    }
+    media
+}
+
+/// 读取独立图片/视频附件。缺少路径或 MIME 时跳过：浏览器上传的图片没有本地路径。
+fn read_standalone_media(attachment: &ConversationAttachment) -> Option<ChatMessageMedia> {
+    let path = attachment.source_path.as_ref()?;
+    let mime_type = attachment.mime_type.as_ref()?;
+    match std::fs::read(path) {
+        Ok(bytes) => Some(ChatMessageMedia {
+            kind: attachment.kind.clone(),
+            mime_type: mime_type.clone(),
+            data_base64: crate::commands::document::base64_encode(&bytes),
+        }),
+        Err(err) => {
+            tracing::warn!(
+                path = %path,
+                error = %err,
+                "图片/视频附件已不可读，本轮跳过该媒体"
+            );
+            None
+        }
+    }
+}
+
+/// 读取文档内嵌图片。文档没有文本也能发出，因此这里不受 `kind` 限制。
+///
+/// 模型不支持图片时直接返回空：降级说明由正文清单负责，不在这里读盘。
+fn read_embedded_images(
+    attachment: &ConversationAttachment,
+    capability: MediaCapability,
+) -> Vec<ChatMessageMedia> {
+    if !capability.allows_image {
+        return Vec::new();
+    }
+    let mut media = Vec::new();
+    for image in &attachment.images {
+        match std::fs::read(&image.stored_path) {
             Ok(bytes) => media.push(ChatMessageMedia {
-                kind: attachment.kind.clone(),
-                mime_type: mime_type.clone(),
+                kind: "image".to_string(),
+                mime_type: image.mime_type.clone(),
                 data_base64: crate::commands::document::base64_encode(&bytes),
             }),
             Err(err) => {
                 tracing::warn!(
-                    path = %path,
+                    path = %image.stored_path,
                     error = %err,
-                    "图片/视频附件已不可读，本轮跳过该媒体"
+                    "文档内嵌图片已不可读，本轮跳过该图片"
                 );
             }
         }
@@ -153,9 +220,10 @@ fn media_of(node: &ConversationNode) -> Vec<ChatMessageMedia> {
 }
 
 /// 用户消息携带附件时：
-/// - 文档附件把提取文本追加到正文（既有行为）；
-/// - 图片/视频只用文件名占位，真实字节由 `media_of` 交给 provider 编码。
-fn wire_content(node: &ConversationNode) -> String {
+/// - 文档附件把提取文本追加到正文；
+/// - 图片/视频只用文件名占位，真实字节由 `media_of` 交给 provider 编码；
+/// - 文档内嵌图片逐张列出归属，模型无法从 image part 得知它属于哪一页。
+fn wire_content(node: &ConversationNode, capability: MediaCapability) -> String {
     if node.attachments.is_empty() {
         return node.content.clone();
     }
@@ -169,8 +237,52 @@ fn wire_content(node: &ConversationNode) -> String {
         } else {
             content.push_str("】（图片/视频，见多模态内容）");
         }
+        content.push_str(&embedded_image_manifest(attachment, capability));
     }
     content
+}
+
+/// 文档内嵌图片的文本清单，如「【文档内图片：page-2.png（第 2 页）】」。
+///
+/// 图片本身走多模态，这里只补说明：模型拿到的是无标注的 image part，
+/// 不告诉它张数与归属，它无法把图和页码对应起来。
+///
+/// 模型不支持图片时清单改成「已省略」措辞——不能让模型以为自己看得到图。
+fn embedded_image_manifest(
+    attachment: &ConversationAttachment,
+    capability: MediaCapability,
+) -> String {
+    if attachment.images.is_empty() {
+        return String::new();
+    }
+    let mut manifest = if capability.allows_image {
+        format!(
+            "\n【文档内图片共 {} 张，按顺序随本消息发送】",
+            attachment.images.len()
+        )
+    } else {
+        format!(
+            "\n【文档内图片共 {} 张，当前模型不支持图片输入，已省略，仅保留文件名与归属】",
+            attachment.images.len()
+        )
+    };
+    for image in &attachment.images {
+        manifest.push_str("\n- ");
+        manifest.push_str(&image.name);
+        match &image.section_label {
+            Some(label) => {
+                manifest.push('（');
+                manifest.push_str(label);
+                manifest.push('）');
+            }
+            None => {
+                if let Some(index) = image.section_index {
+                    manifest.push_str(&format!("（第 {} 部分）", index + 1));
+                }
+            }
+        }
+    }
+    manifest
 }
 
 fn system_message(memory_enabled: bool) -> ChatMessage {
@@ -280,6 +392,7 @@ mod tests {
             source_path: None,
             kind: "text".into(),
             mime_type: None,
+            images: Vec::new(),
         }];
         let messages = build_chat_messages(&[user]);
         let content = messages[1].content.as_deref().expect("应有用户消息");
@@ -297,10 +410,138 @@ mod tests {
             source_path: None,
             kind: "text".into(),
             mime_type: None,
+            images: Vec::new(),
         }];
         let messages = build_chat_messages(&[user]);
         assert_eq!(messages.len(), 2);
         assert!(messages[1].content.as_deref().unwrap().contains("文件正文"));
+    }
+
+    /// 把一张图片写到临时目录，返回它的元信息。
+    fn landed_image(
+        dir: &std::path::Path,
+        name: &str,
+        bytes: &[u8],
+        section_index: Option<usize>,
+        section_label: Option<&str>,
+    ) -> crate::store::models::ConversationAttachmentImage {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("写入测试图片失败");
+        crate::store::models::ConversationAttachmentImage {
+            name: name.to_string(),
+            mime_type: "image/png".into(),
+            section_index,
+            section_label: section_label.map(str::to_string),
+            stored_path: path.to_string_lossy().into_owned(),
+            size_bytes: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn embedded_images_become_media_and_are_listed_in_content() {
+        let dir = std::env::temp_dir().join(format!("ai-bulter-pb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时目录创建失败");
+
+        let mut user = node("u1", ChatRole::User, "看看这份文档");
+        user.attachments = vec![ConversationAttachment {
+            name: "报告.docx".into(),
+            text: "正文内容".into(),
+            source_path: None,
+            kind: "text".into(),
+            mime_type: None,
+            images: vec![
+                landed_image(&dir, "page-1.png", b"first-image", Some(0), Some("第 1 页")),
+                landed_image(&dir, "page-2.png", b"second-image", Some(1), Some("第 2 页")),
+            ],
+        }];
+
+        let messages = build_chat_messages(&[user]);
+        let message = &messages[1];
+
+        // 图片必须真的进 media，否则多模态链路还是断的。
+        assert_eq!(message.media.len(), 2, "内嵌图片应全部进入 media");
+        assert!(message.media.iter().all(|item| item.kind == "image"));
+        assert_eq!(message.media[0].data_base64, crate::commands::document::base64_encode(b"first-image"));
+
+        // 正文要能告诉模型这些图属于哪一页。
+        let content = message.content.as_deref().expect("应有正文");
+        assert!(content.contains("文档内图片共 2 张"), "{content}");
+        assert!(content.contains("page-1.png（第 1 页）"), "{content}");
+        assert!(content.contains("page-2.png（第 2 页）"), "{content}");
+        // 文本附件既有行为不能被图片清单破坏。
+        assert!(content.contains("正文内容"), "{content}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_with_section_index_only_falls_back_to_position_label() {
+        let dir = std::env::temp_dir().join(format!("ai-bulter-pb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时目录创建失败");
+
+        let mut user = node("u1", ChatRole::User, "");
+        user.attachments = vec![ConversationAttachment {
+            name: "a.pptx".into(),
+            text: String::new(),
+            source_path: None,
+            kind: "text".into(),
+            mime_type: None,
+            images: vec![landed_image(&dir, "slide.png", b"slide", Some(2), None)],
+        }];
+
+        let messages = build_chat_messages(&[user]);
+        let content = messages[1].content.as_deref().expect("纯图文档也要产生消息");
+        assert!(content.contains("第 3 部分"), "无标签时按下标兜底: {content}");
+        assert_eq!(messages[1].media.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_embedded_image_file_is_skipped_without_blocking() {
+        let mut user = node("u1", ChatRole::User, "文档还在吗");
+        user.attachments = vec![ConversationAttachment {
+            name: "gone.docx".into(),
+            text: "正文".into(),
+            source_path: None,
+            kind: "text".into(),
+            mime_type: None,
+            images: vec![crate::store::models::ConversationAttachmentImage {
+                name: "missing.png".into(),
+                mime_type: "image/png".into(),
+                section_index: Some(0),
+                section_label: None,
+                stored_path: "no-such-image-file.png".into(),
+                size_bytes: 10,
+            }],
+        }];
+
+        let messages = build_chat_messages(&[user]);
+        // 文件丢了只跳过图片，正文与清单仍在，请求不因此失败。
+        assert!(messages[1].media.is_empty());
+        assert!(
+            messages[1].content.as_deref().unwrap_or_default().contains("正文"),
+            "正文不能因图片缺失而丢失"
+        );
+    }
+
+    #[test]
+    fn attachment_without_images_has_no_manifest() {
+        let mut user = node("u1", ChatRole::User, "总结");
+        user.attachments = vec![ConversationAttachment {
+            name: "需求.docx".into(),
+            text: "正文内容".into(),
+            source_path: None,
+            kind: "text".into(),
+            mime_type: None,
+            images: Vec::new(),
+        }];
+        let messages = build_chat_messages(&[user]);
+        assert!(messages[1].media.is_empty());
+        assert!(
+            !messages[1].content.as_deref().unwrap_or_default().contains("文档内图片"),
+            "没有图片时不应出现图片清单"
+        );
     }
 
     #[test]

@@ -243,7 +243,8 @@ async fn scanned_pdf_returns_images_and_warning() {
 #[tokio::test]
 async fn unsupported_extension_returns_document_error() {
     let dir = TempDir::new().expect("创建临时目录失败");
-    let path = dir.path().join("note.txt");
+    // .xyz 不在任何分派表里：保留「不支持格式」这条语义的覆盖。
+    let path = dir.path().join("note.xyz");
     std::fs::write(&path, b"plain text").expect("写入临时文件失败");
 
     let error = extract_document(&path)
@@ -251,21 +252,70 @@ async fn unsupported_extension_returns_document_error() {
         .expect_err("不支持的扩展名应当失败");
     assert!(matches!(error, AppError::Document(_)), "{error}");
     assert_eq!(error.code(), "documentError");
-    assert!(error.to_string().contains(".txt"), "{error}");
+    assert!(error.to_string().contains(".xyz"), "{error}");
 }
 
 #[tokio::test]
 async fn empty_unsupported_extension_error_contains_extension() {
     let dir = TempDir::new().expect("创建临时目录失败");
-    let path = dir.path().join("empty.txt");
+    let path = dir.path().join("empty.bin");
     std::fs::write(&path, b"").expect("写入空文件失败");
 
     let error = extract_document(&path)
         .await
         .expect_err("空的不支持格式应当失败");
     assert_eq!(error.code(), "documentError");
-    assert!(error.to_string().contains(".txt"), "{error}");
+    assert!(error.to_string().contains(".bin"), "{error}");
     assert!(!error.to_string().contains("文件为空"), "{error}");
+}
+
+#[tokio::test]
+async fn plain_text_extensions_are_extracted() {
+    let dir = TempDir::new().expect("创建临时目录失败");
+    // 用户点名的五种格式，逐个确认走通全链路而不只是分派到解析器。
+    let cases = [
+        ("notes.txt", "纯文本正文"),
+        ("README.md", "# 标题\n\n正文"),
+        ("config.json", "{\"key\":\"value\"}"),
+        ("script.py", "print('hi')"),
+        ("app.log", "2026-12-12 INFO started"),
+    ];
+    for (name, body) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, body.as_bytes()).expect("写入临时文件失败");
+
+        let material = extract_document(&path)
+            .await
+            .unwrap_or_else(|err| panic!("{name} 应解析成功: {err}"));
+        assert_eq!(material.format, DocumentFormat::Text, "{name} 未进入文本分支");
+        assert_eq!(material.texts.len(), 1, "{name} 应有单节文本");
+        assert_eq!(material.texts[0].text, body.trim(), "{name} 正文不一致");
+        assert!(material.images.is_empty(), "{name} 不应产出图片");
+    }
+}
+
+#[tokio::test]
+async fn gbk_text_file_does_not_produce_mojibake() {
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("gbk.txt");
+    // 「中文日志」的 GBK 编码；UTF-8 解码必然失败，必须回落到 GB18030。
+    std::fs::write(&path, [0xD6, 0xD0, 0xCE, 0xC4, 0xC8, 0xD5, 0xD6, 0xBE])
+        .expect("写入临时文件失败");
+
+    let material = extract_document(&path).await.expect("GBK 文本应能读取");
+    assert_eq!(material.texts[0].text, "中文日志");
+}
+
+#[tokio::test]
+async fn binary_renamed_as_text_is_rejected() {
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("fake.txt");
+    std::fs::write(&path, b"MZ\x90\x00\x03\x00\x00\x00binary").expect("写入临时文件失败");
+
+    let error = extract_document(&path)
+        .await
+        .expect_err("二进制内容不应被当作文本");
+    assert!(error.to_string().contains("疑似二进制文件"), "{error}");
 }
 
 #[tokio::test]

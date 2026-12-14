@@ -9,6 +9,7 @@ mod ooxml;
 mod pdf;
 mod pptx;
 mod spreadsheet;
+mod text;
 
 use std::path::Path;
 
@@ -41,6 +42,8 @@ pub enum DocumentFormat {
     Xls,
     Ods,
     Pdf,
+    /// 纯文本类文件（源码、日志、Markdown、配置等），按内容解码后整体作为一节。
+    Text,
 }
 
 /// 文档中的一段文本。Word 全文为一节，表格按 sheet、PPT/PDF 按页各一节。
@@ -124,6 +127,12 @@ pub(crate) fn extract_document_blocking(path: &Path) -> AppResult<DocumentMateri
         "pdf" => DocumentFormat::Pdf,
         "doc" => DocumentFormat::Doc,
         "ppt" => DocumentFormat::Ppt,
+        // 纯文本类扩展名。清单与 ZCode 的 isTextLikePath 保持一致，
+        // 保证同一台机器上「ZCode 能读的文件，AI-Bulter 也能读」。
+        // 这里只按扩展名放行，内容层面的二进制嗅探在 text.rs 内完成。
+        "cjs" | "conf" | "cpp" | "cs" | "css" | "csv" | "go" | "h" | "hpp" | "html" | "ini"
+        | "java" | "js" | "json" | "jsx" | "log" | "md" | "mjs" | "py" | "rs" | "sh" | "sql"
+        | "toml" | "ts" | "tsx" | "txt" | "xml" | "yaml" | "yml" => DocumentFormat::Text,
         "" => {
             return Err(AppError::Document(format!(
                 "不支持的文档格式（无扩展名）: {}",
@@ -153,6 +162,7 @@ pub(crate) fn extract_document_blocking(path: &Path) -> AppResult<DocumentMateri
         }
         DocumentFormat::Pdf => pdf::extract(path, format),
         DocumentFormat::Doc | DocumentFormat::Ppt => legacy::extract(path, format),
+        DocumentFormat::Text => text::extract(path, format),
     }
 }
 
@@ -224,16 +234,17 @@ mod tests {
     #[test]
     fn unsupported_extension_reports_readable_error() {
         let dir = TempDir::new().expect("创建临时目录失败");
-        let message = error_message(&write_file(&dir, "note.txt", b"hello"));
-        assert!(message.contains("不支持的文档格式: .txt"), "{message}");
+        // .xyz 不在任何分派表里：保留「不支持格式」这条语义的验证。
+        let message = error_message(&write_file(&dir, "note.xyz", b"hello"));
+        assert!(message.contains("不支持的文档格式: .xyz"), "{message}");
     }
 
     #[test]
     fn empty_unsupported_extension_still_reports_extension() {
         let dir = TempDir::new().expect("创建临时目录失败");
         // 扩展名与空文件同时不满足时，格式错误优先，确保错误信息含扩展名。
-        let message = error_message(&write_file(&dir, "empty.txt", b""));
-        assert!(message.contains("不支持的文档格式: .txt"), "{message}");
+        let message = error_message(&write_file(&dir, "empty.bin", b""));
+        assert!(message.contains("不支持的文档格式: .bin"), "{message}");
         assert!(!message.contains("文件为空"), "{message}");
     }
 
@@ -251,7 +262,7 @@ mod tests {
     #[test]
     fn missing_unsupported_extension_reports_missing_file() {
         // 文件不存在时优先报「文件不存在」，而不是格式不支持。
-        let message = error_message(Path::new("no-such-note.txt"));
+        let message = error_message(Path::new("no-such-note.xyz"));
         assert!(message.contains("文件不存在"), "{message}");
         assert!(!message.contains("不支持的文档格式"), "{message}");
     }
@@ -280,6 +291,46 @@ mod tests {
             "未进入表格解析分支: {message}"
         );
         assert!(!message.contains("LibreOffice"), "{message}");
+    }
+
+    #[test]
+    fn text_extensions_dispatch_to_text_parser() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        // 覆盖用户点名的五种，再抽查几个 ZCode 白名单里的其它项。
+        let cases = [
+            ("a.txt", "纯文本内容"),
+            ("a.md", "# 标题\n\n正文"),
+            ("a.json", "{\"k\":1}"),
+            ("a.py", "print('hi')"),
+            ("a.log", "2026-12-12 INFO started"),
+            ("a.rs", "fn main() {}"),
+            ("a.yaml", "key: value"),
+        ];
+        for (name, body) in cases {
+            let path = write_file(&dir, name, body.as_bytes());
+            let material =
+                extract_document_blocking(&path).unwrap_or_else(|err| panic!("{name} 应解析成功: {err}"));
+            assert_eq!(material.format, DocumentFormat::Text, "{name} 未进入文本分支");
+            assert_eq!(material.texts.len(), 1, "{name} 应只有一节");
+            assert_eq!(material.texts[0].text, body.trim(), "{name} 正文不一致");
+            assert!(material.images.is_empty(), "{name} 不应有图片");
+        }
+    }
+
+    #[test]
+    fn text_dispatch_is_case_insensitive() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        let path = write_file(&dir, "README.MD", b"# hello");
+        let material = extract_document_blocking(&path).expect("大写扩展名应解析成功");
+        assert_eq!(material.format, DocumentFormat::Text);
+        assert_eq!(material.texts[0].text, "# hello");
+    }
+
+    #[test]
+    fn binary_disguised_as_text_is_rejected() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        let message = error_message(&write_file(&dir, "fake.md", b"PK\x03\x04\x00\x00binary"));
+        assert!(message.contains("疑似二进制文件"), "{message}");
     }
 
     #[test]

@@ -16,6 +16,13 @@ const MICRO_THRESHOLD_PERCENT: usize = 70;
 const AUTO_THRESHOLD_PERCENT: usize = 85;
 /// 每条消息的固定开销（角色标记、分隔符等）。
 const MESSAGE_OVERHEAD_TOKENS: usize = 4;
+/// 单张图片的保守 token 估算。
+///
+/// 主流视觉模型按图块计费，一张 1024×1024 量级的图通常在 800–1600 token 之间，
+/// 取 1000 作为中间值。只用于判断「是否值得压缩」，不需要与厂商精确对齐。
+const IMAGE_TOKENS: usize = 1000;
+/// 视频按等效图片帧数折算：短视频采样几帧就够，长视频再高也没有意义。
+const VIDEO_EQUIVALENT_IMAGES: usize = 8;
 
 /// 估算文本 token 数：CJK 字符按 1、其他字符按 0.3，向上取整；空串为 0。
 pub fn estimate_text_tokens(text: &str) -> usize {
@@ -26,7 +33,7 @@ pub fn estimate_text_tokens(text: &str) -> usize {
     total.ceil() as usize
 }
 
-/// 估算单条消息的 token 数：文本与工具调用参数 + 固定开销。
+/// 估算单条消息的 token 数：文本、工具调用参数与媒体 + 固定开销。
 pub fn estimate_message_tokens(message: &ChatMessage) -> usize {
     let mut total = MESSAGE_OVERHEAD_TOKENS;
     if let Some(content) = message.content.as_deref() {
@@ -40,6 +47,15 @@ pub fn estimate_message_tokens(message: &ChatMessage) -> usize {
     }
     if let Some(tool_call_id) = message.tool_call_id.as_deref() {
         total += estimate_text_tokens(tool_call_id);
+    }
+    // 媒体不占字符数，但确实吃上下文：漏算会让多图请求直接撞上厂商上限，
+    // 而且压缩机制完全不触发（估算为 0）。
+    for media in &message.media {
+        total += if media.kind == "video" {
+            IMAGE_TOKENS * VIDEO_EQUIVALENT_IMAGES
+        } else {
+            IMAGE_TOKENS
+        };
     }
     total
 }

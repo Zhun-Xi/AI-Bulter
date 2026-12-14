@@ -2,24 +2,61 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { invokeCommand, isTauriEnv } from "@/api/transport";
 import type { DocumentPickResult, UploadedDocument } from "@/types/domain";
 
+/**
+ * 纯文本类扩展名；与 Rust 端 `ingest/document/mod.rs` 的分派表、以及 ZCode
+ * 的 `isTextLikePath` 保持一致，避免三处口径漂移。
+ */
+const TEXT_EXTENSIONS = [
+  "cjs",
+  "conf",
+  "cpp",
+  "cs",
+  "css",
+  "csv",
+  "go",
+  "h",
+  "hpp",
+  "html",
+  "ini",
+  "java",
+  "js",
+  "json",
+  "jsx",
+  "log",
+  "md",
+  "mjs",
+  "py",
+  "rs",
+  "sh",
+  "sql",
+  "toml",
+  "ts",
+  "tsx",
+  "txt",
+  "xml",
+  "yaml",
+  "yml",
+];
+
 /** 桌面端可解析的文档格式；与文件对话框筛选规则保持一致。 */
-const DOCUMENT_EXTENSIONS = ["docx", "pptx", "xlsx", "ods", "pdf", "doc", "ppt"];
+const DOCUMENT_EXTENSIONS = [
+  "docx",
+  "pptx",
+  "xlsx",
+  "ods",
+  "pdf",
+  "doc",
+  "ppt",
+  ...TEXT_EXTENSIONS,
+];
 /** 图片/视频附件；直接读取字节交给多模态消息体，不做文本提取。 */
 const MEDIA_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov"];
 
 /** 浏览器预览只做纯文本读取。 */
 const BROWSER_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
 
-const BROWSER_TEXT_EXTENSIONS = new Set([
-  "txt",
-  "md",
-  "json",
-  "csv",
-  "log",
-  "xml",
-  "yml",
-  "yaml",
-]);
+/** 浏览器预览能直接 `file.text()` 的扩展名；与 TEXT_EXTENSIONS 同源。 */
+const BROWSER_TEXT_EXTENSIONS = new Set(TEXT_EXTENSIONS);
 
 /** Android 原生选择桥回传的一个文件；path 是复制到应用私有目录后的真实路径。 */
 interface PickedFile {
@@ -247,7 +284,11 @@ export async function pick_documents(
       multiple: true,
       filters: [
         { name: "文档与媒体", extensions: [...DOCUMENT_EXTENSIONS, ...MEDIA_EXTENSIONS] },
-        { name: "文档", extensions: DOCUMENT_EXTENSIONS },
+        {
+          name: "Office 与 PDF",
+          extensions: ["docx", "pptx", "xlsx", "ods", "pdf", "doc", "ppt"],
+        },
+        { name: "文本文件", extensions: TEXT_EXTENSIONS },
         { name: "图片/视频", extensions: MEDIA_EXTENSIONS },
       ],
     });

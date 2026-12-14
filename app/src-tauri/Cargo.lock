@@ -95,6 +95,7 @@ dependencies = [
  "anyhow",
  "calamine",
  "chrono",
+ "encoding_rs",
  "fastembed",
  "futures-util",
  "hayro",
