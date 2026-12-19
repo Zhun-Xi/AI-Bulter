@@ -72,6 +72,16 @@ interface AttachmentPickPayload {
 interface AttachmentPickBridge {
   /** 传扩展名数组的 JSON；"*" 表示任意文件。 */
   pick(extensionsJson: string, multiple: boolean): void;
+  /** 打开系统相机拍一张；成功时走与 pick 相同的回调。桌面端没有这个方法。 */
+  capture?(): void;
+}
+
+/** 附件的三种来源：加号点开后的矮抽屉。 */
+export type AttachmentSource = "file" | "image" | "camera";
+
+/** 相机桥是否存在（Android 才有）。 */
+export function canCapturePhoto(): boolean {
+  return typeof window.aiBulterAttachments?.capture === "function";
 }
 
 declare global {
@@ -227,14 +237,15 @@ export async function read_browser_files(files: File[]): Promise<DocumentPickRes
   return { documents, failures };
 }
 
-function pick_browser_files(): Promise<File[]> {
+function pick_browser_files(images_only: boolean): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
-    input.accept = [...BROWSER_TEXT_EXTENSIONS, ...BROWSER_IMAGE_EXTENSIONS]
-      .map((extension) => `.${extension}`)
-      .join(",");
+    const extensions = images_only
+      ? [...BROWSER_IMAGE_EXTENSIONS]
+      : [...BROWSER_TEXT_EXTENSIONS, ...BROWSER_IMAGE_EXTENSIONS];
+    input.accept = extensions.map((extension) => `.${extension}`).join(",");
     input.style.display = "none";
     document.body.appendChild(input);
     let settled = false;
@@ -270,28 +281,42 @@ function pick_browser_files(): Promise<File[]> {
 }
 
 /**
- * 桌面端走系统文件对话框；浏览器预览走隐藏 file input。
+ * 按来源取附件并解析成可发送的文档。
+ *
+ * - `file`：文档与媒体，全部分组可选；
+ * - `image`：只给图片/视频；
+ * - `camera`：调原生相机桥拍一张（Android 才有，桌面端调用方应先判 `canCapturePhoto`）。
  *
  * `on_extract_start` 只在确实选到文件、即将开始解析时调用：
  * 用户取消选择时不会进入解析态，避免输入区被无端禁用。
  */
 export async function pick_documents(
   on_extract_start?: () => void,
+  source: AttachmentSource = "file",
 ): Promise<DocumentPickResult> {
   if (isTauriEnv()) {
-    const picked = await pick_file_paths({
-      extensions: ["*"],
-      multiple: true,
-      filters: [
-        { name: "文档与媒体", extensions: [...DOCUMENT_EXTENSIONS, ...MEDIA_EXTENSIONS] },
-        {
-          name: "Office 与 PDF",
-          extensions: ["docx", "pptx", "xlsx", "ods", "pdf", "doc", "ppt"],
-        },
-        { name: "文本文件", extensions: TEXT_EXTENSIONS },
-        { name: "图片/视频", extensions: MEDIA_EXTENSIONS },
-      ],
-    });
+    const picked =
+      source === "camera"
+        ? await captureWithNativeBridge()
+        : await pick_file_paths({
+            extensions: source === "image" ? MEDIA_EXTENSIONS : ["*"],
+            multiple: true,
+            filters:
+              source === "image"
+                ? [{ name: "图片/视频", extensions: MEDIA_EXTENSIONS }]
+                : [
+                    {
+                      name: "文档与媒体",
+                      extensions: [...DOCUMENT_EXTENSIONS, ...MEDIA_EXTENSIONS],
+                    },
+                    {
+                      name: "Office 与 PDF",
+                      extensions: ["docx", "pptx", "xlsx", "ods", "pdf", "doc", "ppt"],
+                    },
+                    { name: "文本文件", extensions: TEXT_EXTENSIONS },
+                    { name: "图片/视频", extensions: MEDIA_EXTENSIONS },
+                  ],
+          });
     if (picked.length === 0) {
       return { documents: [], failures: [] };
     }
@@ -302,10 +327,46 @@ export async function pick_documents(
       picked.map((file) => file.name),
     );
   }
-  const files = await pick_browser_files();
+  // 浏览器预览没有系统相机：拍摄退回为选一张图片。
+  const files = await pick_browser_files(source === "image" || source === "camera");
   if (files.length === 0) {
     return { documents: [], failures: [] };
   }
   on_extract_start?.();
   return read_browser_files(files);
+}
+
+/** 调原生相机桥拍一张；桥不存在时返回空数组（调用方按取消处理）。 */
+function captureWithNativeBridge(): Promise<PickedFile[]> {
+  return new Promise((resolve, reject) => {
+    const bridge = window.aiBulterAttachments;
+    if (typeof bridge?.capture !== "function") {
+      resolve([]);
+      return;
+    }
+    let is_settled = false;
+    const finish = (action: () => void): void => {
+      if (is_settled) {
+        return;
+      }
+      is_settled = true;
+      window.clearTimeout(timer);
+      delete window.__aiBulterAttachmentsPicked;
+      action();
+    };
+    const timer = window.setTimeout(
+      () => finish(() => resolve([])),
+      ATTACHMENT_PICK_TIMEOUT_MS,
+    );
+    window.__aiBulterAttachmentsPicked = (payload) => {
+      finish(() => {
+        if (payload.error) {
+          reject(new Error(payload.error));
+          return;
+        }
+        resolve(payload.files ?? []);
+      });
+    };
+    bridge.capture();
+  });
 }
