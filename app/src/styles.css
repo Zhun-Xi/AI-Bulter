@@ -1,34 +1,75 @@
 @import "tailwindcss";
-/* Radix 浮层的 data-state 进出场工具类（animate-in / fade-in-0 / zoom-in-95 …）。 */
-@import "tw-animate-css";
+@import "./ui/motion/tokens.css";
 
+/*
+ * 语义 token：组件只引用这一层名字，不写具体颜色。
+ *
+ * 这里给的是默认值（橙蓝主题）；另外两套主题在下面的 `html[data-theme]`
+ * 块里覆盖同名变量，组件代码完全不变。「纯白」只是把背景压成平涂。
+ */
 @theme {
-  --color-canvas: #f4f5f7;
-  --color-sidebar: #f1f2f4;
-  --color-bg: #ffffff;
-  --color-fg: #191b20;
-  --color-muted: #878c94;
-  --color-line: #e8eaed;
-  --color-line-strong: #dcdfe3;
-  --color-hover: #eceef1;
-  --color-accent: #0f9f6e;
-  --color-accent-soft: #c9f4de;
-  --color-accent-fg: #0c3f2c;
-  --color-danger: #d9534f;
+  /* 文字 */
+  --color-fg: #1b1d22;
+  --color-fg-soft: #5c616b;
+  --color-muted: #8b909a;
+  --color-fg-inverse: #ffffff;
 
-  --radius-card: 14px;
-  --radius-control: 10px;
-  --radius-panel: 18px;
+  /* 表面 */
+  --color-surface: #ffffff;
+  --color-surface-raised: rgba(255, 255, 255, 0.86);
+  --color-surface-sunken: rgba(255, 255, 255, 0.55);
+  --color-line: rgba(27, 29, 34, 0.08);
+  --color-line-strong: rgba(27, 29, 34, 0.14);
+  --color-hover: rgba(27, 29, 34, 0.05);
 
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 30px -18px rgba(16, 24, 40, 0.18);
-  --shadow-float: 0 2px 6px rgba(16, 24, 40, 0.05), 0 24px 60px -32px rgba(16, 24, 40, 0.24);
+  /* 用户气泡：深色 */
+  --color-bubble-user: #23262d;
+  --color-bubble-user-fg: #ffffff;
+
+  /* 强调色：跟随主题 */
+  --color-accent: #3d7de0;
+  --color-accent-soft: rgba(61, 125, 224, 0.12);
+  --color-accent-fg: #ffffff;
+
+  /* 状态 */
+  --color-danger: #d94b45;
+  --color-danger-soft: rgba(217, 75, 69, 0.1);
+  --color-success: #17996b;
+
+  /* 背景渐变三段 */
+  --color-bg-top: #c4d9f7;
+  --color-bg-mid: #e9eff9;
+  --color-bg-bottom: #f6d0a6;
+
+  /* 圆角 */
+  --radius-control: 12px;
+  --radius-card: 20px;
+  --radius-panel: 26px;
+  --radius-pill: 999px;
+
+  /* 阴影：轻，只在浮层与卡片上用 */
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 12px 32px -20px rgba(16, 24, 40, 0.2);
+  --shadow-float: 0 2px 8px rgba(16, 24, 40, 0.06), 0 28px 64px -28px rgba(16, 24, 40, 0.28);
 
   --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;
   --font-mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
 
-  /* 动效节奏：只保留两档时长，与既有 150/200ms 一致；缓动统一走这一条。 */
-  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+html[data-theme="pink-blue"] {
+  --color-bg-top: #c8daf7;
+  --color-bg-mid: #f1e8f6;
+  --color-bg-bottom: #f7c4d8;
+  --color-accent: #c0508f;
+  --color-accent-soft: rgba(192, 80, 143, 0.12);
+}
+
+html[data-theme="pure-white"] {
+  --color-bg-top: #f5f6f8;
+  --color-bg-mid: #f5f6f8;
+  --color-bg-bottom: #f5f6f8;
+  --color-accent: #23262d;
+  --color-accent-soft: rgba(35, 38, 45, 0.08);
 }
 
 /*
@@ -44,7 +85,6 @@
 /*
  * 交互轴：触控变体。粗指针（手机、平板）或窄视口下命中，
  * 与按宽度的布局断点（md = 768px）解耦——触控目标取决于「怎么点」，不取决于「多宽」。
- * 触控目标的最小尺寸、输入框字号、悬停才出现的控件常显，都只用这一个变体表达。
  */
 @custom-variant touch {
   @media (pointer: coarse), (max-width: 767px) {
@@ -78,7 +118,7 @@
     --app-height: 100dvh;
     /* 可视视口顶部相对布局视口的偏移；键盘把视口顶起时非 0。 */
     --app-top: 0px;
-    /* 键盘遮挡的高度：底部固定元素（底部抽屉）据此抬到键盘上方。 */
+    /* 键盘遮挡的高度：底部固定元素据此抬到键盘上方。 */
     --keyboard-inset: 0px;
     /* 系统安全区；Android 原生层会以内联样式覆盖成真实值。 */
     --safe-top: env(safe-area-inset-top, 0px);
@@ -99,15 +139,13 @@
    * 抽屉是「任意处右滑」打开：如果这里还是 touch-action: auto，
    * Chromium 会把横滑当成自己的手势（侧滑导航 / 横向滚动），
    * 中途发 pointercancel，甚至直接触发页面回退，前端根本接管不到。
-   * 必须写在 html 上：横向 overscroll 的导航判定看的是根元素，
-   * 只写 body 不生效。
+   * 必须写在 html 上：横向 overscroll 的导航判定看的是根元素，只写 body 不生效。
    * 需要横向滚动的容器用 data-swipe-exempt 自行声明 pan-x。
    */
   html {
     touch-action: pan-y;
   }
 
-  /* 触控：去掉双击缩放的点按延迟与点按高亮。 */
   a,
   button,
   input,
@@ -118,69 +156,17 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* 横向滚动容器（厂商 chips、设置 pills）保留自己的横滑，不交给抽屉。 */
   [data-swipe-exempt] {
     touch-action: pan-x;
   }
 
-  @keyframes sheet-rise-in {
-    from {
-      transform: translateY(100%);
-    }
-    to {
-      transform: translateY(0);
-    }
-  }
-
-  @keyframes drawer-slide-in {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(0);
-    }
-  }
-
-  @keyframes drawer-slide-out {
-    from {
-      transform: translateX(0);
-    }
-    to {
-      transform: translateX(-100%);
-    }
-  }
-
-  @keyframes fade-rise {
-    from {
-      opacity: 0;
-      transform: translateY(6px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  .drawer-slide {
-    animation: drawer-slide-in 180ms var(--ease-out-soft);
-  }
-
-  /* 关闭时先播退场再卸载；时长与入场对称，避免「滑进来快、关掉瞬没」。 */
-  .drawer-slide-out {
-    animation: drawer-slide-out 180ms var(--ease-out-soft) forwards;
-  }
-
-  .fade-rise {
-    animation: fade-rise 220ms var(--ease-out-soft) both;
-  }
-
   body {
     margin: 0;
-    background-color: var(--color-canvas);
+    background-color: var(--color-bg-mid);
     color: var(--color-fg);
     font-family: var(--font-sans);
-    font-size: 14px;
-    line-height: 1.65;
+    font-size: 15px;
+    line-height: 1.6;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     /* 移动端不随内容横向漂移；避免下拉整页橡皮筋把顶部栏推出视野。 */
@@ -195,14 +181,13 @@
     margin: 0;
   }
 
-  /* 选区与焦点环跟随中性墨色：全站强调色已收敛为灰/黑。 */
   ::selection {
-    background-color: var(--color-hover);
+    background-color: var(--color-accent-soft);
     color: var(--color-fg);
   }
 
   :focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--color-fg) 40%, transparent);
+    outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
     outline-offset: 2px;
   }
 
@@ -219,37 +204,132 @@
     border: 3px solid transparent;
     border-radius: 999px;
     background-clip: content-box;
-    background-color: #d3d6db;
+    background-color: rgba(27, 29, 34, 0.16);
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background-color: #b9bdc4;
-  }
-
-  .sheet-rise {
-    animation: sheet-rise-in 220ms var(--ease-out-soft);
-  }
-
-  /*
-   * 「减少动态效果」的全局兜底。
-   *
-   * 关键：只把时长压到 0.01ms，不写 animation: none。
-   * Radix 的 Presence 靠 animationend 决定何时卸载，animation-name 必须还在，
-   * 否则弹层会「动画没了、DOM 也永远不卸载」。
-   */
-  @media (prefers-reduced-motion: reduce) {
-    *,
-    ::before,
-    ::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      scroll-behavior: auto !important;
-    }
+    background-color: rgba(27, 29, 34, 0.26);
   }
 }
 
-/* 助手消息的 Markdown 排版：与全局 14px / 1.75 的字号节奏对齐。 */
+/* ── 主题背景 ───────────────────────────────────────────────── */
+
+.theme-background {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background: linear-gradient(
+    180deg,
+    var(--color-bg-top) 0%,
+    var(--color-bg-mid) 46%,
+    var(--color-bg-bottom) 100%
+  );
+}
+
+/*
+ * 顶部一块很淡的高光，让渐变不至于从上到下像一条直线。
+ * 只用 transform 做极缓慢的漂移，不触发重排；减少动态效果时停住。
+ */
+.theme-background__glow {
+  position: absolute;
+  top: -30%;
+  left: -20%;
+  width: 140%;
+  height: 80%;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 255, 255, 0.55) 0%,
+    rgba(255, 255, 255, 0) 68%
+  );
+  animation: theme-glow-drift 26s var(--ease-in-out) infinite alternate;
+  will-change: transform;
+}
+
+html[data-theme="pure-white"] .theme-background__glow {
+  display: none;
+}
+
+@keyframes theme-glow-drift {
+  from {
+    transform: translate3d(-4%, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(4%, 3%, 0) scale(1.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-background__glow {
+    animation: none;
+  }
+}
+
+/* ── 页面切换 ───────────────────────────────────────────────── */
+
+::view-transition-old(root) {
+  animation: page-fade-out 160ms var(--ease-in) both;
+}
+
+::view-transition-new(root) {
+  animation: page-fade-in 280ms var(--ease-out) both;
+}
+
+@keyframes page-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes page-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+::view-transition-group(chat-title) {
+  animation-duration: 280ms;
+  animation-timing-function: var(--ease-out);
+}
+
+/* 共享元素在过渡期间要脱离文档流参与动画，避免被父级 overflow 裁掉。 */
+[data-view-transition-title] {
+  view-transition-name: chat-title;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  ::view-transition-group(chat-title) {
+    animation: none;
+  }
+}
+
+/* ── 通用入场 ───────────────────────────────────────────────── */
+
+.fade-rise {
+  animation: fade-rise 280ms var(--ease-out) both;
+}
+
+@keyframes fade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── Markdown 排版 ──────────────────────────────────────────── */
+
 .markdown-content {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -284,19 +364,15 @@
 }
 
 .markdown-content h1 {
-  font-size: 1.32em;
+  font-size: 1.3em;
 }
 
 .markdown-content h2 {
-  font-size: 1.18em;
+  font-size: 1.16em;
 }
 
 .markdown-content h3 {
-  font-size: 1.06em;
-}
-
-.markdown-content h4 {
-  font-size: 1em;
+  font-size: 1.05em;
 }
 
 .markdown-content ul,
@@ -326,15 +402,14 @@
 }
 
 .markdown-content a {
-  /* 链接靠下划线区分，不靠色相：与全站中性强调色一致。 */
-  color: var(--color-fg);
+  color: var(--color-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .markdown-content code {
   border-radius: 6px;
-  background-color: var(--color-canvas);
+  background-color: rgba(27, 29, 34, 0.06);
   padding: 0.1em 0.35em;
   font-family: var(--font-mono);
   font-size: 0.88em;
@@ -342,9 +417,8 @@
 
 .markdown-content pre {
   overflow-x: auto;
-  border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
-  background-color: var(--color-canvas);
+  background-color: rgba(27, 29, 34, 0.05);
   padding: 10px 12px;
 }
 
@@ -358,7 +432,7 @@
 .markdown-content blockquote {
   border-left: 3px solid var(--color-line-strong);
   padding-left: 10px;
-  color: var(--color-muted);
+  color: var(--color-fg-soft);
 }
 
 .markdown-content table {
@@ -373,11 +447,6 @@
   border: 1px solid var(--color-line);
   padding: 4px 8px;
   text-align: left;
-}
-
-.markdown-content th {
-  background-color: var(--color-canvas);
-  font-weight: 600;
 }
 
 .markdown-content hr {
@@ -427,12 +496,12 @@
 /*
  * 流式过程中新追加的 Markdown 块淡入。
  *
- * React 按位置复用 DOM 节点：已有块不会重新挂载，只有新块播一次，
- * 所以不会跟着每个 token 重播。这里只动 opacity/translate，不动布局高度 ——
- * 消息列表靠 scrollHeight 贴底，任何高度动画都会让自动滚动抖。
+ * React 按位置复用 DOM 节点：已有块不会重新挂载，只有新块播一次。
+ * 这里只动 opacity/translate，不动布局高度 —— 消息列表靠 scrollHeight 贴底，
+ * 任何高度动画都会让自动滚动抖。
  */
 .markdown-content-streaming > * {
-  animation: block-fade-in 180ms var(--ease-out-soft) both;
+  animation: block-fade-in 180ms var(--ease-out) both;
 }
 
 @keyframes block-fade-in {
@@ -446,56 +515,8 @@
   }
 }
 
-/*
- * 路由切换的 View Transition。
- *
- * 只有支持 document.startViewTransition 的浏览器/WebView 才会触发；
- * 不支持时前端直接 navigate，无副作用。侧栏与页头的会话标题共用
- * chat-title 这个名称，切换会话时会从侧栏位置滑到页头位置。
- */
-::view-transition-old(root) {
-  animation: page-fade-out 150ms var(--ease-out-soft) both;
-}
-
-::view-transition-new(root) {
-  animation: page-fade-in 220ms var(--ease-out-soft) both;
-}
-
-@keyframes page-fade-out {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes page-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-::view-transition-group(chat-title) {
-  animation-duration: 260ms;
-  animation-timing-function: var(--ease-out-soft);
-}
-
-/* 共享元素在过渡期间要脱离文档流参与动画，避免被父级 overflow 裁掉。 */
-[data-view-transition-title] {
-  view-transition-name: chat-title;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .markdown-content-streaming > * {
-    animation: none;
-  }
-
-  ::view-transition-old(root),
-  ::view-transition-new(root),
-  ::view-transition-group(chat-title) {
     animation: none;
   }
 }

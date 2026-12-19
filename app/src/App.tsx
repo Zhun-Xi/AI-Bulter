@@ -1,5 +1,5 @@
 import { AppRouter } from "@/app/router";
-import { ErrorBoundary } from "@/shared/ui/error_boundary";
+import { ErrorBoundary } from "@/ui/primitives/error_boundary";
 
 function App() {
   return (

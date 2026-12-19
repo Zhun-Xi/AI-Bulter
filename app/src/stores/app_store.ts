@@ -9,10 +9,12 @@ export interface ToastItem {
   id: string;
   message: string;
   tone: ToastTone;
+  /** 到期时间戳：视图据此开始退场，退场播完才从数组里删掉。 */
+  expires_at: number;
 }
 
-const TOAST_DURATION_MS = 3200;
-const toast_timers = new Map<string, number>();
+/** 提示停留时长；到期后由视图播放退场动画再移除。 */
+export const TOAST_DURATION_MS = 3200;
 
 /** 侧边栏宽度的持久化键；常驻侧栏与抽屉共用一个值，跨重启保留。 */
 const SIDEBAR_WIDTH_STORAGE_KEY = "ai-bulter:sidebar-width";
@@ -46,6 +48,8 @@ interface AppState {
   is_sidebar_collapsed: boolean;
   /** 侧栏以覆盖层形式展开（中屏展开层 / 窄屏抽屉）；同一时刻只会有一种形态。 */
   is_sidebar_overlay_open: boolean;
+  /** 窄屏会话抽屉是否打开；手势、顶栏按钮、遮罩与返回键都读写这一份。 */
+  is_session_drawer_open: boolean;
   sidebar_width: number;
   /** 软键盘正在弹出（可视视口明显矮于布局视口）；由 useAppViewport 维护。 */
   is_keyboard_open: boolean;
@@ -59,6 +63,8 @@ interface AppState {
   commitSidebarWidth: () => void;
   openSidebarOverlay: () => void;
   closeSidebarOverlay: () => void;
+  openSessionDrawer: () => void;
+  closeSessionDrawer: () => void;
   setKeyboardOpen: (is_open: boolean) => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (toast_id: string) => void;
@@ -68,6 +74,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   app_meta: null,
   is_sidebar_collapsed: false,
   is_sidebar_overlay_open: false,
+  is_session_drawer_open: false,
   sidebar_width: readStoredSidebarWidth(),
   is_keyboard_open: false,
   toasts: [],
@@ -103,24 +110,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
   closeSidebarOverlay: () => {
     set({ is_sidebar_overlay_open: false });
   },
+  openSessionDrawer: () => {
+    set({ is_session_drawer_open: true });
+  },
+  closeSessionDrawer: () => {
+    set({ is_session_drawer_open: false });
+  },
   setKeyboardOpen: (is_open) => {
     set({ is_keyboard_open: is_open });
   },
   pushToast: (message, tone = "info") => {
     const id = generateId();
-    set((state) => ({ toasts: [...state.toasts, { id, message, tone }] }));
-    const timer = window.setTimeout(() => {
-      toast_timers.delete(id);
-      set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
-    }, TOAST_DURATION_MS);
-    toast_timers.set(id, timer);
+    set((state) => ({
+      toasts: [
+        ...state.toasts,
+        { id, message, tone, expires_at: Date.now() + TOAST_DURATION_MS },
+      ],
+    }));
   },
   dismissToast: (toast_id) => {
-    const timer = toast_timers.get(toast_id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      toast_timers.delete(toast_id);
-    }
     set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== toast_id) }));
   },
 }));

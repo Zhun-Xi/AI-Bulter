@@ -1,0 +1,37 @@
+/*
+ * 动效语言：全站只有这一套时长与缓动。
+ *
+ * 三档时长对应三种「距离感」：
+ * - instant：状态反馈（按压、勾选），要立刻有回应；
+ * - quick：小范围出现/消失（菜单、气泡、Toast）；
+ * - smooth：整块内容进出（弹窗、矮抽屉、页面）。
+ *
+ * 缓动分「出场」与「收场」：出场用 expo-out（起步快、尾巴长，落点轻），
+ * 收场用 ease-in（起步慢、越走越快，消失得干脆）。对称使用同一档时长。
+ */
+:root {
+  --duration-instant: 120ms;
+  --duration-quick: 180ms;
+  --duration-smooth: 280ms;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+/*
+ * 「减少动态效果」的全局兜底。
+ *
+ * 只把时长压到接近 0、保留 animation-name：浮层的卸载由自研 Presence 靠
+ * WAAPI 的 finished 事件决定，写 `animation: none` 会让元素永远收不到结束信号。
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

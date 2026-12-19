@@ -1,0 +1,133 @@
+import type { ComponentProps, ReactNode } from "react";
+import { cn } from "@/shared/lib/cn";
+
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonSize = "sm" | "md" | "lg";
+
+/**
+ * 按钮变体。
+ *
+ * `primary` 是全站唯一带主题强调色的按钮，一个画面里最多出现一次；
+ * 其余操作用 `secondary`（白底描边）与 `ghost`（无底）。
+ */
+const VARIANT_CLASS: Record<ButtonVariant, string> = {
+  primary:
+    "bg-accent text-accent-fg shadow-[0_1px_2px_rgba(16,24,40,.12)] hover:opacity-92 active:opacity-85 disabled:bg-line disabled:text-muted disabled:shadow-none",
+  secondary:
+    "border border-line-strong bg-surface text-fg hover:bg-hover disabled:text-muted disabled:opacity-60",
+  ghost: "text-fg-soft hover:bg-hover hover:text-fg disabled:text-muted disabled:opacity-60",
+  danger:
+    "bg-danger-soft text-danger hover:bg-danger/15 disabled:text-danger/50 disabled:opacity-60",
+};
+
+// 触控环境下（touch 变体）统一抬到 44px 热区；桌面保持紧凑。
+const SIZE_CLASS: Record<ButtonSize, string> = {
+  sm: "h-8 touch:min-h-11 px-3 text-[13px]",
+  md: "h-9 touch:min-h-11 px-4 text-[14px]",
+  lg: "h-11 touch:min-h-12 px-5 text-[15px]",
+};
+
+export interface ButtonProps extends ComponentProps<"button"> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+}
+
+export function Button({
+  variant = "secondary",
+  size = "md",
+  type = "button",
+  className,
+  ...props
+}: ButtonProps) {
+  return (
+    <button
+      type={type}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-control font-medium",
+        "transition-[background-color,border-color,color,opacity,transform] duration-[var(--duration-instant)]",
+        // 按压缩放只给细指针（鼠标）：触控端缩放会把 44px 热区一起缩小。
+        "fine:active:scale-[0.97] motion-reduce:transition-none",
+        "disabled:cursor-not-allowed",
+        VARIANT_CLASS[variant],
+        SIZE_CLASS[size],
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export interface IconButtonProps
+  extends Omit<ComponentProps<"button">, "children" | "aria-label"> {
+  /** 供无障碍与原生 hover 提示使用。 */
+  label: string;
+  variant?: "ghost" | "secondary" | "primary";
+  size?: "sm" | "md" | "lg";
+  children: ReactNode;
+}
+
+export function IconButton({
+  label,
+  variant = "ghost",
+  size = "md",
+  type = "button",
+  className,
+  children,
+  ...props
+}: IconButtonProps) {
+  return (
+    <button
+      type={type}
+      aria-label={label}
+      title={label}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center rounded-full text-fg-soft",
+        "transition-[color,background-color,opacity,transform] duration-[var(--duration-instant)]",
+        "fine:active:scale-[0.94] motion-reduce:transition-none",
+        "hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
+        variant === "secondary" && "border border-line-strong bg-surface text-fg",
+        variant === "primary" && "bg-accent text-accent-fg hover:bg-accent hover:opacity-92",
+        size === "sm" && "size-8 touch:size-11",
+        size === "md" && "size-9 touch:size-11",
+        size === "lg" && "size-11 touch:size-12",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * 顶栏与底栏上的白色圆形按钮（图1 那种）。
+ *
+ * 尺寸比普通图标钮大一圈，浮在渐变背景上要靠白底与轻阴影「立住」。
+ */
+export function CircleButton({
+  label,
+  className,
+  children,
+  type = "button",
+  ...props
+}: Omit<IconButtonProps, "variant" | "size">) {
+  return (
+    <button
+      type={type}
+      aria-label={label}
+      title={label}
+      className={cn(
+        "inline-flex size-11 shrink-0 items-center justify-center rounded-full",
+        "bg-surface text-fg shadow-[0_1px_2px_rgba(16,24,40,.06),0_6px_18px_-8px_rgba(16,24,40,.22)]",
+        "transition-[transform,box-shadow,background-color] duration-[var(--duration-instant)]",
+        "fine:hover:shadow-[0_2px_4px_rgba(16,24,40,.08),0_10px_24px_-10px_rgba(16,24,40,.28)]",
+        "fine:active:scale-[0.95] motion-reduce:transition-none",
+        "disabled:cursor-not-allowed disabled:opacity-45",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+}
