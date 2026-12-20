@@ -222,7 +222,18 @@ export function ChatPage() {
         reasoning_effort: keep_effort ?? readModelEffort(active_config.id, next_model),
       });
     }
-  }, [configs, effective_config_id, is_configs_loading, model_selection]);
+    // 依赖里故意不写 model_selection：本 effect 自己会 setState，
+    // 把被它改写的对象放进依赖会形成「改 → 重跑 → 再改」的无限循环。
+    // 用原始字段做依赖，既能跟上用户的选择，也不会自我触发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    configs,
+    effective_config_id,
+    is_configs_loading,
+    model_selection.config_id,
+    model_selection.model,
+    model_selection.reasoning_effort,
+  ]);
 
   const selected_config =
     configs.find((config) => config.id === model_selection.config_id) ?? null;

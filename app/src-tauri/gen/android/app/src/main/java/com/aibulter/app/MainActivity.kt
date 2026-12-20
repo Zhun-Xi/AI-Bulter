@@ -1,12 +1,8 @@
 package com.aibulter.app
 
-import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
-import android.graphics.Rect
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +17,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
@@ -39,13 +36,6 @@ class SafeAreaInsetsBridge {
     private var right_css_px = 0f
     private var bottom_css_px = 0f
     private var left_css_px = 0f
-
-    /** 已从系统返回手势里排除的左侧带状区域（CSS 像素，0 表示没有）。 */
-    @Volatile
-    var swipe_band_top_css_px = -1f
-
-    @Volatile
-    var swipe_band_bottom_css_px = -1f
 
     /** 记下当前安全区；软键盘弹出时底部归零，键盘本身就是底边。 */
     fun updateInsets(insets: WindowInsetsCompat, density: Float, is_ime_visible: Boolean) {
@@ -71,21 +61,6 @@ class SafeAreaInsetsBridge {
             bottom_css_px,
             left_css_px,
         )
-
-    /**
-     * 右滑手势可用的纵向范围（CSS 像素）。
-     *
-     * top < 0 表示没有可用排除带：可能是三键导航（系统无边缘返回手势，整屏都能滑），
-     * 或系统拒绝排除。前端据 top/bottom 决定从哪里起手。
-     */
-    @JavascriptInterface
-    fun getSwipeBand(): String =
-        String.format(
-            Locale.US,
-            "{\"top\":%.2f,\"bottom\":%.2f}",
-            swipe_band_top_css_px,
-            swipe_band_bottom_css_px,
-        )
 }
 
 class MainActivity : TauriActivity() {
@@ -99,6 +74,9 @@ class MainActivity : TauriActivity() {
     private lateinit var pick_folder_launcher: ActivityResultLauncher<Uri?>
     private lateinit var pick_attachments_launcher: ActivityResultLauncher<Array<String>>
     private lateinit var pick_attachment_launcher: ActivityResultLauncher<Array<String>>
+    private lateinit var take_picture_launcher: ActivityResultLauncher<Uri>
+    /** 正在等待相机写入的照片路径；相机返回后据此回传。 */
+    private var pending_photo_path: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 网页只有浅色主题：系统栏固定用深色图标，避免跟随系统深色模式变成白图标压在白底上。
@@ -120,59 +98,6 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(ModelImportBridge(), MODEL_IMPORT_BRIDGE_NAME)
         webView.addJavascriptInterface(AttachmentBridge(), ATTACHMENT_BRIDGE_NAME)
         installOverlayBackBridge(webView)
-        installSwipeExclusion(webView)
-    }
-
-    /**
-     * 把屏幕左侧一条带状区域从系统返回手势里排除，供网页的「右滑开抽屉」使用。
-     *
-     * Android 10+ 的返回手势由 SystemUI 在最上层监听：应用能收到 pointerdown，
-     * 但横移超过 touch slop 后指针会被 pilfer，网页只收到 pointercancel，
-     * 前端再怎么 preventDefault 都拦不住。唯一可靠的办法是系统手势排除区。
-     *
-     * 限制：系统对每条边可排除的高度有上限（AOSP 约 200dp），所以只能排除一段，
-     * 不能让整条左缘都能滑。这里取「除顶部标题与底部标签栏之外的中间带」，
-     * 高度按限制动态取；前端只在这条带内启用右滑。
-     *
-     * 坐标系是 View 本地坐标：WebView 是内容根视图，(0, y, width, y+height) 即物理左缘。
-     */
-    private fun installSwipeExclusion(webView: WebView) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            // API 29 才引入；更低版本三键导航没有边缘返回手势，前端右滑可直接用。
-            return
-        }
-        fun apply() {
-            val width = webView.width
-            val height = webView.height
-            if (width <= 0 || height <= 0) {
-                return
-            }
-            val density = resources.displayMetrics.density
-            val edge_px = (SWIPE_EXCLUSION_EDGE_DP * density).toInt().coerceAtLeast(1)
-            // 排除带高度：AOSP 对每条边的可排除**高度**有上限（约 200dp），宽度没有类似限制。
-            // 所以把整条竖带做宽、只受高度约束：宽度给到 40dp，手指不必贴着屏幕边缘起手。
-            val limit_px = (SYSTEM_GESTURE_EXCLUSION_LIMIT_DP * density).toInt()
-            // 尽量用满上限，同时避开状态栏与底部手势条（各留 8dp 余量）。
-            val safe_top_px = (8 * density).toInt()
-            val safe_bottom_px = (8 * density).toInt()
-            val usable_height = (height - safe_top_px - safe_bottom_px).coerceAtLeast(edge_px)
-            val band_height = minOf(limit_px, usable_height).coerceAtLeast(edge_px)
-            // 纵向居中：让用户在屏幕中部随手一划就能拉出来，而不是只能从某个固定高度起手。
-            val band_top = (safe_top_px + (usable_height - band_height) / 2).coerceAtLeast(0)
-            val rect = Rect(0, band_top, edge_px, band_top + band_height)
-            // 同时挂到根容器与 WebView：部分设备只认「直接接收触摸的 View」上的排除区，
-            // WebView 内部有独立触摸层，单独设置可能不生效。
-            ViewCompat.setSystemGestureExclusionRects(webView, listOf(rect))
-            val content_root = findViewById<View>(android.R.id.content)
-            if (content_root != null) {
-                ViewCompat.setSystemGestureExclusionRects(content_root, listOf(rect))
-            }
-            // 把这条带的 CSS 像素范围告诉网页，前端只在这里启用右滑。
-            safe_area_bridge.swipe_band_top_css_px = band_top / density
-            safe_area_bridge.swipe_band_bottom_css_px = (band_top + band_height) / density
-        }
-        webView.post { apply() }
-        webView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> apply() }
     }
 
     override fun onDestroy() {
@@ -313,6 +238,55 @@ class MainActivity : TauriActivity() {
             registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 handleAttachmentsPicked(uri?.let { listOf(it) } ?: emptyList())
             }
+        // 相机：TakePicture 直接把照片写进我们指定的私有文件，成功与否都走同一条回传链路。
+        take_picture_launcher =
+            registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+                handlePhotoCaptured(success)
+            }
+    }
+
+    /**
+     * 打开系统相机拍一张。
+     *
+     * 目标文件先在应用私有目录里建好，用 FileProvider 暴露给相机应用写；
+     * 拍照成功后直接把真实路径交给网页，与选文件走的是同一条解析链路。
+     * 没有相机应用时回传错误，网页据此提示。
+     */
+    private fun startPhotoCapture() {
+        val target_dir = File(filesDir, ATTACHMENT_DIR_NAME).apply { mkdirs() }
+        val target = File(target_dir, "${java.util.UUID.randomUUID()}-photo.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", target)
+        }.getOrNull()
+        if (uri == null) {
+            deliverAttachmentsPicked(emptyList(), "无法创建照片文件")
+            return
+        }
+        pending_photo_path = target.absolutePath
+        try {
+            take_picture_launcher.launch(uri)
+        } catch (error: Exception) {
+            pending_photo_path = null
+            target.delete()
+            deliverAttachmentsPicked(emptyList(), "没有可用的相机应用")
+        }
+    }
+
+    /** 相机返回：成功就直接回传真实路径，失败则删掉空文件按取消处理。 */
+    private fun handlePhotoCaptured(success: Boolean) {
+        val path = pending_photo_path
+        pending_photo_path = null
+        if (path == null) {
+            deliverAttachmentsPicked(emptyList(), null)
+            return
+        }
+        val file = File(path)
+        if (!success || !file.exists() || file.length() == 0L) {
+            file.delete()
+            deliverAttachmentsPicked(emptyList(), null)
+            return
+        }
+        deliverAttachmentsPicked(listOf(Pair(file.name, file.absolutePath)), null)
     }
 
     private fun handleAttachmentsPicked(uris: List<Uri>?) {
@@ -467,6 +441,12 @@ class MainActivity : TauriActivity() {
                 }
             }
         }
+
+        /** 网页调用：window.aiBulterAttachments.capture()，打开相机拍一张。 */
+        @JavascriptInterface
+        fun capture() {
+            main_handler.post { startPhotoCapture() }
+        }
     }
 
     /** 把网页传来的扩展名数组转 MIME；"*" 与无法识别的项统一落到任意文件。 */
@@ -549,15 +529,5 @@ class MainActivity : TauriActivity() {
         const val ATTACHMENT_KEEP_MS = 7L * 24 * 60 * 60 * 1000
         /** 与后端 MAX_MEDIA_BYTES 一致：单文件 20 MB。 */
         const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
-        /**
-         * 排除带的左缘宽度（dp）。
-         *
-         * 系统只限制每条边可排除的**高度**（约 200dp），宽度可以放宽；
-         * 24dp 太窄，手指很难落在里面，是「右滑拉不出抽屉」的主因之一。
-         * 40dp 在常见手机上约等于一个指腹宽度。
-         */
-        const val SWIPE_EXCLUSION_EDGE_DP = 40f
-        /** 系统对每条边可排除高度的常见上限（dp）；超过部分由系统静默忽略。 */
-        const val SYSTEM_GESTURE_EXCLUSION_LIMIT_DP = 200f
     }
 }

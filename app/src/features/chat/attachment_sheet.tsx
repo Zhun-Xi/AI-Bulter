@@ -80,7 +80,7 @@ function AttachmentOption({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "flex w-full touch:min-h-13 items-center gap-3 rounded-control px-3 py-2.5 text-left",
+        "flex w-full min-h-13 items-center gap-3 rounded-control px-3 py-2.5 text-left",
         "transition-colors duration-[var(--duration-instant)] hover:bg-hover",
         "disabled:cursor-not-allowed disabled:opacity-50",
       )}

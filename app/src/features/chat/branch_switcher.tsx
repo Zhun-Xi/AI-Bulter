@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { useChatStore, selectBranchInfo } from "@/stores/chat_store";
@@ -9,8 +10,11 @@ export interface BranchSwitcherProps {
 
 /** 同一父节点下有多条分支时，显示 `n/m` 并允许左右切换。 */
 export function BranchSwitcher({ node_id, disabled }: BranchSwitcherProps) {
-  const branch_info = useChatStore((state) => selectBranchInfo(state, node_id));
+  // 只订阅 nodes 本身，再在组件里算分支信息：
+  // zustand 的选择器要返回稳定引用，直接返回算出来的新对象会触发无限重渲染。
+  const nodes = useChatStore((state) => state.nodes);
   const activateNode = useChatStore((state) => state.activateNode);
+  const branch_info = useMemo(() => selectBranchInfo({ nodes }, node_id), [nodes, node_id]);
 
   if (!branch_info || branch_info.sibling_count <= 1) {
     return null;

@@ -72,7 +72,7 @@ export function MobileTabBar() {
     >
       <div
         ref={bar_ref}
-        className="relative flex h-14 flex-1 items-center rounded-pill bg-surface p-1 shadow-float"
+        className="relative flex h-15 flex-1 items-center rounded-pill bg-surface p-1 shadow-float"
       >
         <span
           ref={pill_ref}
@@ -90,7 +90,9 @@ export function MobileTabBar() {
               aria-current={is_active ? "page" : undefined}
               onClick={(event) => go(entry.to, is_active, event)}
               className={cn(
-                "relative z-10 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-pill",
+                // min-h-11：页签本身内容只有图标 + 文字（约 40px），
+                // 不垫高就达不到 44px 触控下限。
+                "relative z-10 flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-pill",
                 "text-[11px] transition-colors duration-[var(--duration-instant)]",
                 is_active ? "text-fg" : "text-muted",
               )}
@@ -108,7 +110,7 @@ export function MobileTabBar() {
         aria-current={is_schedule_active ? "page" : undefined}
         onClick={(event) => go(SCHEDULE_ENTRY.to, is_schedule_active, event)}
         className={cn(
-          "flex size-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-full text-[11px]",
+          "flex size-15 shrink-0 flex-col items-center justify-center gap-0.5 rounded-full text-[11px]",
           "shadow-float transition-[background-color,color,transform] duration-[var(--duration-instant)]",
           "fine:active:scale-[0.95] motion-reduce:transition-none",
           is_schedule_active ? "bg-accent text-accent-fg" : "bg-surface text-fg",

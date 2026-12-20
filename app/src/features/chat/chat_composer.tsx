@@ -448,7 +448,7 @@ export function ChatComposer({
           disabled={is_extracting || is_generating}
           onClick={() => setSheetOpen(true)}
           className={cn(
-            "inline-flex size-10 shrink-0 items-center justify-center rounded-full text-fg-soft",
+            "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg-soft",
             "transition-colors hover:bg-hover hover:text-fg",
             (is_extracting || is_generating) && "cursor-not-allowed opacity-50",
           )}
@@ -486,7 +486,7 @@ export function ChatComposer({
             aria-label="停止生成"
             title="停止生成，已生成内容会保留"
             onClick={on_stop}
-            className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-hover text-fg transition-colors hover:bg-line-strong"
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-hover text-fg transition-colors hover:bg-line-strong"
           >
             <Square size={13} fill="currentColor" />
           </button>
@@ -495,7 +495,7 @@ export function ChatComposer({
             type="button"
             title="尚未配置模型，点击前往设置"
             onClick={on_manage_configs}
-            className="inline-flex h-10 shrink-0 items-center gap-1 rounded-pill bg-hover px-3 text-[12.5px] text-fg transition-colors hover:bg-line-strong"
+            className="inline-flex h-11 shrink-0 items-center gap-1 rounded-pill bg-hover px-3 text-[12.5px] text-fg transition-colors hover:bg-line-strong"
           >
             去配置模型
           </button>
@@ -507,7 +507,7 @@ export function ChatComposer({
             disabled={!can_send}
             onClick={() => void handleSend()}
             className={cn(
-              "inline-flex size-10 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-[var(--duration-instant)]",
+              "inline-flex size-11 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-[var(--duration-instant)]",
               "fine:active:scale-[0.94] motion-reduce:transition-none",
               can_send
                 ? "bg-bubble-user text-bubble-user-fg"
