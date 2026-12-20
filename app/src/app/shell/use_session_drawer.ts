@@ -220,6 +220,10 @@ export function useSessionDrawer(width: number): SessionDrawerController {
     animation_ref.current?.cancel();
     animation_ref.current = null;
     gesture_start_ref.current = progress_ref.current;
+    // 起手就挂列表：拖到一半要能看到内容（DSH Go 是始终挂载的）。
+    // 这一步发生在方向判定刚通过时，样式还没开始连续写，
+    // 渲染与后续跟手并行，不会拖慢起手那一帧。
+    setContentMounted(true);
   }, []);
 
   const follow = useCallback(
@@ -267,6 +271,10 @@ export function useSessionDrawer(width: number): SessionDrawerController {
   // 权威状态变化（顶栏按钮、返回键、遮罩、换页）：把画面补到对应位置。
   useEffect(() => {
     committed_ref.current = is_open;
+    if (is_open) {
+      // 按钮打开时列表要和面板一起出现：等动画结束再挂会看到滑到一半的空白面板。
+      setContentMounted(true);
+    }
     // 按钮/返回键这类入口没有手速，速度传 0 走普通 glide 补间。
     animateTo(is_open ? 1 : 0, 0);
   }, [is_open, animateTo]);
