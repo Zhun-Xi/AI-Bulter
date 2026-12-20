@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ChevronRight,
@@ -44,7 +44,7 @@ export interface SessionSidebarProps {
  *
  * 桌面侧栏、窄屏抽屉、中屏覆盖层共用这一份内容。
  */
-export function SessionSidebar({
+function SessionSidebarImpl({
   on_navigate,
   show_header = true,
   show_destinations = true,
@@ -380,6 +380,14 @@ export function SessionSidebar({
     </div>
   );
 }
+
+/**
+ * 会话列表内容。
+ *
+ * 用 memo 包住：抽屉开合会让外壳重渲染，列表本身不必跟着重跑——
+ * 它挂着一整棵会话行，重渲染一次就是几十次订阅求值。
+ */
+export const SessionSidebar = memo(SessionSidebarImpl);
 
 function SessionGroup({
   title,

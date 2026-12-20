@@ -216,6 +216,39 @@ export function DialogContent({
  * 跟手阶段直接写 transform，不触发渲染；松手按位移或速度决定去留，
  * 收尾用 WAAPI，时长按剩余距离与手速换算。
  */
+/**
+ * 矮抽屉的收尾：按剩余距离与手速算时长，用速度匹配的缓动接上手感。
+ *
+ * 这是「下拉关闭」，和侧边抽屉不同——它是单向的短距离动作，
+ * 用缓动比弹簧更干脆（弹簧会先回弹再滑走，显得拖沓）。
+ */
+function animateSheetSettle(
+  element: HTMLElement,
+  from: number,
+  to: number,
+  velocity: number,
+  on_done: () => void,
+): void {
+  const distance = Math.abs(to - from);
+  if (distance < 1) {
+    on_done();
+    return;
+  }
+  element
+    .animate(
+      [
+        { transform: `translate3d(0, ${from}px, 0)` },
+        { transform: `translate3d(0, ${to}px, 0)` },
+      ],
+      {
+        duration: settleDuration(distance, velocity),
+        easing: velocityMatchedEasing((velocity * 200) / Math.max(distance, 1)),
+        fill: "both",
+      },
+    )
+    .finished.then(on_done, () => {});
+}
+
 function SheetDragHandle({
   content_ref,
   on_close,
@@ -229,53 +262,38 @@ function SheetDragHandle({
     enabled: true,
     axis: "y",
     root_ref: content_ref,
-    extent,
     can_start: (event) =>
       event.target instanceof Element && event.target.closest("[data-drag-handle]") !== null,
-    render: (offset) => {
-      const element = content_ref.current;
-      if (element) {
-        element.style.transform = `translate3d(0, ${offset}px, 0)`;
-      }
-    },
-    on_settle: (should_stay, offset, velocity) => {
-      const element = content_ref.current;
-      if (!element) {
-        return;
-      }
-      const target = should_stay ? 0 : extent;
-      const distance = Math.abs(target - offset);
-      element.animate(
-        [
-          { transform: `translate3d(0, ${offset}px, 0)` },
-          { transform: `translate3d(0, ${target}px, 0)` },
-        ],
-        {
-          duration: settleDuration(distance, velocity),
-          easing: velocityMatchedEasing((velocity * 200) / Math.max(distance, 1)),
-          fill: "both",
-        },
-      ).finished.then(
-        () => {
-          if (!should_stay) {
-            on_close();
-          } else {
-            element.style.transform = "";
-          }
-        },
-        () => {},
-      );
-    },
-    on_drag_start: () => {
+    on_start: () => {
       const element = content_ref.current;
       if (element) {
         setExtent(element.offsetHeight);
       }
     },
-    // 下拉关闭：位移超过 96px 或速度超过 500px/s。
-    threshold_ratio: 0.3,
-    threshold_max_px: 96,
-    fling_velocity: 0.5,
+    on_move: (delta) => {
+      const element = content_ref.current;
+      if (element) {
+        // 只往下拉；往上拉不回弹（松手回原位即可）。
+        element.style.transform = `translate3d(0, ${Math.max(0, delta)}px, 0)`;
+      }
+    },
+    on_end: (delta, velocity) => {
+      const element = content_ref.current;
+      if (!element) {
+        return;
+      }
+      const offset = Math.max(0, delta);
+      // 下拉关闭：位移超过 96px 或向下速度超过 0.5px/ms。
+      const should_close = offset > 96 || velocity > 0.5;
+      const target = should_close ? extent : 0;
+      animateSheetSettle(element, offset, target, velocity, () => {
+        if (should_close) {
+          on_close();
+        } else {
+          element.style.transform = "";
+        }
+      });
+    },
   });
 
   return (

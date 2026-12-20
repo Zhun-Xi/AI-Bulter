@@ -22,10 +22,9 @@ export interface NavEntry {
 }
 
 /**
- * 手机底栏的三个页签：聊天、记忆、设置。
+ * 手机底栏的三个页签：聊天、记忆、日程。
  *
- * 日程不在这里：它由底栏右侧的独立圆钮进入，点开后内容区切到日程，
- * 底栏本身保持可见，所以选中态也不体现在页签上。
+ * 设置不在这里：它由底栏右侧的独立圆钮进入，是整页推入、隐藏底栏的二级页。
  */
 export const TAB_ENTRIES: NavEntry[] = [
   {
@@ -36,23 +35,23 @@ export const TAB_ENTRIES: NavEntry[] = [
   },
   { to: "/memory", label: "记忆", icon: Brain, matchPath: (pathname) => pathname === "/memory" },
   {
-    to: "/settings",
-    label: "设置",
-    icon: Settings,
-    matchPath: (pathname) => pathname.startsWith("/settings"),
+    to: "/schedule",
+    label: "日程",
+    icon: CalendarDays,
+    matchPath: (pathname) => pathname === "/schedule",
   },
 ];
 
-/** 日程入口：底栏右侧的独立圆钮。 */
-export const SCHEDULE_ENTRY: NavEntry = {
-  to: "/schedule",
-  label: "日程",
-  icon: CalendarDays,
-  matchPath: (pathname) => pathname === "/schedule",
+/** 底栏右侧的独立圆钮：设置。 */
+export const SETTINGS_ENTRY: NavEntry = {
+  to: "/settings",
+  label: "设置",
+  icon: Settings,
+  matchPath: (pathname) => pathname.startsWith("/settings"),
 };
 
 /** 桌面侧栏里的顶级导航：四个入口并列。 */
-export const PRIMARY_NAV_ENTRIES: NavEntry[] = [...TAB_ENTRIES, SCHEDULE_ENTRY];
+export const PRIMARY_NAV_ENTRIES: NavEntry[] = [...TAB_ENTRIES, SETTINGS_ENTRY];
 
 export function isNavEntryActive(entry: NavEntry, pathname: string): boolean {
   return entry.matchPath(pathname);

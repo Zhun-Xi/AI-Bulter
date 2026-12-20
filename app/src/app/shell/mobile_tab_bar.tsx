@@ -4,7 +4,7 @@ import { cn } from "@/shared/lib/cn";
 import { prefersReducedMotion } from "@/ui/motion/reduced_motion";
 import { EASE_OUT, DURATION_SMOOTH } from "@/ui/motion/curves";
 import { navigateWithTransition } from "./navigate_with_transition";
-import { isNavEntryActive, SCHEDULE_ENTRY, TAB_ENTRIES } from "./nav_entries";
+import { isNavEntryActive, SETTINGS_ENTRY, TAB_ENTRIES } from "./nav_entries";
 
 /**
  * 窄屏主导航：白色胶囊里的三个页签 + 右侧独立的日程圆钮。
@@ -20,7 +20,7 @@ export function MobileTabBar() {
   const pill_ref = useRef<HTMLSpanElement | null>(null);
   const previous_left_ref = useRef<number | null>(null);
 
-  const is_schedule_active = SCHEDULE_ENTRY.matchPath(pathname);
+  const is_settings_active = SETTINGS_ENTRY.matchPath(pathname);
 
   useLayoutEffect(() => {
     const bar = bar_ref.current;
@@ -106,18 +106,18 @@ export function MobileTabBar() {
 
       <button
         type="button"
-        aria-label={SCHEDULE_ENTRY.label}
-        aria-current={is_schedule_active ? "page" : undefined}
-        onClick={(event) => go(SCHEDULE_ENTRY.to, is_schedule_active, event)}
+        aria-label={SETTINGS_ENTRY.label}
+        aria-current={is_settings_active ? "page" : undefined}
+        onClick={(event) => go(SETTINGS_ENTRY.to, is_settings_active, event)}
         className={cn(
           "flex size-15 shrink-0 flex-col items-center justify-center gap-0.5 rounded-full text-[11px]",
           "shadow-float transition-[background-color,color,transform] duration-[var(--duration-instant)]",
           "fine:active:scale-[0.95] motion-reduce:transition-none",
-          is_schedule_active ? "bg-accent text-accent-fg" : "bg-surface text-fg",
+          is_settings_active ? "bg-accent text-accent-fg" : "bg-surface text-fg",
         )}
       >
-        <SCHEDULE_ENTRY.icon size={20} strokeWidth={is_schedule_active ? 2.1 : 1.8} />
-        {SCHEDULE_ENTRY.label}
+        <SETTINGS_ENTRY.icon size={20} strokeWidth={is_settings_active ? 2.1 : 1.8} />
+        {SETTINGS_ENTRY.label}
       </button>
     </nav>
   );

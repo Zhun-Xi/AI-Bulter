@@ -53,10 +53,6 @@ export function SessionDrawer({
   useDrag({
     enabled: gesture_enabled,
     axis: "x",
-    extent: width,
-    // 只做打开：已打开时不再跟手。关闭走遮罩、返回键与抽屉内导航——
-    // 抽屉打开后左滑会撞上系统返回手势，前端不硬扛。
-    is_locked: is_open,
     can_start: (event) => {
       // 没有原生排除带之后，最左缘这条窄带留给系统手势。
       if (event.clientX <= SYSTEM_EDGE_GUARD_PX) {
@@ -68,8 +64,12 @@ export function SessionDrawer({
       }
       return document.querySelector(OVERLAY_SELECTOR) === null;
     },
-    render: controller.follow,
-    on_settle: controller.settle,
+    // 抽屉已开时左滑能推回、右滑继续推：同一根手指全程归它。
+    allow_reverse: () => is_open,
+    on_start: controller.begin,
+    on_move: controller.follow,
+    // 速度单位是 px/ms，向右为正。
+    on_end: (_delta, velocity) => controller.end(velocity),
   });
 
   return (
@@ -85,7 +85,9 @@ export function SessionDrawer({
         ref={controller.panel_ref}
         role="navigation"
         aria-label="会话历史"
-        aria-hidden={!is_open}
+        // 不用 aria-hidden 表达开合：它一变会让整棵子树重渲染，
+        // 面板里是完整会话列表，这一下正好卡在动画起步的那一帧。
+        // 收起时 visibility: hidden 本身就会把内容移出无障碍树。
         className={cn(
           "fixed bottom-0 left-0 top-[var(--safe-top)] z-40 flex flex-col overflow-hidden",
           "rounded-r-panel bg-surface pb-[var(--safe-bottom)] shadow-float",
@@ -94,11 +96,15 @@ export function SessionDrawer({
         )}
         style={{
           width,
-          transform: `translate3d(${-width}px, 0, 0)`,
+          transform: `translate3d(${-(width + 24)}px, 0, 0)`,
           visibility: "hidden",
+          // 提升成独立合成层：每帧只改 transform，不触发重绘/重排。
+          willChange: "transform",
         }}
       >
-        {children}
+        {/* 首次打开前不渲染列表：冷启动时几十个会话行各自订阅 store，
+            提前挂上会把「点按钮」那一下变成一次长渲染。 */}
+        {controller.is_content_mounted ? children : null}
       </div>
     </>
   );
