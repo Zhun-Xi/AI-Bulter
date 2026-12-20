@@ -65,6 +65,19 @@ interface AppState {
   closeSidebarOverlay: () => void;
   openSessionDrawer: () => void;
   closeSessionDrawer: () => void;
+  /**
+   * 抽屉的「立即开合」实现，由壳层在挂载时注册。
+   *
+   * 按钮点击时直接调它，跳过「setState → 渲染 → effect」这条链路：
+   * 实测那条链路要 70ms 动画才起步，用户感知是「点了没反应才滑出来」。
+   */
+  session_drawer_actions: {
+    open: () => void;
+    close: () => void;
+  } | null;
+  setSessionDrawerActions: (
+    actions: { open: () => void; close: () => void } | null,
+  ) => void;
   setKeyboardOpen: (is_open: boolean) => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (toast_id: string) => void;
@@ -111,10 +124,24 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set({ is_sidebar_overlay_open: false });
   },
   openSessionDrawer: () => {
+    const actions = get().session_drawer_actions;
+    if (actions) {
+      actions.open();
+      return;
+    }
     set({ is_session_drawer_open: true });
   },
   closeSessionDrawer: () => {
+    const actions = get().session_drawer_actions;
+    if (actions) {
+      actions.close();
+      return;
+    }
     set({ is_session_drawer_open: false });
+  },
+  session_drawer_actions: null,
+  setSessionDrawerActions: (actions) => {
+    set({ session_drawer_actions: actions });
   },
   setKeyboardOpen: (is_open) => {
     set({ is_keyboard_open: is_open });

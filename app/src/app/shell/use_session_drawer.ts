@@ -57,6 +57,14 @@ export interface SessionDrawerController {
   follow: (delta_px: number) => void;
   /** 手势结束：带速度（px/ms，向右为正）决定去留。 */
   end: (velocity: number) => void;
+  /**
+   * 按钮/遮罩开合：**当场启动动画**，不等 React 走一遍渲染。
+   *
+   * 走 store 的话链路是「点击 → setState → 渲染 → effect → 动画启动」，
+   * 实测要 70ms 才动起来，用户感知就是「点了没反应，过一下才滑」。
+   */
+  open: () => void;
+  close: () => void;
 }
 
 export function useSessionDrawer(width: number): SessionDrawerController {
@@ -268,14 +276,40 @@ export function useSessionDrawer(width: number): SessionDrawerController {
     [animateTo],
   );
 
-  // 权威状态变化（顶栏按钮、返回键、遮罩、换页）：把画面补到对应位置。
+  /**
+   * 立即开合：先起动画，再把状态同步给 store。
+   *
+   * `committed_ref` 先写上，随后 effect 会发现「目标一致」而跳过重复动画。
+   */
+  const open = useCallback((): void => {
+    committed_ref.current = true;
+    setContentMounted(true);
+    animateTo(1, 0);
+    // 只写状态、不回写 actions：store 的 openSessionDrawer 已经会调到 actions.open，
+    // 在这里再调一次就成死循环（open → openSessionDrawer → actions.open → …）。
+    if (!useAppStore.getState().is_session_drawer_open) {
+      useAppStore.setState({ is_session_drawer_open: true });
+    }
+  }, [animateTo]);
+
+  const close = useCallback((): void => {
+    committed_ref.current = false;
+    animateTo(0, 0);
+    if (useAppStore.getState().is_session_drawer_open) {
+      useAppStore.setState({ is_session_drawer_open: false });
+    }
+  }, [animateTo]);
+
+  // 权威状态变化（返回键、换页、断点切换）：把画面补到对应位置。
+  // 按钮与遮罩走 open()/close() 直接起动画，走到这里时目标已一致，effect 不重复播。
   useEffect(() => {
     committed_ref.current = is_open;
     if (is_open) {
-      // 按钮打开时列表要和面板一起出现：等动画结束再挂会看到滑到一半的空白面板。
+      // 列表要和面板一起出现：等动画结束再挂会看到滑到一半的空白面板。
       setContentMounted(true);
     }
-    // 按钮/返回键这类入口没有手速，速度传 0 走普通 glide 补间。
+    // 按钮/遮罩已经用 open()/close() 直接起过动画，这里只处理「被其他来源改了状态」
+    // （返回键、换页、断点切换）。目标与当前进度一致时 animateTo 内部会直接返回。
     animateTo(is_open ? 1 : 0, 0);
   }, [is_open, animateTo]);
 
@@ -301,5 +335,7 @@ export function useSessionDrawer(width: number): SessionDrawerController {
     begin,
     follow,
     end,
+    open,
+    close,
   };
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { useAppStore } from "@/stores/app_store";
 import { SessionSidebar } from "@/app/sidebar/session_sidebar";
@@ -47,10 +47,24 @@ export function MobileShell() {
     [closeSessionDrawer],
   );
 
-  // 换页即收起抽屉：抽屉里的导航点完就该让出内容。
+  // 把「立即开合」注册进 store：顶栏按钮与遮罩点击直接调它，
+  // 不必等 React 走完一次渲染再启动动画（那条链路要 70ms 才起步）。
+  const setSessionDrawerActions = useAppStore((state) => state.setSessionDrawerActions);
   useEffect(() => {
-    closeSessionDrawer();
-  }, [location.pathname, closeSessionDrawer]);
+    setSessionDrawerActions({ open: drawer.open, close: drawer.close });
+    return () => setSessionDrawerActions(null);
+  }, [setSessionDrawerActions, drawer.open, drawer.close]);
+
+  // 换页即收起抽屉：抽屉里的导航点完就该让出内容。
+  // 跳过首次挂载——那时抽屉本来就是关的，无条件 close 会白跑一次动画。
+  const previous_path_ref = useRef(location.pathname);
+  useEffect(() => {
+    if (previous_path_ref.current === location.pathname) {
+      return;
+    }
+    previous_path_ref.current = location.pathname;
+    drawer.close();
+  }, [location.pathname]);
 
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">

@@ -46,9 +46,9 @@ export function SessionDrawer({
   children,
 }: SessionDrawerProps) {
   const is_open = useAppStore((state) => state.is_session_drawer_open);
-  const closeSessionDrawer = useAppStore((state) => state.closeSessionDrawer);
 
-  useBackDismiss(is_open, closeSessionDrawer);
+  // 返回键走 store（它只是「请求关闭」），但画面上由控制器 effect 补动画。
+  useBackDismiss(is_open, () => controller.close());
 
   useDrag({
     enabled: gesture_enabled,
@@ -77,7 +77,7 @@ export function SessionDrawer({
       <div
         ref={controller.mask_ref}
         aria-hidden="true"
-        onClick={closeSessionDrawer}
+        onClick={controller.close}
         className="fixed left-0 top-[var(--safe-top)] z-40 h-[var(--app-height)] w-full bg-[#101828]/28"
         style={{ opacity: 0, visibility: "hidden" }}
       />
