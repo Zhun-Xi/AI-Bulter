@@ -1,6 +1,8 @@
 package com.aibulter.app
 
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -239,10 +241,31 @@ class MainActivity : TauriActivity() {
                 handleAttachmentsPicked(uri?.let { listOf(it) } ?: emptyList())
             }
         // 相机：TakePicture 直接把照片写进我们指定的私有文件，成功与否都走同一条回传链路。
+        // 用自定义契约而不是 TakePicture 本身：原生的 createIntent 不带 URI 授权标志，
+        // 部分机型的相机应用会因 SecurityException 写不进 EXTRA_OUTPUT。
         take_picture_launcher =
-            registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            registerForActivityResult(CapturePhotoContract()) { success ->
                 handlePhotoCaptured(success)
             }
+    }
+
+    /**
+     * 相机契约：在 TakePicture 的基础上补上 URI 读写授权。
+     *
+     * 不少相机应用（尤其厂商定制版）会检查 Intent 上的授权标志，
+     * 只靠 FileProvider 的 `grantUriPermissions` 不够；再挂一份 ClipData
+     * 是为了兼容那些只从 ClipData 读 URI 的旧实现。
+     */
+    private inner class CapturePhotoContract : ActivityResultContracts.TakePicture() {
+        override fun createIntent(context: Context, input: Uri): Intent {
+            return super.createIntent(context, input).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                clipData = ClipData.newRawUri("", input)
+            }
+        }
     }
 
     /**
@@ -255,10 +278,17 @@ class MainActivity : TauriActivity() {
     private fun startPhotoCapture() {
         val target_dir = File(filesDir, ATTACHMENT_DIR_NAME).apply { mkdirs() }
         val target = File(target_dir, "${java.util.UUID.randomUUID()}-photo.jpg")
+        // 先建出空文件：部分相机应用只在文件已存在时才肯写入。
+        val created = runCatching { target.createNewFile() }.getOrDefault(false)
+        if (!created) {
+            deliverAttachmentsPicked(emptyList(), "无法创建照片文件")
+            return
+        }
         val uri = runCatching {
             FileProvider.getUriForFile(this, "$packageName.fileprovider", target)
         }.getOrNull()
         if (uri == null) {
+            target.delete()
             deliverAttachmentsPicked(emptyList(), "无法创建照片文件")
             return
         }

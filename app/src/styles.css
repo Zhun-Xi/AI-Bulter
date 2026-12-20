@@ -146,14 +146,28 @@ html[data-theme="pure-white"] {
     touch-action: pan-y;
   }
 
+  /*
+   * 交互元素只去掉双击缩放的延迟与高亮，不再放开横滑。
+   *
+   * `manipulation` 等价于 `pan-x pan-y pinch-zoom` —— 它会允许横向平移，
+   * 于是手指按在按钮/链接上再右滑时，浏览器会把这个手势当成自己的滑动并
+   * 发出 pointercancel，抽屉就拉不出来。这里统一收紧到 `pan-y`：保住纵向
+   * 滚动，横滑一律交给前端处理。
+   */
   a,
   button,
   input,
   select,
   textarea,
   [role="button"] {
-    touch-action: manipulation;
+    touch-action: pan-y;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  /* 文本输入在纵向上仍要能滚动（长文本域），横滑同样不放开。 */
+  textarea,
+  input {
+    touch-action: pan-y;
   }
 
   [data-swipe-exempt] {
