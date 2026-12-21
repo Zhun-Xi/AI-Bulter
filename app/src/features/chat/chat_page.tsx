@@ -362,17 +362,38 @@ export function ChatPage() {
     navigate("/chat");
   }
 
+  /**
+   * 页头标题以会话列表为优先来源。
+   *
+   * `rename()` 只刷新 `session_store.conversations`，从不写 `chat_store.conversation`
+   * （后者只由后端快照赋值）。若标题只读 `conversation.title`，改名后页头会一直显示旧值，
+   * 直到下一次快照刷新——手机端顶栏是唯一改名入口，这个滞后最刺眼。
+   *
+   * 反向依赖不成立：`chat_store` 已经 import `session_store`（`chat_store.ts`），
+   * 所以不能让 `session_store` 反过来依赖 `chat_store`。让页面来合并，两侧都不用改依赖方向。
+   */
+  const listed_title = useSessionStore(
+    (state) =>
+      conversationId
+        ? state.conversations.find((item) => item.id === conversationId)?.title
+        : undefined,
+  );
+  const title =
+    listed_title ?? conversation?.title ?? (is_loading ? "加载中…" : "新会话");
+
   function openRename(): void {
     if (!conversation) {
       return;
     }
-    setTitleDraft(conversation.title);
+    // 预填用合并后的标题：否则第二次点开会看到改名前的旧值。
+    setTitleDraft(title);
     setRenameOpen(true);
   }
 
   async function handleRename(): Promise<void> {
     const next_title = title_draft.trim();
-    if (!conversation || !next_title || next_title === conversation.title) {
+    // 比较基线同样用合并后的标题，避免「明明改了却被判成没改」而静默关窗。
+    if (!conversation || !next_title || next_title === title) {
       setRenameOpen(false);
       return;
     }
@@ -382,7 +403,6 @@ export function ChatPage() {
     }
   }
 
-  const title = conversation?.title ?? (is_loading ? "加载中…" : "新会话");
   const is_load_failed = !is_loading && !conversation && Boolean(last_error);
 
   const top_bar = is_narrow ? (

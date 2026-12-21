@@ -25,6 +25,7 @@ import {
   type AttachmentSource,
 } from "@/api/document_api";
 import { cn } from "@/shared/lib/cn";
+import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { useAppStore } from "@/stores/app_store";
 import { AttachmentSheet } from "./attachment_sheet";
 import { ModelSelector, type ChatModelSelection } from "./model_selector";
@@ -87,10 +88,21 @@ export function ChatComposer({
   const [is_picking, setPicking] = useState(false);
   const [is_dragging, setDragging] = useState(false);
   const [is_sheet_open, setSheetOpen] = useState(false);
+  /**
+   * 输入区是否「正在被使用」：决定模型选择器展开成文字还是收成图标。
+   *
+   * 用 JS 而不是 CSS `focus-within`：这里要的不只是样式，而是结构变化
+   * （收起态不渲染文字节点）。而且 `focus-within` 在点到「＋」后焦点移到
+   * 别处时会立刻失配，展开的文字会闪一下又缩回去。
+   */
+  const [is_composer_active, setComposerActive] = useState(false);
+  const root_ref = useRef<HTMLDivElement | null>(null);
   const textarea_ref = useRef<HTMLTextAreaElement | null>(null);
   /** 系统文件对话框是否已打开；用于拦住重复触发。 */
   const is_picking_ref = useRef(false);
   const pushToast = useAppStore((state) => state.pushToast);
+  // 只有窄屏才把模型选择器收成图标：宽屏胶囊够宽，完整文字更好读。
+  const is_narrow = useIsNarrow();
   const is_controlled = draft_text !== undefined;
   const draft = is_controlled ? draft_text : inner_draft;
   const trimmed = draft.trim();
@@ -383,55 +395,71 @@ export function ChatComposer({
   }
 
   return (
-    <div className="relative flex w-full flex-col gap-1.5">
+    <div
+      ref={root_ref}
+      className="relative flex w-full flex-col gap-1.5"
+      // 焦点进出输入区时整体展开/收起。不用 onFocus/onBlur 冒泡的默认行为，
+      // 而是每次都判断「新的焦点是否还在本区域内」：点在「＋」、模型选择器
+      // 或附件 chip 上时焦点会转移，但不该把输入区判成失活。
+      onFocus={() => setComposerActive(true)}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !root_ref.current?.contains(next)) {
+          setComposerActive(false);
+        }
+      }}
+    >
       {is_dragging ? (
         <div className="pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-panel border-2 border-dashed border-accent bg-surface/90 text-fg fade-rise">
           <span className="text-[14px] font-medium">松开以添加文件</span>
         </div>
       ) : null}
 
-      {/* 模型选择与附件 chip 排在输入胶囊上方一行。 */}
-      <div className="flex flex-wrap items-center gap-1.5 px-1">
-        <ModelSelector
-          configs={configs}
-          selection={selection}
-          on_selection_change={on_selection_change}
-          on_manage_configs={on_manage_configs}
-        />
-        {attachments.map((attachment, index) => (
-          <span
-            key={`${attachment.name}-${index}`}
-            className="inline-flex max-w-[200px] items-center gap-1.5 rounded-pill bg-surface/80 px-2 py-1 text-[11.5px] text-fg-soft"
-          >
-            <FileText size={12} className="shrink-0" />
-            <span className="truncate">{attachment.name}</span>
-            {attachment.images?.length ? (
-              // 图片数与页码是用户判断「这份文档带图」的唯一线索，必须显式标出。
-              <span className="shrink-0 rounded-pill bg-hover px-1.5 text-[10.5px] text-muted">
-                图片 × {attachment.images.length}
-              </span>
-            ) : null}
-            <button
-              type="button"
-              aria-label={`移除附件 ${attachment.name}`}
-              className="shrink-0 rounded-full text-muted hover:text-fg"
-              onClick={() => removeAttachment(index)}
+      {/*
+       * 附件 chip 只在这里出现。模型选择器已经移进胶囊（见下），
+       * 所以这一行没有 chip、也不在解析时完全不渲染，不留空行。
+       */}
+      {attachments.length > 0 || is_extracting ? (
+        <div className="flex flex-wrap items-center gap-1.5 px-1">
+          {attachments.map((attachment, index) => (
+            <span
+              key={`${attachment.name}-${index}`}
+              className="inline-flex max-w-[200px] items-center gap-1.5 rounded-pill bg-surface/80 px-2 py-1 text-[11.5px] text-fg-soft"
             >
-              <X size={12} />
-            </button>
-          </span>
-        ))}
-        {is_extracting ? (
-          <span className="inline-flex items-center gap-1.5 px-1 py-1 text-[11.5px] text-muted">
-            <Loader2 size={12} className="animate-spin" />
-            正在解析文件…
-          </span>
-        ) : null}
-      </div>
+              <FileText size={12} className="shrink-0" />
+              <span className="truncate">{attachment.name}</span>
+              {attachment.images?.length ? (
+                // 图片数与页码是用户判断「这份文档带图」的唯一线索，必须显式标出。
+                <span className="shrink-0 rounded-pill bg-hover px-1.5 text-[10.5px] text-muted">
+                  图片 × {attachment.images.length}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                aria-label={`移除附件 ${attachment.name}`}
+                className="shrink-0 rounded-full text-muted hover:text-fg"
+                onClick={() => removeAttachment(index)}
+              >
+                <X size={12} />
+              </button>
+            </span>
+          ))}
+          {is_extracting ? (
+            <span className="inline-flex items-center gap-1.5 px-1 py-1 text-[11.5px] text-muted">
+              <Loader2 size={12} className="animate-spin" />
+              正在解析文件…
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       <div
         className={cn(
           "flex items-end gap-1.5 rounded-[28px] bg-surface px-2 py-1.5 shadow-float",
+          // 聚焦时向外扩一点：手机上左右各让出的空间让文本域明显变宽，
+          // 同时模型选择器展开也吃掉一部分宽度，两者一起构成「输入框变宽」的观感。
+          "max-md:transition-[margin] max-md:duration-[var(--duration-quick)]",
+          is_composer_active ? "max-md:-mx-2" : "max-md:mx-0",
           "transition-shadow duration-[var(--duration-instant)] focus-within:shadow-[0_2px_10px_rgba(16,24,40,.08),0_30px_70px_-30px_rgba(16,24,40,.34)]",
         )}
       >
@@ -459,6 +487,20 @@ export function ChatComposer({
             <Plus size={19} />
           )}
         </button>
+
+        {/*
+         * 模型选择器常驻胶囊内，紧跟「＋」：未聚焦时只有一个图标（与「＋」同为
+         * 44px 正圆），聚焦后展开成「厂商 · 模型」并占用文本域让出的宽度。
+         * 桌面端保持原来的完整文字胶囊（compact 不生效）。
+         */}
+        <ModelSelector
+          configs={configs}
+          selection={selection}
+          on_selection_change={on_selection_change}
+          on_manage_configs={on_manage_configs}
+          compact={is_narrow}
+          is_expanded={is_composer_active}
+        />
 
         <textarea
           ref={textarea_ref}

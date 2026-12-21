@@ -15,6 +15,7 @@ import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { useComposeDraftStore } from "@/stores/compose_draft_store";
+import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
 import { Button, IconButton } from "@/ui/primitives/button";
 import { Collapse } from "@/ui/primitives/collapse";
@@ -66,6 +67,7 @@ function SessionSidebarImpl({
   const draft_mode = useComposeDraftStore((state) => state.draft_mode);
   const setDraftMode = useComposeDraftStore((state) => state.setDraftMode);
   const resetDraftMode = useComposeDraftStore((state) => state.resetDraftMode);
+  const clearDraft = useComposeDraftStore((state) => state.clearDraft);
 
   const [is_create_folder_open, setCreateFolderOpen] = useState(false);
   const [new_folder_name, setNewFolderName] = useState("");
@@ -110,18 +112,37 @@ function SessionSidebarImpl({
     );
   }
 
-  const is_on_chat = location.pathname.startsWith("/chat");
-  // 按钮文案表达「点了会变成什么」：在聊天页且已是普通模式时，点它进入临时会话。
-  const is_toggle_temp = is_on_chat && draft_mode === "normal";
+  /**
+   * 是否已在新会话草稿页。
+   *
+   * 必须是精确的 `/chat`，不能是 `startsWith("/chat")`：后者会把 `/chat/:id`
+   * （正在看某个会话）也算成草稿页，于是「新建会话」被当成「切换临时模式」处理，
+   * 用户点下去既不跳转也不清会话——这正是之前那个「点了没反应」的 bug。
+   */
+  const is_draft_page = location.pathname === "/chat";
 
+  /**
+   * 新建会话：一律回到空白草稿页。
+   *
+   * 三步缺一不可：
+   * 1. `resetDraftMode()` 回到普通模式；
+   * 2. `clearDraft()` 清掉草稿——草稿是 localStorage 持久化的，不清的话
+   *    跳到空白页输入框里还留着上一段字，用户会以为「没新建成功」；
+   * 3. `chatStore.clear()` 清当前会话视图，否则会撞上两个竞态：
+   *    `chat_page` 的「首条消息回填路由」effect 会把用户弹回原会话；
+   *    在途流的 `started` 事件看到 `conversation_id === null` 会无条件接管旧 id。
+   */
   function handleNewSession(): void {
-    if (is_on_chat) {
-      setDraftMode(draft_mode === "normal" ? "temp" : "normal");
-      return;
-    }
     resetDraftMode();
+    clearDraft();
+    useChatStore.getState().clear();
     on_navigate?.();
     navigate("/chat");
+  }
+
+  /** 在新会话草稿页上切换普通/临时会话：只是模式开关，不复用「新建」入口。 */
+  function toggleTempMode(): void {
+    setDraftMode(draft_mode === "normal" ? "temp" : "normal");
   }
 
   async function handleCreateFolder(): Promise<void> {
@@ -160,24 +181,40 @@ function SessionSidebarImpl({
       {show_header ? (
         <div className="flex shrink-0 flex-col gap-2 px-3 pb-2 pt-3">
           <Button
-            variant={is_toggle_temp ? "secondary" : "primary"}
-            className={cn(
-              "w-full justify-start gap-2",
-              is_toggle_temp && "border-dashed",
-            )}
+            variant="primary"
+            className="w-full justify-start gap-2"
             onClick={handleNewSession}
           >
-            {is_toggle_temp ? (
-              <MessageCircleDashed size={16} />
-            ) : (
-              <MessageCirclePlus size={16} />
-            )}
-            {is_toggle_temp ? "临时会话模式" : "新建会话"}
+            <MessageCirclePlus size={16} />
+            新建会话
           </Button>
-          {is_on_chat && draft_mode === "temp" ? (
-            <p className="px-1 text-[12px] leading-snug text-muted">
-              临时会话不会保存，点上方按钮回到普通新会话
-            </p>
+          {/*
+           * 临时会话是「新建什么」的一个变体，不是另一个动作。
+           * 它只在草稿页上有意义（点了才会以临时模式开新会话），
+           * 所以不再挤占主按钮的文案与图标。
+           */}
+          {is_draft_page ? (
+            <button
+              type="button"
+              aria-pressed={draft_mode === "temp"}
+              onClick={toggleTempMode}
+              className={cn(
+                "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
+                draft_mode === "temp"
+                  ? "text-accent"
+                  : "text-muted hover:bg-hover hover:text-fg-soft",
+              )}
+            >
+              <MessageCircleDashed size={14} className="shrink-0" />
+              <span className="min-w-0 flex-1 truncate">临时会话（不保存）</span>
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  draft_mode === "temp" ? "bg-accent" : "bg-transparent",
+                )}
+              />
+            </button>
           ) : null}
           <div className="relative">
             <Search

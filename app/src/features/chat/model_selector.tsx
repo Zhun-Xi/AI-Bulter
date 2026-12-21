@@ -27,6 +27,15 @@ export interface ModelSelectorProps {
   on_selection_change: (selection: ChatModelSelection) => void;
   /** 打开模型配置页；未配置模型时也能从这里直达。 */
   on_manage_configs: () => void;
+  /**
+   * 紧凑形态：常驻输入胶囊内，未聚焦时只留一个图标。
+   *
+   * 手机上胶囊宽度就是屏幕宽度，完整文字会吃掉文本域的空间；
+   * 收成图标后，用户想换模型时点一下输入框就展开，不需要先腾出地方。
+   */
+  compact?: boolean;
+  /** 紧凑形态下是否已展开文字；非紧凑形态忽略。 */
+  is_expanded?: boolean;
 }
 
 function findModelSetting(config: ModelConfigView, model: string): ModelSetting {
@@ -67,12 +76,14 @@ function findEffectiveEffort(
   return null;
 }
 
-/** 输入条上方的模型选择器：单面板三段式——顶部厂商、中间模型、底部思考档位。 */
+/** 输入条上的模型选择器：单面板三段式——顶部厂商、中间模型、底部思考档位。 */
 export function ModelSelector({
   configs,
   selection,
   on_selection_change,
   on_manage_configs,
+  compact = false,
+  is_expanded = true,
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
   /** 正在浏览的厂商；档位区跟随这个厂商里已提交选中的模型。 */
@@ -119,24 +130,45 @@ export function ModelSelector({
       ? `${selected_config.name} · ${selected_model}`
       : selected_config.name;
 
+  // 紧凑形态收起时只剩图标：做一次无障碍名称兜底，读屏用户仍能听到当前模型。
+  const is_icon_only = compact && !is_expanded;
+  const accessible_label = is_icon_only
+    ? `选择本次对话使用的厂商与模型，当前：${label}`
+    : "选择本次对话使用的厂商与模型";
+
   return (
     <Menu open={open} onOpenChange={handleOpenChange}>
       <MenuTrigger
-        aria-label="选择本次对话使用的厂商与模型"
+        aria-label={accessible_label}
         title={effective_effort ? `${label} · ${findReasoningLevelLabel(effective_effort)}` : label}
         className={cn(
-          "inline-flex max-w-[260px] touch:min-h-11 items-center gap-1.5 rounded-pill bg-surface/80 px-2.5 py-1 text-[12.5px] text-fg-soft",
+          // 非紧凑形态（桌面）保持原样：胶囊底 + 完整文字。
+          !compact &&
+            "inline-flex max-w-[260px] touch:min-h-11 items-center gap-1.5 rounded-pill bg-surface/80 px-2.5 py-1 text-[12.5px] text-fg-soft",
           "transition-colors hover:bg-surface hover:text-fg",
+          compact &&
+            cn(
+              // 紧凑形态：高度锁 44px（与「＋」等高、满足触控下限），
+              // 宽度随内容走——收起时是 44px 正圆，展开时随文字变宽。
+              "inline-flex h-11 max-w-[220px] shrink-0 items-center gap-1 rounded-full text-[12.5px] text-fg-soft",
+              "transition-[max-width,padding,background-color] duration-[var(--duration-quick)]",
+              is_expanded ? "justify-start px-1.5" : "w-11 justify-center hover:bg-hover",
+            ),
         )}
       >
-        <Cpu size={13} className="shrink-0 max-md:hidden" />
-        <span className="min-w-0 truncate">{label}</span>
-        {effective_effort ? (
-          <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 text-[10.5px] text-accent">
-            {findReasoningLevelLabel(effective_effort)}
-          </span>
-        ) : null}
-        <ChevronDown size={13} className="shrink-0 text-muted" />
+        {/* 桌面端保留原来的小图标；手机上图标不再是装饰，而是唯一的收起态外观。 */}
+        <Cpu size={compact ? 17 : 13} className={cn("shrink-0", !compact && "max-md:hidden")} />
+        {is_icon_only ? null : (
+          <>
+            <span className="min-w-0 truncate">{label}</span>
+            {effective_effort ? (
+              <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 text-[10.5px] text-accent">
+                {findReasoningLevelLabel(effective_effort)}
+              </span>
+            ) : null}
+            <ChevronDown size={13} className="shrink-0 text-muted" />
+          </>
+        )}
       </MenuTrigger>
       <MenuContent align="end" min_width={280} className="max-w-[calc(100vw-24px)]">
         {configs.length === 0 ? (
