@@ -105,6 +105,20 @@ pub fn run() {
                 memory: crate::memory::MemoryService::new(data_dir.clone()),
                 data_dir,
             });
+
+            // 启动即预热向量模型：模型文件已在本地时把它读进内存，
+            // 用户发第一句话时就不用再等 ONNX 会话构建（冷启动要几百毫秒到数秒）。
+            // 两道闸：只加载缓存、绝不下载；记忆库没启用就不占那几百 MB 内存。
+            // 延后一点再起：让首帧绘制与首批数据请求先拿到 CPU 与磁盘。
+            let warmup_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                let state = warmup_handle.state::<AppState>();
+                if !state.memory.is_builtin_server_enabled(&state.db) {
+                    return;
+                }
+                state.memory.warm_up_embedding().await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

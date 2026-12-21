@@ -7,7 +7,6 @@ import {
   CONNECTOR_SETTINGS_ENTRIES,
   GENERAL_SETTINGS_ENTRIES,
 } from "@/app/shell/nav_entries";
-import { navigateWithTransition } from "@/app/shell/navigate_with_transition";
 
 /**
  * 设置首页（仿图2）：浅底、白色大圆角分组卡、卡内「图标 + 标签 + 右箭头」。
@@ -20,7 +19,7 @@ export function SettingsPage() {
   const navigate = useNavigate();
 
   function go(to: string): void {
-    navigateWithTransition(navigate, to);
+    void navigate(to);
   }
 
   return (
@@ -37,7 +36,10 @@ export function SettingsPage() {
         </header>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 md:px-6 md:py-6">
+      <div
+        data-page-content=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 md:px-6 md:py-6"
+      >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5">
           <section className="flex flex-col gap-2">
             <GroupLabel>连接器</GroupLabel>
@@ -108,7 +110,10 @@ export function SettingsDetailLayout({
         </header>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 md:px-6">
+      <div
+        data-page-content=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 md:px-6"
+      >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
           {is_narrow && description ? (
             <p className="text-[12.5px] leading-relaxed text-muted">{description}</p>

@@ -146,6 +146,8 @@ export function SchedulePage() {
        * 页面不再整体滚动；列表视图与桌面端仍由页面整体滚动。
        */}
       <div
+        // 换页动效只作用于这一块：标题区原地不动。
+        data-page-content=""
         className={cn(
           "flex min-h-0 flex-1 flex-col px-3 pb-3 md:px-6 md:pb-8",
           view === "timeline" ? "max-md:overflow-hidden md:overflow-y-auto" : "overflow-y-auto",

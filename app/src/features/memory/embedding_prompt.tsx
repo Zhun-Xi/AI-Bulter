@@ -114,15 +114,18 @@ export function useEmbeddingDownloadPrompt(): EmbeddingPromptState {
   }, [refreshStatus]);
 
   // 下载期间轮询；就绪后询问是否启用记忆功能。
+  //
+  // 只在 `phase === "downloading"` 时轮询：启动预热也会把 state 置成 loading，
+  // 那是后端自己读盘，前端没必要每秒问一次。
   useEffect(() => {
-    if (embedding?.state !== "loading") {
+    if (embedding?.state !== "loading" || embedding.phase !== "downloading") {
       return;
     }
     const timer = window.setInterval(() => {
       void refreshStatus();
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [embedding?.state, refreshStatus]);
+  }, [embedding?.state, embedding?.phase, refreshStatus]);
 
   useEffect(() => {
     if (

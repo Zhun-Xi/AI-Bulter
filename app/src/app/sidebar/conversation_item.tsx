@@ -26,7 +26,6 @@ import {
   DialogHeader,
 } from "@/ui/primitives/dialog";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/primitives/menu";
-import { navigateWithTransition } from "@/app/shell/navigate_with_transition";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 
 const LONG_PRESS_MS = 500;
@@ -76,8 +75,7 @@ export function ConversationItem({
   function openConversation(): void {
     select(conversation.id);
     on_navigate?.();
-    // 带 View Transition：会话标题会从侧栏位置滑到页头位置。
-    navigateWithTransition(navigate, `/chat/${conversation.id}`);
+    navigate(`/chat/${conversation.id}`);
   }
 
   function handleClick(event: MouseEvent<HTMLDivElement>): void {
@@ -179,15 +177,7 @@ export function ConversationItem({
           is_active && "bg-hover font-medium text-fg",
         )}
       >
-        <span
-          className="min-w-0 flex-1 truncate"
-          // 共享元素按断点分工，避免同一时刻出现两个同名节点：
-          // 窄屏（抽屉）由会话行带名字，关闭抽屉时标题飞到页头；
-          // 宽/中屏侧栏与页头同屏可见，名字只归页头，行不参与。
-          data-view-transition-title={is_active && is_narrow ? "" : undefined}
-        >
-          {conversation.title}
-        </span>
+        <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
         {is_generating ? (
           <span
             role="status"

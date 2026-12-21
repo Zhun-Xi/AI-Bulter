@@ -282,48 +282,17 @@ html[data-theme="pure-white"] .theme-background__glow {
 
 /* ── 页面切换 ───────────────────────────────────────────────── */
 
-::view-transition-old(root) {
-  animation: page-fade-out 160ms var(--ease-in) both;
-}
-
-::view-transition-new(root) {
-  animation: page-fade-in 280ms var(--ease-out) both;
-}
-
-@keyframes page-fade-out {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes page-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-::view-transition-group(chat-title) {
-  animation-duration: 280ms;
-  animation-timing-function: var(--ease-out);
-}
-
-/* 共享元素在过渡期间要脱离文档流参与动画，避免被父级 overflow 裁掉。 */
-[data-view-transition-title] {
-  view-transition-name: chat-title;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(root),
-  ::view-transition-new(root),
-  ::view-transition-group(chat-title) {
-    animation: none;
-  }
-}
+/*
+ * 换页只让「主内容区」（`[data-page-content]`）换场，标题区与底部输入区原地不动。
+ *
+ * 之前用 View Transition 截整页快照，结果标题、底栏、输入条都被卷进同一张
+ * 快照里一起淡入上移；想只动中间那块就得给每个区域单独起名字，而抽查下来
+ * 同名节点会在抽屉里外各出现一次，浏览器会直接丢弃整次过渡。
+ * 现在改成对目标元素播 WAAPI（见 `use_page_content_enter.ts`），
+ * 样式表里不再需要 `::view-transition-*` 规则。
+ *
+ * `fade-rise` 保留给浮层与卡片这类「局部出现」的场景，换页不再用它。
+ */
 
 /* ── 通用入场 ───────────────────────────────────────────────── */
 

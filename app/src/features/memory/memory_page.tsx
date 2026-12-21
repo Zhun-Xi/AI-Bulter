@@ -250,7 +250,13 @@ export function MemoryPage() {
     if (!embedding) {
       return;
     }
-    if (embedding.state === "loading" && !is_settings_expanded) {
+    // 只有真在下载文件才自动展开：启动预热也在 loading 态，
+    // 那是后台读盘，不该把用户的设置区强行拉出来。
+    if (
+      embedding.state === "loading" &&
+      embedding.phase === "downloading" &&
+      !is_settings_expanded
+    ) {
       auto_expanded_ref.current = true;
       restore_expanded_ref.current = is_settings_expanded;
       setSettingsExpanded(true);
@@ -488,7 +494,10 @@ export function MemoryPage() {
         </header>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4 md:px-6 md:pb-8">
+      <div
+        data-page-content=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4 md:px-6 md:pb-8"
+      >
         <div className="mx-auto flex w-full max-w-[880px] flex-col gap-3">
           <MemorySettingsPanel
             is_expanded={is_settings_expanded}

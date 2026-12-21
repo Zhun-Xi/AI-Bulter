@@ -8,7 +8,6 @@ import { useBreakpoint } from "@/shared/lib/use_breakpoint";
 import { SessionSidebar } from "@/app/sidebar/session_sidebar";
 import { Presence, type PresenceMotion } from "@/ui/motion/presence";
 import { DURATION_QUICK, DURATION_SMOOTH, EASE_IN, EASE_OUT } from "@/ui/motion/curves";
-import { navigateWithTransition } from "./navigate_with_transition";
 import {
   PRIMARY_NAV_ENTRIES,
   SETTINGS_NAV_ENTRIES,
@@ -75,7 +74,7 @@ export function DesktopShell() {
   }, [breakpoint, closeSidebarOverlay]);
 
   function navigateTo(to: string): void {
-    navigateWithTransition(navigate, to);
+    void navigate(to);
   }
 
   return (

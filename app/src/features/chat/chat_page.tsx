@@ -111,9 +111,15 @@ export function ChatPage() {
     setModelSelection(next);
   }
 
+  // 模型配置由 AppShell 在启动时统一拉取（用户可能先进记忆或日程页，
+  // 等到进聊天页才拉会让首句发言多等一次配置读取）。这里只在配置还是空的
+  // 时候补一次：覆盖「启动时那次请求失败、用户重进聊天页」的情况。
   useEffect(() => {
+    if (configs.length > 0 || is_configs_loading) {
+      return;
+    }
     void refreshModelConfigs();
-  }, [refreshModelConfigs]);
+  }, [configs.length, is_configs_loading, refreshModelConfigs]);
 
   useEffect(() => {
     const selectConversation = useSessionStore.getState().select;
@@ -478,7 +484,8 @@ export function ChatPage() {
           <MessageList model_selection={model_selection} />
           <div className="shrink-0">
             <div className="mx-auto w-full max-w-[780px] px-3 pb-3 pt-1 md:px-6 md:pb-5">
-              {embedding_status?.state === "loading" ? (
+              {embedding_status?.state === "loading" &&
+              embedding_status.phase === "downloading" ? (
                 <EmbeddingProgressBanner status={embedding_status} />
               ) : embedding_status?.state === "failed" && is_generating ? (
                 <p className="mb-2 flex items-start gap-1.5 rounded-card bg-surface/80 px-3 py-2 text-[12px] leading-relaxed text-fg-soft">
@@ -567,13 +574,7 @@ function DesktopChatHeader({
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 px-6">
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h1
-          className="truncate text-[15px] font-semibold tracking-[-0.01em] text-fg"
-          // 与侧栏当前会话标题共用同一个 view-transition-name。
-          // 窄屏抽屉里也会带名字，那时页头不参与（避免两个同名节点被浏览器丢弃）；
-          // 宽/中屏侧栏与页头同屏，名字只在这里。
-          data-view-transition-title={conversation ? "" : undefined}
-        >
+        <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-fg">
           {title}
         </h1>
         {conversation?.isTemp ? (
@@ -636,8 +637,12 @@ function ChatHero({
      * 输入条固定在底部——单手拇指不挪手就能够到输入框与发送键。
      */
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-4 md:justify-center md:px-6 md:pb-16">
-      <div className="fade-rise flex w-full max-w-[780px] flex-col max-md:min-h-0 max-md:flex-1 md:mx-auto">
-        <div className="flex flex-1 items-center justify-center pb-6 text-center md:mb-10 md:block md:flex-none md:pb-0">
+      <div className="flex w-full max-w-[780px] flex-col max-md:min-h-0 max-md:flex-1 md:mx-auto">
+        {/* 只给主内容打标记：下面的输入条属于「底部输入区」，换页时原地不动。 */}
+        <div
+          data-page-content=""
+          className="flex flex-1 items-center justify-center pb-6 text-center md:mb-10 md:block md:flex-none md:pb-0"
+        >
           <div>
             <h2 className="text-[24px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]">
               开始一段对话

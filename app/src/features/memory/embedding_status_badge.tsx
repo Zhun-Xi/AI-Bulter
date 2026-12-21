@@ -37,7 +37,10 @@ export function EmbeddingStatusBadge({
     return null;
   }
 
-  const is_downloading = embedding.state === "loading";
+  // 只有「真在下载文件」才算下载中：启动预热的加载（phase=loading/idle）
+  // 不该在每次开应用时弹一条进度条——那只是把模型读进内存，不需要用户操心。
+  const is_downloading =
+    embedding.state === "loading" && embedding.phase === "downloading";
   const is_failed = embedding.state === "failed";
   const is_ready_but_disabled = embedding.state === "ready" && !is_memory_enabled;
   if (!is_downloading && !is_failed && !is_ready_but_disabled) {

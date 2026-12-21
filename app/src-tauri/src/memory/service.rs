@@ -776,6 +776,30 @@ impl MemoryService {
         self.embedder.status()
     }
 
+    /// 启动预热：把已缓存的向量模型提前加载进内存，**不会下载任何文件**。
+    ///
+    /// 用户已经有模型时，首轮对话就不必再等 ONNX 会话构建（冷启动实测要几百毫秒
+    /// 到数秒，正好压在「第一次发言」上）。模型未缓存时这里什么都不做，
+    /// 是否下载仍由用户在界面上决定。
+    pub async fn warm_up_embedding(&self) {
+        self.embedder.warm_up_cached().await;
+    }
+
+    /// 内置记忆服务器是否启用。
+    ///
+    /// 记忆停用时向量模型对对话无贡献，预热只会白占几百 MB 内存，
+    /// 所以启动预热要先过这一关。读取失败按未启用处理：宁可少预热。
+    pub fn is_builtin_server_enabled(&self, db: &Database) -> bool {
+        db.with_conn(|conn| {
+            crate::store::mcp_store::find_mcp_server_row(
+                conn,
+                crate::memory::BUILTIN_MEMORY_SERVER_ID,
+            )
+        })
+        .map(|row| row.map(|row| row.enabled).unwrap_or(false))
+        .unwrap_or(false)
+    }
+
     pub fn list_pending_cleanups(&self, db: &Database) -> AppResult<Vec<EvidenceCleanupItem>> {
         db.with_conn(|conn| {
             let cleanups = store::list_pending_cleanup_rows(conn)?;

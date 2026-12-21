@@ -81,6 +81,17 @@ pub trait Embedder: Send + Sync {
         &self,
     ) -> Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>>;
 
+    /// 预热：只把**已缓存**的模型加载进内存，缺文件就静默失败。
+    ///
+    /// 启动时调用，让首次对话不必再等 ONNX 会话构建。与 `ensure_downloaded` 的分界
+    /// 是硬性的：这里绝不会发起任何下载，所以用户没同意下载时也可以放心调用。
+    fn warm_up_cached(
+        &self,
+    ) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        // 默认实现什么也不做：测试替身与不支持预热的实现不必关心启动时序。
+        Box::pin(async {})
+    }
+
     /// 从压缩包/目录导入模型文件并尝试加载。
     ///
     /// 测试替身没有真实模型文件，默认实现直接报「不支持」，避免测试误用。
@@ -473,6 +484,26 @@ impl Embedder for LocalEmbedder {
         Box::pin(async move {
             // 统一返回 ()：状态与进度都从 `status()` 读，调用方不关心实例。
             self.download_and_load_model().await.map(|_| ())
+        })
+    }
+
+    fn warm_up_cached(&self) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            // 已经就绪：无事可做，别在每次启动都重建 ONNX 会话。
+            if self.find_ready_model().is_some() {
+                return;
+            }
+            // 文件不齐就直接退出：`load_cached_model` 会把状态写成 Failed，
+            // 而「用户还没下载过」不该在启动时被当成加载失败去打扰界面。
+            if !model_cache_complete(&self.cache_dir) {
+                return;
+            }
+            match self.load_cached_model().await {
+                Ok(_) => tracing::info!("向量模型已在启动阶段预热完成"),
+                // 文件齐备但构建失败（文件损坏、内存不足）：记一笔就好，
+                // 界面上的重试入口会给出真实原因。
+                Err(error) => tracing::warn!(error = %error, "向量模型启动预热失败"),
+            }
         })
     }
 

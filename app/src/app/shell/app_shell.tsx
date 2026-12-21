@@ -5,6 +5,7 @@ import { useAppViewport } from "@/shared/lib/use_app_viewport";
 import { ThemeBackground } from "@/theme/background";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
+import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
 import { EvidenceCleanupDialog } from "@/features/memory/evidence_cleanup_dialog";
 import {
@@ -15,6 +16,7 @@ import {
 import { EmbeddingStatusBadge } from "@/features/memory/embedding_status_badge";
 import { DesktopShell } from "./desktop_shell";
 import { MobileShell } from "./mobile_shell";
+import { usePageContentEnter } from "./use_page_content_enter";
 
 /**
  * 应用壳：只做三件事。
@@ -30,6 +32,7 @@ export function AppShell() {
   const loadAppMeta = useAppStore((state) => state.loadAppMeta);
   const refreshSessions = useSessionStore((state) => state.refresh);
   const syncActiveGenerations = useChatStore((state) => state.syncActiveGenerations);
+  const refreshModelConfigs = useModelConfigStore((state) => state.refresh);
   const has_generating = useChatStore(
     (state) => state.active_generation_ids.length > 0 || state.is_generating,
   );
@@ -37,6 +40,8 @@ export function AppShell() {
   const embedding_prompt = useEmbeddingDownloadPrompt();
 
   useAppViewport();
+  // 换页只让主内容区换场：标题区与底部输入区原地不动。
+  usePageContentEnter();
 
   useEffect(() => {
     installBackDismissBridge();
@@ -47,7 +52,15 @@ export function AppShell() {
     void refreshSessions();
     // 刷新后一次性恢复所有会话的生成脉冲与停止入口。
     void syncActiveGenerations();
-  }, [loadAppMeta, refreshSessions, syncActiveGenerations]);
+    // 模型配置在启动时就拉：已有模型的话，首句发言不必再等一次配置读取。
+    // 放在壳层而不是聊天页，是因为用户可能先进记忆或日程页。
+    void refreshModelConfigs();
+  }, [
+    loadAppMeta,
+    refreshSessions,
+    syncActiveGenerations,
+    refreshModelConfigs,
+  ]);
 
   // 全局校准：存在脉冲时单个请求覆盖所有会话，任务结束即收口；
   // 不为每个会话单独轮询。

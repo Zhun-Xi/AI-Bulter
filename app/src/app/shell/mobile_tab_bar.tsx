@@ -3,7 +3,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
 import { prefersReducedMotion } from "@/ui/motion/reduced_motion";
 import { EASE_OUT, DURATION_SMOOTH } from "@/ui/motion/curves";
-import { navigateWithTransition } from "./navigate_with_transition";
 import { isNavEntryActive, SETTINGS_ENTRY, TAB_ENTRIES } from "./nav_entries";
 
 /**
@@ -62,7 +61,7 @@ export function MobileTabBar() {
       return;
     }
     event.preventDefault();
-    navigateWithTransition(navigate, to);
+    void navigate(to);
   }
 
   return (

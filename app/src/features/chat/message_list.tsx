@@ -123,6 +123,8 @@ export function MessageList({ model_selection }: MessageListProps) {
     <div
       ref={container_ref}
       onScroll={handleScroll}
+      // 换页动效只作用于这一块：标题区与底部输入区原地不动。
+      data-page-content=""
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-6 pt-4 md:px-6 md:pb-8 md:pt-6">
