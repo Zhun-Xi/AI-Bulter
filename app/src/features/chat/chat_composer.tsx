@@ -88,15 +88,6 @@ export function ChatComposer({
   const [is_picking, setPicking] = useState(false);
   const [is_dragging, setDragging] = useState(false);
   const [is_sheet_open, setSheetOpen] = useState(false);
-  /**
-   * 输入区是否「正在被使用」：决定模型选择器展开成文字还是收成图标。
-   *
-   * 用 JS 而不是 CSS `focus-within`：这里要的不只是样式，而是结构变化
-   * （收起态不渲染文字节点）。而且 `focus-within` 在点到「＋」后焦点移到
-   * 别处时会立刻失配，展开的文字会闪一下又缩回去。
-   */
-  const [is_composer_active, setComposerActive] = useState(false);
-  const root_ref = useRef<HTMLDivElement | null>(null);
   const textarea_ref = useRef<HTMLTextAreaElement | null>(null);
   /** 系统文件对话框是否已打开；用于拦住重复触发。 */
   const is_picking_ref = useRef(false);
@@ -104,14 +95,17 @@ export function ChatComposer({
   // 只有窄屏才把模型选择器收成图标：宽屏胶囊够宽，完整文字更好读。
   const is_narrow = useIsNarrow();
   /**
-   * 窄屏 + 已聚焦：模型选择器展开，同一行放不下「＋ / 选择器 / 文本 / 发送」四件事。
+   * 窄屏：文字与按钮**始终**分成两行，与是否聚焦无关。
    *
-   * 此时重排成两行（纯视觉重排，DOM 顺序不变，Tab 焦点顺序与读屏顺序都不受影响）：
-   * - 第一行：文本域独占整行；
-   * - 第二行：「＋」、模型选择器、发送键。
-   * 这样文字输入不再和按钮抢宽度，展开后文本域反而更长。
+   * 只让「聚焦时」分两行会出问题：失焦后布局合回单行，而多行文字仍要排进
+   * 按钮之间那条窄列里，于是被挤成细长条（截图里那种「文字缩成两三个字宽、
+   * 疯狂换行」）。既然窄屏一行放不下「＋ / 选择器 / 文本 / 发送」四件事，
+   * 就固定两行，文字独占上方整行、按钮常驻下方一行，两态结构一致、不来回跳。
+   *
+   * 纯视觉重排，DOM 顺序不变：textarea 不会重新挂载（会丢焦点），
+   * Tab 焦点顺序与读屏顺序仍是「先输入、再操作」。
    */
-  const is_stacked = is_narrow && is_composer_active;
+  const is_stacked = is_narrow;
   const is_controlled = draft_text !== undefined;
   const draft = is_controlled ? draft_text : inner_draft;
   const trimmed = draft.trim();
@@ -404,20 +398,7 @@ export function ChatComposer({
   }
 
   return (
-    <div
-      ref={root_ref}
-      className="relative flex w-full flex-col gap-1.5"
-      // 焦点进出输入区时整体展开/收起。不用 onFocus/onBlur 冒泡的默认行为，
-      // 而是每次都判断「新的焦点是否还在本区域内」：点在「＋」、模型选择器
-      // 或附件 chip 上时焦点会转移，但不该把输入区判成失活。
-      onFocus={() => setComposerActive(true)}
-      onBlur={(event) => {
-        const next = event.relatedTarget;
-        if (!(next instanceof Node) || !root_ref.current?.contains(next)) {
-          setComposerActive(false);
-        }
-      }}
-    >
+    <div className="relative flex w-full flex-col gap-1.5">
       {is_dragging ? (
         <div className="pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-panel border-2 border-dashed border-accent bg-surface/90 text-fg fade-rise">
           <span className="text-[14px] font-medium">松开以添加文件</span>
@@ -465,8 +446,10 @@ export function ChatComposer({
       <div
         className={cn(
           "rounded-[28px] bg-surface shadow-float",
-          // 收起态：单行 flex，与原来一致。
-          // 展开态（is_stacked）：两行网格——文本域横跨整行置顶，按钮在下一行。
+          // 窄屏（is_stacked）：固定两行网格——文本域横跨整行独占上方，
+          // 「＋」、模型选择器、发送键在下方一行。两态（聚焦/失焦）结构一致，
+          // 不会在失焦时把多行文字挤回按钮之间那条窄列里。
+          // 宽屏：单行 flex，文本与按钮同处一行（宽度够）。
           // 用网格而不是拆 DOM：DOM 顺序不变，textarea 不会被重新挂载（会掉焦点），
           // Tab 顺序与读屏顺序也保持「先输入、再操作」的自然次序。
           is_stacked
@@ -504,8 +487,9 @@ export function ChatComposer({
         </button>
 
         {/*
-         * 模型选择器常驻胶囊内，紧跟「＋」：未聚焦时只有一个图标（与「＋」同为
-         * 44px 正圆），聚焦后展开成「厂商 · 模型」。
+         * 模型选择器常驻胶囊内，落在第二行「＋」右侧。
+         * 窄屏下第二行有整行空间，所以文字**常显**——不必先点输入框才看得见
+         * 当前用的是哪个模型，也避免了「聚焦展开 / 失焦收起」带来的跳动。
          * 桌面端保持原来的完整文字胶囊（compact 不生效）。
          */}
         <ModelSelector
@@ -514,7 +498,7 @@ export function ChatComposer({
           on_selection_change={on_selection_change}
           on_manage_configs={on_manage_configs}
           compact={is_narrow}
-          is_expanded={is_composer_active}
+          is_expanded
           className={cn(is_stacked && "col-start-2 row-start-2")}
         />
 
