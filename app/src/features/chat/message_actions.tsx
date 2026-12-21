@@ -25,6 +25,10 @@ export interface MessageActionsProps {
   model_selection: ChatModelSelection;
   /** 仅助手消息注入：打开“查看过程”抽屉。 */
   on_view_process?: () => void;
+  /** 是否在轮次刚结束（摘要退场）时播放 scale(0→1) 淡入动画。 */
+  reveal_on_mount?: boolean;
+  /** 是否常显（助手消息轮次结束后保持可见，避免淡入完成又退回 opacity-0）。 */
+  always_visible?: boolean;
 }
 
 /** 收集节点可复制的正文（多气泡按空行拼接，旧节点退回 content）。 */
@@ -47,6 +51,8 @@ export function MessageActions({
   is_generating,
   model_selection,
   on_view_process,
+  reveal_on_mount = false,
+  always_visible = false,
 }: MessageActionsProps) {
   const is_narrow = useIsNarrow();
   const pushToast = useAppStore((state) => state.pushToast);
@@ -124,8 +130,10 @@ export function MessageActions({
           className={cn(
             "inline-flex size-7 touch:size-11 items-center justify-center rounded-full text-muted",
             "transition-opacity hover:bg-hover hover:text-fg",
-            // 桌面端悬停才出现；触控环境没有悬停，常显。
-            "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
+            always_visible
+              ? "opacity-100"
+              : "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
+            reveal_on_mount && "message-actions-reveal",
           )}
         >
           <Ellipsis size={14} />

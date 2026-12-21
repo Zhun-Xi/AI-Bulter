@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Layers, X } from "lucide-react";
-import type { ProcessToolStatus, SummaryItem } from "@/types/domain";
+import type { ProcessToolStatus, SummaryItem, ThinkingNavPoint } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { useBackDismiss } from "@/shared/lib/use_back_dismiss";
@@ -327,12 +327,10 @@ function ProcessItemDetailView({ item }: { item: SummaryItem }) {
       </div>
 
       {detail.thinking?.trim() ? (
-        <div>
-          <p className="mb-1 text-[11px] font-medium text-muted">思考原文</p>
-          <p className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words rounded-control bg-hover/70 px-2.5 py-2 text-[12.5px] leading-[1.7] text-fg-soft">
-            {detail.thinking}
-          </p>
-        </div>
+        <ThinkingDetailSection
+          thinking={detail.thinking}
+          nav_points={detail.thinkingNav ?? []}
+        />
       ) : null}
 
       {detail.mainContent?.trim() ? (
@@ -377,6 +375,131 @@ function ProcessItemDetailView({ item }: { item: SummaryItem }) {
       ) : null}
     </div>
   );
+}
+
+/**
+ * 思考原文与过程摘要导航：
+ * - 原文按原样渲染，不做任何删改或拆块；
+ * - 过程思考摘要作为导航锚点，点击直接滚动定位到对应原文位置（通过零宽锚点实现，不改动文本复制内容）。
+ */
+function ThinkingDetailSection({
+  thinking,
+  nav_points,
+}: {
+  thinking: string;
+  nav_points: ThinkingNavPoint[];
+}) {
+  const scroll_ref = useRef<HTMLParagraphElement | null>(null);
+  const anchor_refs = useRef<Record<string, HTMLSpanElement | null>>({});
+  const [active_nav_id, setActiveNavId] = useState<string | null>(null);
+
+  const slices = splitThinkingByNavOffsets(thinking, nav_points);
+
+  function jumpToNav(nav: ThinkingNavPoint): void {
+    setActiveNavId(nav.id);
+    const container = scroll_ref.current;
+    const anchor = anchor_refs.current[nav.id];
+    if (!container || !anchor) {
+      return;
+    }
+    const container_rect = container.getBoundingClientRect();
+    const anchor_rect = anchor.getBoundingClientRect();
+    const target_top = Math.max(
+      0,
+      container.scrollTop + (anchor_rect.top - container_rect.top) - 8,
+    );
+    container.scrollTo({ top: target_top, behavior: "smooth" });
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      {nav_points.length > 0 ? (
+        <div>
+          <p className="mb-1 text-[11px] font-medium text-muted">思考导航</p>
+          <div className="flex flex-wrap gap-1.5">
+            {nav_points.map((nav, index) => {
+              const is_active = active_nav_id === nav.id;
+              return (
+                <button
+                  key={nav.id}
+                  type="button"
+                  onClick={() => jumpToNav(nav)}
+                  className={cn(
+                    "inline-flex max-w-full items-center gap-1 rounded-pill px-2 py-0.5 text-[11.5px] transition-colors",
+                    is_active
+                      ? "bg-accent-soft text-accent"
+                      : "bg-hover text-fg-soft hover:text-fg",
+                  )}
+                >
+                  <span className="shrink-0 tabular-nums opacity-70">{index + 1}</span>
+                  <span className="truncate">{nav.text}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <div>
+        <p className="mb-1 text-[11px] font-medium text-muted">思考原文</p>
+        <p
+          ref={scroll_ref}
+          className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words rounded-control bg-hover/70 px-2.5 py-2 text-[12.5px] leading-[1.7] text-fg-soft"
+        >
+          {slices.map((slice, idx) => (
+            <span key={`s-${idx}`}>
+              {slice.navIds.map((nav_id) => (
+                <span
+                  key={nav_id}
+                  ref={(el) => {
+                    anchor_refs.current[nav_id] = el;
+                  }}
+                  aria-hidden="true"
+                />
+              ))}
+              {slice.text}
+            </span>
+          ))}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function splitThinkingByNavOffsets(
+  thinking: string,
+  nav_points: ThinkingNavPoint[],
+): { navIds: string[]; text: string }[] {
+  if (nav_points.length === 0) {
+    return [{ navIds: [], text: thinking }];
+  }
+  const chars = Array.from(thinking);
+  const offset_map = new Map<number, string[]>();
+  for (const nav of nav_points) {
+    const clamped = Math.min(chars.length, Math.max(0, nav.charOffset));
+    const list = offset_map.get(clamped);
+    if (list) {
+      list.push(nav.id);
+    } else {
+      offset_map.set(clamped, [nav.id]);
+    }
+  }
+  const offsets = Array.from(offset_map.keys()).sort((a, b) => a - b);
+  const boundaries = Array.from(new Set([0, ...offsets, chars.length])).sort((a, b) => a - b);
+  const result: { navIds: string[]; text: string }[] = [];
+  for (let i = 0; i < boundaries.length - 1; i += 1) {
+    const start = boundaries[i];
+    const end = boundaries[i + 1];
+    result.push({
+      navIds: offset_map.get(start) ?? [],
+      text: chars.slice(start, end).join(""),
+    });
+  }
+  const end_nav_ids = offset_map.get(chars.length);
+  if (end_nav_ids && end_nav_ids.length > 0) {
+    result.push({ navIds: end_nav_ids, text: "" });
+  }
+  return result;
 }
 
 function formatJson(value: unknown): string {

@@ -504,10 +504,18 @@ html[data-theme="pure-white"] .theme-background__glow {
   }
 }
 
+/* ── 消息气泡平滑裁剪容器 ─────────────────────────────────────── */
+
+.animated-bubble-frame {
+  overflow: hidden;
+  overflow: clip;
+}
+
 /* ── 常驻行为摘要行：高光扫过、上下透明遮罩与状态切换动画 ────────── */
 
 :root {
-  --summary-bar-height: 24px;
+  /* 与消息操作按钮（size-7 = 28px）严格一致，避免摘要行切换为操作栏时滚动高度抖动。 */
+  --summary-bar-height: 28px;
   --summary-bar-fade: calc(var(--summary-bar-height) * 0.3);
 }
 
@@ -618,12 +626,12 @@ html[data-theme="pure-white"] .theme-background__glow {
 /* 旧文本：模糊、变透明、上移；新文本：由模糊渐清晰、渐显、上移，相同 translateY 与 ease-in-out。 */
 .summary-line-exit {
   pointer-events: none;
-  animation: summary-swap-exit 380ms ease-in-out both;
+  animation: summary-swap-exit 300ms ease-in-out both;
   will-change: transform, opacity, filter;
 }
 
 .summary-line-enter {
-  animation: summary-swap-enter 380ms ease-in-out both;
+  animation: summary-swap-enter 300ms ease-in-out both;
   will-change: transform, opacity, filter;
 }
 
@@ -666,6 +674,36 @@ html[data-theme="pure-white"] .theme-background__glow {
   }
 }
 
+.summary-bar-exit {
+  pointer-events: none;
+  animation: summary-bar-fade-out 300ms var(--ease-out) 1 forwards;
+}
+
+@keyframes summary-bar-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.message-actions-reveal {
+  transform-origin: center;
+  animation: message-actions-enter 300ms var(--ease-out) 1 both;
+}
+
+@keyframes message-actions-enter {
+  from {
+    opacity: 0;
+    transform: scale(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .summary-icon-pop {
   animation: summary-icon-swap 300ms ease-in-out both;
 }
@@ -696,7 +734,8 @@ html[data-theme="pure-white"] .theme-background__glow {
   }
 
   .summary-line-enter,
-  .summary-icon-pop {
+  .summary-icon-pop,
+  .message-actions-reveal {
     animation: summary-swap-fade-only 0.01ms linear both !important;
     filter: none !important;
     transform: none !important;

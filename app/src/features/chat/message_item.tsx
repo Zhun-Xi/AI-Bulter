@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { FileText, Layers, RefreshCw } from "lucide-react";
 import type {
   ConversationNode,
@@ -10,6 +10,7 @@ import { cn } from "@/shared/lib/cn";
 import { formatGenerationError } from "@/shared/lib/generation_error";
 import { Button } from "@/ui/primitives/button";
 import { MarkdownContent } from "@/ui/primitives/markdown_content";
+import { AnimatedBubble } from "./animated_bubble";
 import { BranchSwitcher } from "./branch_switcher";
 import { FeatureCardBlock } from "./feature_card_block";
 import { MessageActions } from "./message_actions";
@@ -27,6 +28,10 @@ export interface MessageItemProps {
   on_retry?: () => void;
   /** 仅助手消息注入：打开“查看过程”抽屉。 */
   on_view_process?: () => void;
+  /** 仅当前轮次尚未结束（生成中或摘要行仍处于展示/退场态）时为 true：暂不显示底部操作栏。 */
+  is_round_pending?: boolean;
+  /** 占位于底部操作栏同高度槽位的常驻行为摘要行；摘要退场销毁后再显示操作按钮。 */
+  summary_bar_slot?: ReactNode;
   /** 当前展开「…」菜单的消息 id；同一时刻只允许一条。 */
   open_actions_node_id: string | null;
   on_actions_open_change: (node_id: string | null) => void;
@@ -47,12 +52,20 @@ export function MessageItem({
   on_resolve_approval,
   on_retry,
   on_view_process,
+  is_round_pending = false,
+  summary_bar_slot = null,
   open_actions_node_id,
   on_actions_open_change,
 }: MessageItemProps) {
   const is_user = node.role === "user";
   const is_assistant = node.role === "assistant";
   const is_streaming = node.status === "streaming";
+  const round_pending = is_assistant && (is_streaming || is_round_pending || Boolean(summary_bar_slot));
+  const [was_round_pending, setWasRoundPending] = useState(round_pending);
+  if (round_pending && !was_round_pending) {
+    setWasRoundPending(true);
+  }
+  const should_reveal_actions = is_assistant && !round_pending && was_round_pending;
   const has_reasoning = is_assistant && (node.reasoningContent ?? "").trim().length > 0;
   const has_error_message = node.status === "error" && Boolean(node.errorMessage);
 
@@ -89,28 +102,33 @@ export function MessageItem({
     <div className={cn("group flex w-full gap-2.5", is_user ? "justify-end" : "justify-start")}>
       <div
         className={cn(
-          "flex min-w-0 max-w-full flex-col gap-2 md:max-w-[680px]",
-          is_user && "items-end",
-          is_assistant && "w-full",
+          "flex w-full min-w-0 max-w-full flex-col gap-2 md:max-w-[680px]",
+          is_user ? "items-end" : "items-start",
         )}
       >
         {is_user ? (
-          <div className="max-w-full break-words rounded-[22px] rounded-br-[8px] bg-bubble-user px-4 py-2.5 text-[15px] leading-[1.7] text-bubble-user-fg">
+          <AnimatedBubble
+            align="end"
+            className="rounded-[22px] rounded-br-[8px] bg-bubble-user text-bubble-user-fg"
+            inner_class_name="px-4 py-2.5 text-[15px] leading-[1.7]"
+          >
             <p className="whitespace-pre-wrap break-words">{node.content}</p>
-          </div>
+          </AnimatedBubble>
         ) : is_assistant ? (
           <>
             {blocks.map((block) =>
               block.kind === "text" ? (
-                <div
+                <AnimatedBubble
                   key={block.id}
-                  className="w-full max-w-full break-words rounded-card bg-surface px-4 py-3 text-[15px] leading-[1.7] text-fg shadow-card"
+                  align="start"
+                  className="rounded-card bg-surface text-fg shadow-card"
+                  inner_class_name="px-4 py-3 text-[15px] leading-[1.7]"
                 >
                   <MarkdownContent
                     content={block.content}
                     is_streaming={is_streaming && block.id === last_text_block_id}
                   />
-                </div>
+                </AnimatedBubble>
               ) : (
                 <FeatureCardBlock
                   key={block.id}
@@ -132,7 +150,11 @@ export function MessageItem({
             ) : null}
 
             {!hide_empty_streaming_card && (!has_visible_blocks || has_error_message) ? (
-              <div className="w-full max-w-full break-words rounded-card bg-surface px-4 py-3 text-[15px] leading-[1.7] text-fg shadow-card">
+              <AnimatedBubble
+                align="start"
+                className="rounded-card bg-surface text-fg shadow-card"
+                inner_class_name="px-4 py-3 text-[15px] leading-[1.7]"
+              >
                 {!has_visible_blocks && !has_error_message ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <EmptyContentLabel node={node} has_reasoning={has_reasoning} />
@@ -167,19 +189,23 @@ export function MessageItem({
                     ) : null}
                   </div>
                 ) : null}
-              </div>
+              </AnimatedBubble>
             ) : null}
 
             {saved_items.length > 0 ? <SavedItemsCards items={saved_items} /> : null}
           </>
         ) : (
-          <div className="max-w-full break-words rounded-card bg-surface/70 px-3 py-2 text-[15px] leading-[1.7] text-muted">
+          <AnimatedBubble
+            align="start"
+            className="rounded-card bg-surface/70 text-muted"
+            inner_class_name="px-3 py-2 text-[15px] leading-[1.7]"
+          >
             {has_content ? (
               <p className="whitespace-pre-wrap break-words">{node.content}</p>
             ) : (
               <EmptyContentLabel node={node} has_reasoning={false} />
             )}
-          </div>
+          </AnimatedBubble>
         )}
 
         {node.attachments.length > 0 ? (
@@ -209,10 +235,17 @@ export function MessageItem({
           </div>
         ) : null}
 
-        {!hide_empty_streaming_card ? (
+        {summary_bar_slot ? (
+          summary_bar_slot
+        ) : round_pending ? (
+          <div
+            aria-hidden="true"
+            className="h-[var(--summary-bar-height)] w-full touch:min-h-11"
+          />
+        ) : !hide_empty_streaming_card ? (
           <div
             className={cn(
-              "flex min-h-6 flex-wrap items-center gap-1.5",
+              "flex min-h-[var(--summary-bar-height)] touch:min-h-11 flex-wrap items-center gap-1.5",
               is_user && "justify-end",
             )}
           >
@@ -231,6 +264,8 @@ export function MessageItem({
               is_generating={is_generating}
               model_selection={model_selection}
               on_view_process={is_assistant ? on_view_process : undefined}
+              reveal_on_mount={should_reveal_actions}
+              always_visible={is_assistant}
             />
           </div>
         ) : null}

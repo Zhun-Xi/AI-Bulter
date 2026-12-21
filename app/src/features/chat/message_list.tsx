@@ -1,5 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
+import type { SummaryItem } from "@/types/domain";
 import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
 import { MessageItem } from "./message_item";
@@ -97,6 +98,69 @@ export function MessageList({ model_selection }: MessageListProps) {
     hideImmediatelyOnRoundEnd: process_settings.hideSummaryImmediatelyOnRoundEnd,
   });
 
+  // 保留上一条摘要快照直至 0.3s 淡出完成，避免轮次结束时立即卸载丢失退场动画。
+  const [rendered_summary, setRenderedSummary] = useState<{
+    roundId: string;
+    current: SummaryItem;
+    previous: SummaryItem | null;
+    transitionKey: number;
+    isVisible: boolean;
+  } | null>(null);
+
+  const is_summary_live = Boolean(
+    summary_queue.visible && summary_queue.current && active_round_id,
+  );
+
+  useEffect(() => {
+    if (summary_queue.visible && summary_queue.current && active_round_id) {
+      const next_current = summary_queue.current;
+      const next_previous = summary_queue.previous;
+      const next_key = summary_queue.transitionKey;
+      setRenderedSummary((prev) => {
+        if (
+          prev &&
+          prev.roundId === active_round_id &&
+          prev.current === next_current &&
+          prev.previous === next_previous &&
+          prev.transitionKey === next_key &&
+          prev.isVisible
+        ) {
+          return prev;
+        }
+        return {
+          roundId: active_round_id,
+          current: next_current,
+          previous: next_previous,
+          transitionKey: next_key,
+          isVisible: true,
+        };
+      });
+      return;
+    }
+
+    setRenderedSummary((prev) => {
+      if (!prev) {
+        return null;
+      }
+      // 切换会话或分支时直接清理，不残留旧会话摘要行。
+      const still_in_active_path = active_path.some((node) => node.id === prev.roundId);
+      if (!still_in_active_path) {
+        return null;
+      }
+      if (!prev.isVisible) {
+        return prev;
+      }
+      return { ...prev, isVisible: false };
+    });
+  }, [
+    summary_queue.visible,
+    summary_queue.current,
+    summary_queue.previous,
+    summary_queue.transitionKey,
+    active_round_id,
+    active_path,
+  ]);
+
   const last_node = active_path[active_path.length - 1];
   const last_blocks_fingerprint = useMemo(() => {
     if (!last_node) {
@@ -106,10 +170,11 @@ export function MessageList({ model_selection }: MessageListProps) {
       (sum, block) => sum + (block.kind === "text" ? block.content.length : block.itemIds.length * 10),
       0,
     );
-    return last_node.content.length + block_chars + (summary_queue.visible ? 1 : 0);
-  }, [last_node, summary_queue.visible]);
+    return last_node.content.length + block_chars + (is_summary_live ? 1 : 0);
+  }, [last_node, is_summary_live]);
 
   const container_ref = useRef<HTMLDivElement | null>(null);
+  const content_ref = useRef<HTMLDivElement | null>(null);
   const is_near_bottom_ref = useRef(true);
   const previous_active_id_ref = useRef<string | null>(null);
   const previous_pending_approval_id_ref = useRef<string | null>(null);
@@ -128,6 +193,29 @@ export function MessageList({ model_selection }: MessageListProps) {
   }, [active_node_id, active_path.length, last_blocks_fingerprint]);
 
   const pending_approval_id = pending_approval?.toolCallId ?? null;
+
+  // 气泡高度在 0.3s 内平滑增长时，若当前贴近底部则跟随 scrollHeight 保持可见。
+  useEffect(() => {
+    const container = container_ref.current;
+    const content = content_ref.current;
+    if (!container || !content || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    let last_scroll_height = container.scrollHeight;
+    const observer = new ResizeObserver(() => {
+      const next_scroll_height = container.scrollHeight;
+      if (
+        !pending_approval_id &&
+        is_near_bottom_ref.current &&
+        next_scroll_height > last_scroll_height
+      ) {
+        container.scrollTop = next_scroll_height;
+      }
+      last_scroll_height = next_scroll_height;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [pending_approval_id]);
 
   useLayoutEffect(() => {
     const container = container_ref.current;
@@ -192,7 +280,10 @@ export function MessageList({ model_selection }: MessageListProps) {
       data-page-content=""
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
-      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-6 pt-4 md:px-6 md:pb-8 md:pt-6">
+      <div
+        ref={content_ref}
+        className="mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-6 pt-4 md:px-6 md:pb-8 md:pt-6"
+      >
         {is_initial_loading ? (
           <MessageSkeleton />
         ) : active_path.length === 0 ? (
@@ -204,41 +295,63 @@ export function MessageList({ model_selection }: MessageListProps) {
           />
         ) : (
           <>
-            {active_path.map((node) => (
-              <MessageItem
-                key={node.id}
-                node={node}
-                is_generating={is_generating}
-                model_selection={model_selection}
-                pending_approval={pending_approval}
-                on_resolve_approval={resolveToolApproval}
-                open_actions_node_id={open_actions_node_id}
-                on_actions_open_change={setOpenActionsNodeId}
-                on_view_process={
-                  node.role === "assistant" ? () => setDrawerRoundId(node.id) : undefined
-                }
-                on_retry={
-                  node.role === "assistant" && node.status === "error"
-                    ? () =>
-                        void regenerateMessage(node.id, {
-                          modelConfigId: model_selection.config_id,
-                          model: model_selection.model,
-                          reasoningEffort: model_selection.reasoning_effort,
-                        })
-                    : undefined
-                }
-              />
-            ))}
-
-            {/* 本轮处理期间的全局常驻行为摘要行：与单个正文气泡解耦，本轮结束后隐藏。 */}
-            {summary_queue.visible && summary_queue.current && active_round_id ? (
-              <SummaryBar
-                current={summary_queue.current}
-                previous={summary_queue.previous}
-                transition_key={summary_queue.transitionKey}
-                on_open_drawer={() => setDrawerRoundId(active_round_id)}
-              />
-            ) : null}
+            {active_path.map((node) => {
+              const active_summary_for_node =
+                rendered_summary && rendered_summary.roundId === node.id
+                  ? rendered_summary
+                  : null;
+              const is_round_pending =
+                node.role === "assistant" &&
+                (node.status === "streaming" ||
+                  (is_generating && node.id === active_round_id) ||
+                  active_summary_for_node !== null);
+              const summary_bar_slot = active_summary_for_node ? (
+                <SummaryBar
+                  key={active_summary_for_node.roundId}
+                  current={active_summary_for_node.current}
+                  previous={active_summary_for_node.previous}
+                  transition_key={active_summary_for_node.transitionKey}
+                  visible={active_summary_for_node.isVisible}
+                  on_exit_complete={() =>
+                    setRenderedSummary((prev) =>
+                      prev &&
+                      prev.roundId === active_summary_for_node.roundId &&
+                      !prev.isVisible
+                        ? null
+                        : prev,
+                    )
+                  }
+                  on_open_drawer={() => setDrawerRoundId(active_summary_for_node.roundId)}
+                />
+              ) : null;
+              return (
+                <MessageItem
+                  key={node.id}
+                  node={node}
+                  is_generating={is_generating}
+                  is_round_pending={is_round_pending}
+                  summary_bar_slot={summary_bar_slot}
+                  model_selection={model_selection}
+                  pending_approval={pending_approval}
+                  on_resolve_approval={resolveToolApproval}
+                  open_actions_node_id={open_actions_node_id}
+                  on_actions_open_change={setOpenActionsNodeId}
+                  on_view_process={
+                    node.role === "assistant" ? () => setDrawerRoundId(node.id) : undefined
+                  }
+                  on_retry={
+                    node.role === "assistant" && node.status === "error"
+                      ? () =>
+                          void regenerateMessage(node.id, {
+                            modelConfigId: model_selection.config_id,
+                            model: model_selection.model,
+                            reasoningEffort: model_selection.reasoning_effort,
+                          })
+                      : undefined
+                  }
+                />
+              );
+            })}
           </>
         )}
       </div>

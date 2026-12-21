@@ -3,8 +3,8 @@
 //! 设计约束：
 //! - thinking 原文不直接进入主对话区摘要行，而是由本异步任务按配置定时采样并生成一句短摘要；
 //! - 默认每 10s 触发一次，取最近 6s 窗口内尚未摘要的 thinking 文本生成摘要；
-//! - thinking 段结束或本轮结束时，对残余未覆盖文本补摘一次，避免遗漏；
-//! - 全程异步、可取消、失败自动降级到本地轻量提取，绝不阻塞主生成流。
+//! - thinking 段结束或本轮结束时，使用一次 `side_task` 对本段完整思考文本进行完整补摘，避免遗漏；
+//! - 全程异步、可取消、兼容原始响应 JSON 解析，失败自动降级到本地轻量提取，绝不阻塞主生成流。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::llm::provider::{ChatMessage, ChatProvider, ChatRequest};
 use crate::session::now_millis;
 use crate::store::models::{
-    BehaviorType, ChatRole, SummaryItem, SummaryItemDetail, SummarySource,
+    BehaviorType, ChatRole, SummaryItem, SummaryItemDetail, SummarySource, ThinkingNavPoint,
 };
 
 const THINKING_SUMMARY_SYSTEM_PROMPT: &str = "你是对话助手的进度摘要器。\
@@ -24,8 +24,16 @@ const THINKING_SUMMARY_SYSTEM_PROMPT: &str = "你是对话助手的进度摘要�
 
 /// 单次摘要模型调用超时，避免慢接口拖住收尾。
 const SUMMARY_CALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// 结束收口等待后台完整补摘完成的上限时间。
+const FINISH_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
 /// 定时采样触发所需的最小字符数，过滤极短碎片。
 const MIN_TICK_CHARS: usize = 16;
+/// 定时窗口摘要送入模型的最大字符数。
+const WINDOW_EXCERPT_MAX_CHARS: usize = 1200;
+/// 思考段结束完整补摘送入模型的最大字符数（超长保留首尾以覆盖起承与结论）。
+const FULL_BACKFILL_MAX_CHARS: usize = 4000;
+const FULL_BACKFILL_HEAD_CHARS: usize = 1500;
+const FULL_BACKFILL_TAIL_CHARS: usize = 2400;
 
 #[derive(Debug, Clone)]
 pub struct ThinkingSummaryOptions {
@@ -38,6 +46,37 @@ pub struct ThinkingSummaryOptions {
 struct TimedChunk {
     at: Instant,
     text: String,
+}
+
+/// 一段连续思考的状态：共享同一条 `SummaryItem.id`，避免异常拆分成多条思考块。
+struct ThinkingSegment {
+    summary_id: String,
+    created_at: i64,
+    chunks: Vec<TimedChunk>,
+    /// 定时窗口采样游标；仅用于追加过程导航摘要，不清空也不改动原文。
+    window_covered_count: usize,
+    nav_points: Vec<ThinkingNavPoint>,
+}
+
+impl ThinkingSegment {
+    fn new() -> Self {
+        Self {
+            summary_id: format!("sum_think_{}", uuid::Uuid::new_v4()),
+            created_at: now_millis(),
+            chunks: Vec::new(),
+            window_covered_count: 0,
+            nav_points: Vec::new(),
+        }
+    }
+
+    /// 原样拼接当前连续思考段的全部原文，不做删改、裁剪或分块。
+    fn full_raw_text(&self) -> String {
+        let mut text = String::new();
+        for chunk in &self.chunks {
+            text.push_str(&chunk.text);
+        }
+        text
+    }
 }
 
 enum Command {
@@ -93,12 +132,12 @@ impl ThinkingSummarizer {
         let _ = self.tx.send(Command::FlushSegment);
     }
 
-    /// 本轮结束前执行最后一次残余补摘并等待收口（受上限时间与取消令牌保护）。
+    /// 本轮结束前执行最后一次完整补摘（若当前思考段尚未补摘）并等待收口（受上限时间与取消令牌保护）。
     pub async fn finish(mut self) {
         if !self.cancel.is_cancelled() {
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             if self.tx.send(Command::Finish(done_tx)).is_ok() {
-                let _ = tokio::time::timeout(Duration::from_secs(4), done_rx).await;
+                let _ = tokio::time::timeout(FINISH_WAIT_TIMEOUT, done_rx).await;
             }
         }
         self.cancel.cancel();
@@ -131,8 +170,7 @@ async fn run_side_task(
     mut rx: mpsc::UnboundedReceiver<Command>,
     cancel: CancellationToken,
 ) {
-    let mut chunks: Vec<TimedChunk> = Vec::new();
-    let mut covered_count: usize = 0;
+    let mut current_segment: Option<ThinkingSegment> = None;
     let mut has_active_thinking = false;
     let mut ticker = tokio::time::interval(options.interval.max(Duration::from_millis(500)));
     // 跳过第 0 次立刻触发，从首个完整周期后再开始定时采样。
@@ -149,30 +187,33 @@ async fn run_side_task(
                             has_active_thinking = true;
                             ticker.reset();
                         }
-                        chunks.push(TimedChunk { at, text });
+                        current_segment
+                            .get_or_insert_with(ThinkingSegment::new)
+                            .chunks
+                            .push(TimedChunk { at, text });
                     }
                     Some(Command::FlushSegment) => {
                         has_active_thinking = false;
-                        if let Some(raw) = take_remaining_unsummarized(&chunks, &mut covered_count) {
-                            emit_thinking_summary(
+                        if let Some(segment) = current_segment.take() {
+                            finalize_thinking_segment(
                                 &round_id,
                                 provider.as_ref(),
                                 &options,
                                 &item_tx,
-                                raw,
+                                segment,
                                 &cancel,
                             )
                             .await;
                         }
                     }
                     Some(Command::Finish(ack)) => {
-                        if let Some(raw) = take_remaining_unsummarized(&chunks, &mut covered_count) {
-                            emit_thinking_summary(
+                        if let Some(segment) = current_segment.take() {
+                            finalize_thinking_segment(
                                 &round_id,
                                 provider.as_ref(),
                                 &options,
                                 &item_tx,
-                                raw,
+                                segment,
                                 &cancel,
                             )
                             .await;
@@ -184,13 +225,18 @@ async fn run_side_task(
                 }
             }
             _ = ticker.tick(), if has_active_thinking => {
-                if let Some(raw) = take_window_unsummarized(&chunks, &mut covered_count, options.window) {
-                    emit_thinking_summary(
+                if let Some(segment) = current_segment.as_mut()
+                    && let Some((window_text, char_offset)) =
+                        take_window_unsummarized(segment, options.window)
+                {
+                    emit_window_nav_update(
                         &round_id,
                         provider.as_ref(),
                         &options,
                         &item_tx,
-                        raw,
+                        segment,
+                        window_text,
+                        char_offset,
                         &cancel,
                     )
                     .await;
@@ -200,25 +246,33 @@ async fn run_side_task(
     }
 }
 
-/// 取最近 `window` 窗口内尚未摘要的 thinking 文本，并将游标推进到当前末尾。
+/// 取最近 `window` 窗口内尚未摘要的 thinking 文本及其在整段原文中的起始字符偏移，
+/// 仅推进定时采样游标，保留完整原文不变。
 fn take_window_unsummarized(
-    chunks: &[TimedChunk],
-    covered_count: &mut usize,
+    segment: &mut ThinkingSegment,
     window: Duration,
-) -> Option<String> {
-    if *covered_count >= chunks.len() {
+) -> Option<(String, usize)> {
+    if segment.window_covered_count >= segment.chunks.len() {
         return None;
     }
     let now = Instant::now();
     let cutoff = now.checked_sub(window);
+    let mut first_idx: Option<usize> = None;
     let mut text = String::new();
-    for chunk in &chunks[*covered_count..] {
+    for (rel_idx, chunk) in segment.chunks[segment.window_covered_count..]
+        .iter()
+        .enumerate()
+    {
         if cutoff.is_none_or(|limit| chunk.at >= limit) {
+            if first_idx.is_none() {
+                first_idx = Some(segment.window_covered_count + rel_idx);
+            }
             text.push_str(&chunk.text);
         }
     }
     if text.trim().is_empty() {
-        for chunk in &chunks[*covered_count..] {
+        first_idx = Some(segment.window_covered_count);
+        for chunk in &segment.chunks[segment.window_covered_count..] {
             text.push_str(&chunk.text);
         }
     }
@@ -226,47 +280,42 @@ fn take_window_unsummarized(
     if trimmed.chars().count() < MIN_TICK_CHARS {
         return None;
     }
-    *covered_count = chunks.len();
-    Some(trimmed.to_string())
+    let start_idx = first_idx.unwrap_or(segment.window_covered_count);
+    let char_offset: usize = segment.chunks[..start_idx]
+        .iter()
+        .map(|chunk| chunk.text.chars().count())
+        .sum();
+    segment.window_covered_count = segment.chunks.len();
+    Some((trimmed.to_string(), char_offset))
 }
 
-/// 段结束或本轮结束时，补摘全部残余未覆盖的 thinking 文本。
-fn take_remaining_unsummarized(
-    chunks: &[TimedChunk],
-    covered_count: &mut usize,
-) -> Option<String> {
-    if *covered_count >= chunks.len() {
-        return None;
-    }
-    let mut text = String::new();
-    for chunk in &chunks[*covered_count..] {
-        text.push_str(&chunk.text);
-    }
-    *covered_count = chunks.len();
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.to_string())
-}
-
-async fn emit_thinking_summary(
+#[allow(clippy::too_many_arguments)]
+async fn emit_window_nav_update(
     round_id: &str,
     provider: Option<&Arc<dyn ChatProvider>>,
     options: &ThinkingSummaryOptions,
     item_tx: &mpsc::UnboundedSender<SummaryItem>,
-    raw_thinking: String,
+    segment: &mut ThinkingSegment,
+    window_text: String,
+    char_offset: usize,
     cancel: &CancellationToken,
 ) {
     if cancel.is_cancelled() {
         return;
     }
-    let summary_text = summarize_thinking_text(provider, options, &raw_thinking, cancel).await;
+    let summary_text =
+        summarize_thinking_text(provider, options, &window_text, false, cancel).await;
     if cancel.is_cancelled() {
         return;
     }
+    segment.nav_points.push(ThinkingNavPoint {
+        id: format!("nav_{}", uuid::Uuid::new_v4()),
+        text: summary_text.clone(),
+        char_offset,
+        created_at: now_millis(),
+    });
     let item = SummaryItem {
-        id: format!("sum_{}", uuid::Uuid::new_v4()),
+        id: segment.summary_id.clone(),
         round_id: round_id.to_string(),
         text: summary_text,
         behavior: BehaviorType::Thinking,
@@ -274,11 +323,50 @@ async fn emit_thinking_summary(
         icon: Some("brain".to_string()),
         source: SummarySource::ThinkingSummary,
         detail: Some(SummaryItemDetail {
-            thinking: Some(raw_thinking),
+            thinking: Some(segment.full_raw_text()),
+            thinking_nav: segment.nav_points.clone(),
             main_content: None,
             tool_calling: None,
         }),
-        created_at: now_millis(),
+        created_at: segment.created_at,
+    };
+    let _ = item_tx.send(item);
+}
+
+/// 连续思考段结束时，对完整原始思维链做一次最终摘要，更新同一条 `SummaryItem.text`，
+/// 同时保留未修改的完整原文与过程摘要导航锚点。
+async fn finalize_thinking_segment(
+    round_id: &str,
+    provider: Option<&Arc<dyn ChatProvider>>,
+    options: &ThinkingSummaryOptions,
+    item_tx: &mpsc::UnboundedSender<SummaryItem>,
+    segment: ThinkingSegment,
+    cancel: &CancellationToken,
+) {
+    let full_raw = segment.full_raw_text();
+    if full_raw.trim().is_empty() || cancel.is_cancelled() {
+        return;
+    }
+    let final_summary =
+        summarize_thinking_text(provider, options, &full_raw, true, cancel).await;
+    if cancel.is_cancelled() {
+        return;
+    }
+    let item = SummaryItem {
+        id: segment.summary_id,
+        round_id: round_id.to_string(),
+        text: final_summary,
+        behavior: BehaviorType::Thinking,
+        intent: None,
+        icon: Some("brain".to_string()),
+        source: SummarySource::ThinkingSummary,
+        detail: Some(SummaryItemDetail {
+            thinking: Some(full_raw),
+            thinking_nav: segment.nav_points,
+            main_content: None,
+            tool_calling: None,
+        }),
+        created_at: segment.created_at,
     };
     let _ = item_tx.send(item);
 }
@@ -287,12 +375,17 @@ async fn summarize_thinking_text(
     provider: Option<&Arc<dyn ChatProvider>>,
     options: &ThinkingSummaryOptions,
     raw_thinking: &str,
+    is_full_backfill: bool,
     cancel: &CancellationToken,
 ) -> String {
     let Some(provider) = provider else {
         return fallback_thinking_summary(raw_thinking);
     };
-    let excerpt = truncate_chars(raw_thinking, 1200);
+    let excerpt = if is_full_backfill {
+        excerpt_head_tail(raw_thinking, FULL_BACKFILL_MAX_CHARS)
+    } else {
+        truncate_chars(raw_thinking, WINDOW_EXCERPT_MAX_CHARS)
+    };
     let request = ChatRequest {
         model: options.model.clone(),
         messages: vec![
@@ -312,7 +405,7 @@ async fn summarize_thinking_text(
             },
         ],
         temperature: 0.2,
-        max_tokens: Some(64),
+        max_tokens: Some(256),
         stream: false,
         tools: None,
         tool_choice: Some("none".to_string()),
@@ -327,7 +420,8 @@ async fn summarize_thinking_text(
     };
 
     match result {
-        Ok(Ok(text)) => clean_summary_line(&text)
+        Ok(Ok(text)) => extract_once_response_text(&text)
+            .and_then(|extracted| clean_summary_line(&extracted))
             .unwrap_or_else(|| fallback_thinking_summary(raw_thinking)),
         Ok(Err(err)) => {
             tracing::debug!(error = %err, "thinking 摘要模型调用失败，降级到本地摘要");
@@ -340,18 +434,113 @@ async fn summarize_thinking_text(
     }
 }
 
+/// 兼容 `ChatProvider::send_once` 返回原始 HTTP JSON（Chat Completions / Responses API）
+/// 或纯文本两种形态；若为 JSON 但未含有效助手文本（或 JSON 损坏），返回 None 交由本地兜底，
+/// 避免把 `{"id":"..."}` 这类响应元数据漏进 UI。
+fn extract_once_response_text(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.starts_with('{') {
+        return Some(trimmed.to_string());
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+
+    // OpenAI Chat Completions 响应格式
+    if let Some(content) = value
+        .get("choices")
+        .and_then(|choices| choices.get(0))
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"))
+    {
+        return extract_content_value(content);
+    }
+
+    // OpenAI Responses API 响应格式
+    if let Some(output_text) = value.get("output_text").and_then(serde_json::Value::as_str) {
+        let output_text = output_text.trim();
+        if !output_text.is_empty() {
+            return Some(output_text.to_string());
+        }
+    }
+    if let Some(outputs) = value.get("output").and_then(serde_json::Value::as_array) {
+        let mut collected = String::new();
+        for item in outputs {
+            if item.get("type").and_then(serde_json::Value::as_str) == Some("reasoning") {
+                continue;
+            }
+            if let Some(parts) = item.get("content").and_then(serde_json::Value::as_array) {
+                for part in parts {
+                    let part_type = part.get("type").and_then(serde_json::Value::as_str);
+                    if matches!(part_type, Some("output_text") | Some("text") | None)
+                        && let Some(text) = part.get("text").and_then(serde_json::Value::as_str)
+                    {
+                        collected.push_str(text);
+                    }
+                }
+            }
+        }
+        let collected = collected.trim();
+        if !collected.is_empty() {
+            return Some(collected.to_string());
+        }
+    }
+
+    None
+}
+
+fn extract_content_value(value: &serde_json::Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        let text = text.trim();
+        return if text.is_empty() {
+            None
+        } else {
+            Some(text.to_string())
+        };
+    }
+    if let Some(parts) = value.as_array() {
+        let mut collected = String::new();
+        for part in parts {
+            if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+                collected.push_str(text);
+            }
+        }
+        let collected = collected.trim();
+        return if collected.is_empty() {
+            None
+        } else {
+            Some(collected.to_string())
+        };
+    }
+    None
+}
+
 fn clean_summary_line(raw: &str) -> Option<String> {
     let first_line = raw
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())?;
+        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
     let stripped = first_line
         .trim_matches(|ch: char| matches!(ch, '"' | '\'' | '「' | '」' | '“' | '”' | '。' | '.'))
         .trim();
-    if stripped.is_empty() {
+    if stripped.is_empty() || stripped.starts_with('{') {
         return None;
     }
     Some(truncate_chars(stripped, 28))
+}
+
+fn excerpt_head_tail(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(FULL_BACKFILL_HEAD_CHARS).collect();
+    let tail: String = text
+        .chars()
+        .skip(count.saturating_sub(FULL_BACKFILL_TAIL_CHARS))
+        .collect();
+    format!("{head}\n…\n{tail}")
 }
 
 /// 摘要模型不可用时的本地兜底：截取思考首句核心片段。
@@ -495,5 +684,126 @@ mod tests {
 
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].text, "先确认用户的所在城市，然后再去查询天气信息");
+    }
+
+    #[test]
+    fn extract_once_response_handles_json_and_blocks_metadata_leak() {
+        let chat_json = r#"{"id":"7dc5e382-d59f-4b13-8a","object":"chat.completion","choices":[{"message":{"role":"assistant","content":"「正在整理简短回应。」"}}]}"#;
+        assert_eq!(
+            extract_once_response_text(chat_json)
+                .and_then(|s| clean_summary_line(&s))
+                .as_deref(),
+            Some("正在整理简短回应")
+        );
+
+        let responses_json = r#"{"id":"resp_1","output":[{"type":"reasoning","summary":[]},{"type":"message","content":[{"type":"output_text","text":"正在核对待办优先级"}]}]}"#;
+        assert_eq!(
+            extract_once_response_text(responses_json)
+                .and_then(|s| clean_summary_line(&s))
+                .as_deref(),
+            Some("正在核对待办优先级")
+        );
+
+        let empty_content_json = r#"{"id":"7dc5e382-d59f-4b13-8a","choices":[{"message":{"role":"assistant","content":""}}]}"#;
+        assert_eq!(extract_once_response_text(empty_content_json), None);
+
+        let broken_json = r#"{"id":"7dc5e382-d59f-4b13-8a..."#;
+        assert_eq!(extract_once_response_text(broken_json), None);
+    }
+
+    #[tokio::test]
+    async fn side_task_backfills_full_segment_on_flush_without_duplicates() {
+        struct SequenceProvider {
+            replies: std::sync::Mutex<std::collections::VecDeque<&'static str>>,
+        }
+        impl ChatProvider for SequenceProvider {
+            fn provider_id(&self) -> &'static str {
+                "seq-summary"
+            }
+            fn send_stream(
+                &self,
+                _request: ChatRequest,
+            ) -> Pin<Box<dyn Future<Output = AppResult<ChatEventStream>> + Send + '_>> {
+                Box::pin(async { Err(AppError::Internal("not used".into())) })
+            }
+            fn send_once(
+                &self,
+                _request: ChatRequest,
+            ) -> Pin<Box<dyn Future<Output = AppResult<String>> + Send + '_>> {
+                let next = self
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or("最终兜底摘要");
+                Box::pin(async move { Ok(next.to_string()) })
+            }
+        }
+
+        let provider = Arc::new(SequenceProvider {
+            replies: std::sync::Mutex::new(std::collections::VecDeque::from([
+                "过程导航：理解问题",
+                "完整摘要：理解问题并规划简洁回应",
+                "第二段完整摘要：确认是否建日程",
+            ])),
+        });
+        let cancel = CancellationToken::new();
+
+        let (summarizer, mut rx) = ThinkingSummarizer::spawn(
+            "round-full".into(),
+            Some(provider),
+            ThinkingSummaryOptions {
+                interval: Duration::from_millis(500),
+                window: Duration::from_millis(80),
+                model: "test-model".into(),
+                extra_params: Default::default(),
+            },
+            cancel,
+        );
+
+        let part1 = "前半段思考：先理解用户的原始问题并确认上下文背景。";
+        let part2 = "后半段思考：再给出清晰简短的回应。";
+        summarizer.push_delta(part1);
+        tokio::time::sleep(Duration::from_millis(620)).await;
+        summarizer.push_delta(part2);
+        summarizer.flush_segment();
+
+        // 同一思考段结束后再触发第二段思考，应使用新的稳定 id。
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let seg2_text = "第二段思考：补充确认用户是否需要创建日程。";
+        summarizer.push_delta(seg2_text);
+        summarizer.finish().await;
+
+        let mut stored = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            stored.push(item);
+        }
+
+        // 第 1 段定时采样与最终完整摘要复用同一个 id；第 2 段使用新 id。
+        assert!(stored.len() >= 3, "actual items: {}", stored.len());
+        let seg1_final = &stored[stored.len() - 2];
+        let seg1_nav_update = &stored[0];
+        assert_eq!(
+            seg1_nav_update.id, seg1_final.id,
+            "连续思考段必须复用同一个 SummaryItem.id，不能异常拆块"
+        );
+        assert_eq!(seg1_final.text, "完整摘要：理解问题并规划简洁回应");
+        let seg1_detail = seg1_final.detail.as_ref().expect("应含详情");
+        assert_eq!(
+            seg1_detail.thinking.as_deref(),
+            Some(format!("{part1}{part2}").as_str()),
+            "原文必须完整保留且不被修改"
+        );
+        assert_eq!(seg1_detail.thinking_nav.len(), 1);
+        assert_eq!(seg1_detail.thinking_nav[0].text, "过程导航：理解问题");
+        assert_eq!(seg1_detail.thinking_nav[0].char_offset, 0);
+
+        let seg2_final = stored.last().expect("应有第二段完整摘要");
+        assert_ne!(seg2_final.id, seg1_final.id, "独立思考段应有独立 id");
+        assert_eq!(seg2_final.text, "第二段完整摘要：确认是否建日程");
+        assert_eq!(
+            seg2_final.detail.as_ref().and_then(|d| d.thinking.as_deref()),
+            Some(seg2_text)
+        );
     }
 }

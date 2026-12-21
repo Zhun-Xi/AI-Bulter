@@ -482,6 +482,7 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
     await delay(1200);
   }
 
+  let final_intent = "正在为你整理回复内容";
   const wants_schedule_demo = /待办|日程|有啥活|安排/.test(prompt);
   if (wants_schedule_demo && !generation.isStopped) {
     await streamTextBubble(
@@ -556,8 +557,10 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
         emitEvent(channel, { type: "summaryItemAdded", item: card_summary });
         await delay(900);
         reply = "我看你还挺忙的，要不先从上面这个简单的入手？";
+        final_intent = "正在为你整理待办建议";
       } else {
         reply = "我帮你翻了一圈日程表，今天暂时还没有待办安排，可以轻松一点，或者告诉我帮你新建一条。";
+        final_intent = "正在向你说明今日日程情况";
       }
     }
   } else if (shouldRunEchoTool(prompt) && !generation.isStopped) {
@@ -636,6 +639,10 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
       return;
     }
     reply = outcome.status === "success" ? buildEchoReply(outcome.text) : buildDeniedReply();
+    final_intent =
+      outcome.status === "success"
+        ? "正在向你说明工具执行结果"
+        : "正在告知你工具调用已拒绝";
   }
 
   const result = await streamTextBubble(
@@ -646,6 +653,7 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
     channel,
     blocks,
     process_items,
+    final_intent,
   );
   patchNode(record, assistant_node_id, {
     content: result.content,

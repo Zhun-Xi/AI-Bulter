@@ -135,9 +135,18 @@ export interface ProcessToolCallDetail {
   errorMessage?: string | null;
 }
 
+/** 连续思考段内的过程摘要导航锚点（不改动原思考文本，仅用于跳转定位）。 */
+export interface ThinkingNavPoint {
+  id: string;
+  text: string;
+  charOffset: number;
+  createdAt: number;
+}
+
 /** 过程摘要条目的可展开详情。 */
 export interface SummaryItemDetail {
   thinking?: string | null;
+  thinkingNav?: ThinkingNavPoint[];
   mainContent?: string | null;
   toolCalling?: ProcessToolCallDetail | null;
 }

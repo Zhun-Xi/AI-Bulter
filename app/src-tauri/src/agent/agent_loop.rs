@@ -759,14 +759,27 @@ async fn drive_agent_with_process(
     outcome
 }
 
+fn upsert_summary_item(
+    item: SummaryItem,
+    sink: &dyn AgentEventSink,
+    process_items: &mut Vec<SummaryItem>,
+) {
+    if let Some(existing) = process_items.iter_mut().find(|entry| entry.id == item.id) {
+        *existing = item.clone();
+        sink.emit(ChatStreamEvent::SummaryItemUpdated { item });
+    } else {
+        process_items.push(item.clone());
+        sink.emit(ChatStreamEvent::SummaryItemAdded { item });
+    }
+}
+
 fn drain_thinking_summaries(
     summary_rx: &mut mpsc::UnboundedReceiver<SummaryItem>,
     sink: &dyn AgentEventSink,
     process_items: &mut Vec<SummaryItem>,
 ) {
     while let Ok(item) = summary_rx.try_recv() {
-        process_items.push(item.clone());
-        sink.emit(ChatStreamEvent::SummaryItemAdded { item });
+        upsert_summary_item(item, sink, process_items);
     }
 }
 
@@ -1035,20 +1048,21 @@ async fn consume_stream(
     active_text_summary_id: &mut Option<String>,
 ) -> ConsumeOutcome {
     let mut in_reasoning = false;
+    let mut intent_parser = ui_tools::IntentPrefixParser::new();
+    let mut pending_text_intent: Option<String> = None;
     loop {
         let next = tokio::select! {
             biased;
             _ = cancel.cancelled() => return ConsumeOutcome::Cancelled,
             Some(item) = summary_rx.recv() => {
-                process_items.push(item.clone());
-                sink.emit(ChatStreamEvent::SummaryItemAdded { item });
+                upsert_summary_item(item, sink, process_items);
                 continue;
             }
             next = stream.next() => next,
         };
         match next {
-            Some(Ok(ProviderEvent::TextDelta(text))) => {
-                if text.is_empty() {
+            Some(Ok(ProviderEvent::TextDelta(raw_text))) => {
+                if raw_text.is_empty() {
                     continue;
                 }
                 if in_reasoning {
@@ -1056,52 +1070,23 @@ async fn consume_stream(
                     summarizer.flush_segment();
                 }
                 *saw_increment = true;
-                if active_text_block.is_none() {
-                    let block_id = format!("blk_{}", uuid::Uuid::new_v4());
-                    let created_at = now_millis();
-                    *active_text_block = Some((block_id.clone(), created_at));
-                    sink.emit(ChatStreamEvent::BlockStarted {
-                        block_id,
-                        created_at,
-                    });
-                    let summary_id = format!("sum_{}", uuid::Uuid::new_v4());
-                    let intent_text = "正在向你写入发送消息".to_string();
-                    let summary_item = SummaryItem {
-                        id: summary_id.clone(),
-                        round_id: round_id.to_string(),
-                        text: intent_text.clone(),
-                        behavior: BehaviorType::OutputText,
-                        intent: Some(intent_text.clone()),
-                        icon: Some("message-circle".to_string()),
-                        source: SummarySource::AssistantText,
-                        detail: Some(SummaryItemDetail {
-                            thinking: None,
-                            main_content: Some(String::new()),
-                            tool_calling: Some(ProcessToolCallDetail {
-                                tool_call_id: None,
-                                name: "assistant_text".to_string(),
-                                server_id: Some(ui_tools::BUILTIN_UI_SERVER_ID.to_string()),
-                                intent: Some(intent_text),
-                                args: None,
-                                result: None,
-                                status: Some(ProcessToolStatus::Running),
-                                error_message: None,
-                            }),
-                        }),
-                        created_at,
-                    };
-                    *active_text_summary_id = Some(summary_id);
-                    process_items.push(summary_item.clone());
-                    sink.emit(ChatStreamEvent::SummaryItemAdded { item: summary_item });
+                let parsed = intent_parser.push(&raw_text);
+                if let Some(intent) = parsed.intent {
+                    pending_text_intent = Some(intent);
                 }
-                content.push_str(&text);
-                if let Some((block_id, _)) = active_text_block.as_ref() {
-                    sink.emit(ChatStreamEvent::BlockDelta {
-                        block_id: block_id.clone(),
-                        text: text.clone(),
-                    });
+                if parsed.text.is_empty() {
+                    continue;
                 }
-                sink.emit(ChatStreamEvent::Delta { text });
+                emit_assistant_text_chunk(
+                    parsed.text,
+                    round_id,
+                    sink,
+                    content,
+                    process_items,
+                    active_text_block,
+                    active_text_summary_id,
+                    &mut pending_text_intent,
+                );
             }
             Some(Ok(ProviderEvent::ReasoningDelta(text))) => {
                 if text.is_empty() {
@@ -1123,6 +1108,19 @@ async fn consume_stream(
                     in_reasoning = false;
                     summarizer.flush_segment();
                 }
+                let flushed = intent_parser.finish();
+                if !flushed.is_empty() {
+                    emit_assistant_text_chunk(
+                        flushed,
+                        round_id,
+                        sink,
+                        content,
+                        process_items,
+                        active_text_block,
+                        active_text_summary_id,
+                        &mut pending_text_intent,
+                    );
+                }
                 *saw_increment = true;
                 let slot = slot_for(slots, index, id);
                 if let Some(name) = name {
@@ -1134,6 +1132,19 @@ async fn consume_stream(
                 emit_tool_call_started(slot, registry, sink, false);
             }
             Some(Ok(ProviderEvent::Completed { .. })) | None => {
+                let flushed = intent_parser.finish();
+                if !flushed.is_empty() {
+                    emit_assistant_text_chunk(
+                        flushed,
+                        round_id,
+                        sink,
+                        content,
+                        process_items,
+                        active_text_block,
+                        active_text_summary_id,
+                        &mut pending_text_intent,
+                    );
+                }
                 if in_reasoning {
                     summarizer.flush_segment();
                 }
@@ -1142,6 +1153,68 @@ async fn consume_stream(
             Some(Err(err)) => return ConsumeOutcome::Failed(err),
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_assistant_text_chunk(
+    text: String,
+    round_id: &str,
+    sink: &dyn AgentEventSink,
+    content: &mut String,
+    process_items: &mut Vec<SummaryItem>,
+    active_text_block: &mut Option<(String, i64)>,
+    active_text_summary_id: &mut Option<String>,
+    pending_text_intent: &mut Option<String>,
+) {
+    if active_text_block.is_none() {
+        let block_id = format!("blk_{}", uuid::Uuid::new_v4());
+        let created_at = now_millis();
+        *active_text_block = Some((block_id.clone(), created_at));
+        sink.emit(ChatStreamEvent::BlockStarted {
+            block_id,
+            created_at,
+        });
+        let summary_id = format!("sum_{}", uuid::Uuid::new_v4());
+        let intent_text = pending_text_intent.take().unwrap_or_else(|| {
+            ui_tools::fallback_tool_intent(ui_tools::BUILTIN_UI_SERVER_ID, ui_tools::TOOL_SEND_BUBBLE)
+        });
+        let summary_item = SummaryItem {
+            id: summary_id.clone(),
+            round_id: round_id.to_string(),
+            text: intent_text.clone(),
+            behavior: BehaviorType::OutputText,
+            intent: Some(intent_text.clone()),
+            icon: Some("message-circle".to_string()),
+            source: SummarySource::AssistantText,
+            detail: Some(SummaryItemDetail {
+                thinking: None,
+                thinking_nav: Vec::new(),
+                main_content: Some(String::new()),
+                tool_calling: Some(ProcessToolCallDetail {
+                    tool_call_id: None,
+                    name: "assistant_text".to_string(),
+                    server_id: Some(ui_tools::BUILTIN_UI_SERVER_ID.to_string()),
+                    intent: Some(intent_text),
+                    args: None,
+                    result: None,
+                    status: Some(ProcessToolStatus::Running),
+                    error_message: None,
+                }),
+            }),
+            created_at,
+        };
+        *active_text_summary_id = Some(summary_id);
+        process_items.push(summary_item.clone());
+        sink.emit(ChatStreamEvent::SummaryItemAdded { item: summary_item });
+    }
+    content.push_str(&text);
+    if let Some((block_id, _)) = active_text_block.as_ref() {
+        sink.emit(ChatStreamEvent::BlockDelta {
+            block_id: block_id.clone(),
+            text: text.clone(),
+        });
+    }
+    sink.emit(ChatStreamEvent::Delta { text });
 }
 
 /// 结束本轮：补齐 Started、统一发 Ready、回写正文输出摘要，并产出协议层完整调用。
@@ -1302,6 +1375,7 @@ async fn run_tool_stage(
             source: summary_source,
             detail: Some(SummaryItemDetail {
                 thinking: None,
+                thinking_nav: Vec::new(),
                 main_content: None,
                 tool_calling: Some(ProcessToolCallDetail {
                     tool_call_id: Some(call.id.clone()),
@@ -3345,7 +3419,9 @@ mod tests {
                 Ok(ProviderEvent::ReasoningDelta(
                     "先查一下用户今天的待办安排，再决定怎么展示。".to_string(),
                 )),
-                Ok(ProviderEvent::TextDelta("稍等噢，我看看。".to_string())),
+                Ok(ProviderEvent::TextDelta(
+                    "<intent>正在先跟你打个招呼</intent>\n稍等噢，我看看。".to_string(),
+                )),
                 Ok(ProviderEvent::ToolCallDelta {
                     index: 0,
                     id: Some("call_echo".to_string()),
@@ -3372,7 +3448,7 @@ mod tests {
                     finish_reason: Some("tool_calls".to_string()),
                 }),
             ]),
-            text_round("我看你还挺忙的，要不先从这个简单的入手？"),
+            text_round("<intent>正在为你整理待办建议</intent>\n我看你还挺忙的，要不先从这个简单的入手？"),
         ]);
         let sink = RecordingSink::default();
         let cancel = state
@@ -3439,8 +3515,26 @@ mod tests {
                 .process_items
                 .iter()
                 .any(|item| item.source == SummarySource::AssistantText
-                    && item.behavior == BehaviorType::OutputText),
-            "正文输出应归入过程摘要体系"
+                    && item.behavior == BehaviorType::OutputText
+                    && item.text == "正在先跟你打个招呼"
+                    && item.intent.as_deref() == Some("正在先跟你打个招呼")),
+            "首条直接回复应提取并保存自定义发送 intent"
         );
+        assert!(
+            stored
+                .process_items
+                .iter()
+                .any(|item| item.source == SummarySource::AssistantText
+                    && item.behavior == BehaviorType::OutputText
+                    && item.text == "正在为你整理待办建议"
+                    && item
+                        .detail
+                        .as_ref()
+                        .and_then(|d| d.tool_calling.as_ref())
+                        .and_then(|tc| tc.intent.as_deref())
+                        == Some("正在为你整理待办建议")),
+            "最终回复应提取并保存自定义发送 intent"
+        );
+        assert!(!stored.content.contains("<intent>"));
     }
 }

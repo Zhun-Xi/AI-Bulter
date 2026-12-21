@@ -8,7 +8,7 @@ const DEFAULT_SETTINGS: ChatProcessSettings = {
   summaryModel: null,
   thinkingSummaryIntervalMs: 10_000,
   thinkingSummaryWindowMs: 6_000,
-  minSummaryShowMs: 3_000,
+  minSummaryShowMs: 300,
   hideSummaryImmediatelyOnRoundEnd: true,
 };
 
@@ -29,7 +29,7 @@ function normalizeSettings(input: Partial<ChatProcessSettings> | null | undefine
         : null,
     thinkingSummaryIntervalMs: clamp(input?.thinkingSummaryIntervalMs, 10_000, 2_000, 60_000),
     thinkingSummaryWindowMs: clamp(input?.thinkingSummaryWindowMs, 6_000, 1_000, 60_000),
-    minSummaryShowMs: clamp(input?.minSummaryShowMs, 3_000, 500, 15_000),
+    minSummaryShowMs: clamp(input?.minSummaryShowMs, 300, 0, 300),
     hideSummaryImmediatelyOnRoundEnd:
       typeof input?.hideSummaryImmediatelyOnRoundEnd === "boolean"
         ? input.hideSummaryImmediatelyOnRoundEnd

@@ -289,12 +289,26 @@ pub struct ProcessToolCallDetail {
     pub error_message: Option<String>,
 }
 
-/// 过程摘要条目的可展开详情（thinking 原文 / 正文输出 / 工具参数结果）。
+/// 连续思考段内的过程摘要导航锚点（不改动原思考文本，仅用于抽屉内跳转定位）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingNavPoint {
+    pub id: String,
+    pub text: String,
+    /// 对应 `detail.thinking` 原文中的字符偏移（Unicode scalar 计数）。
+    #[serde(default)]
+    pub char_offset: usize,
+    pub created_at: i64,
+}
+
+/// 过程摘要条目的可展开详情（thinking 原文 / 导航锚点 / 正文输出 / 工具参数结果）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryItemDetail {
     #[serde(default)]
     pub thinking: Option<String>,
+    #[serde(default)]
+    pub thinking_nav: Vec<ThinkingNavPoint>,
     #[serde(default)]
     pub main_content: Option<String>,
     #[serde(default)]
@@ -358,10 +372,10 @@ pub struct ChatProcessSettings {
     /// thinking 摘要采样窗口（毫秒），默认 6000ms（6s）。
     #[serde(default = "default_thinking_summary_window_ms")]
     pub thinking_summary_window_ms: u64,
-    /// 动态摘要行单条最短展示时长（毫秒），默认 3000ms（3s）。
+    /// 动态摘要行切换动画最大生命周期（毫秒），默认且上限 300ms。
     #[serde(default = "default_min_summary_show_ms")]
     pub min_summary_show_ms: u64,
-    /// 本轮结束时若当前摘要未满 3s，是否立即隐藏并归档（默认 true）。
+    /// 本轮结束时若当前摘要仍在切换周期内，是否立即隐藏并归档（默认 true）。
     #[serde(default = "default_true")]
     pub hide_summary_immediately_on_round_end: bool,
 }
@@ -375,7 +389,7 @@ fn default_thinking_summary_window_ms() -> u64 {
 }
 
 fn default_min_summary_show_ms() -> u64 {
-    3_000
+    300
 }
 
 impl Default for ChatProcessSettings {

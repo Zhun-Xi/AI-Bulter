@@ -159,18 +159,19 @@ export function AppearancePage() {
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[12.5px] font-medium text-fg">摘要最短展示（秒）</span>
+              <span className="text-[12.5px] font-medium text-fg">切换动画最长周期（毫秒）</span>
               <TextInput
                 type="number"
-                min={1}
-                max={15}
-                value={String(Math.round(draft.minSummaryShowMs / 1000))}
+                min={0}
+                max={300}
+                step={50}
+                value={String(draft.minSummaryShowMs)}
                 onChange={(event) => {
-                  const sec = Number(event.target.value);
-                  if (Number.isFinite(sec)) {
+                  const ms = Number(event.target.value);
+                  if (Number.isFinite(ms)) {
                     setDraft((prev) => ({
                       ...prev,
-                      minSummaryShowMs: Math.round(sec * 1000),
+                      minSummaryShowMs: Math.min(300, Math.max(0, Math.round(ms))),
                     }));
                   }
                 }}
@@ -182,7 +183,7 @@ export function AppearancePage() {
             <div className="min-w-0 flex-1">
               <p className="text-[13.5px] font-medium text-fg">本轮结束后立即隐藏摘要行</p>
               <p className="text-[12px] text-muted">
-                关闭后若最后一条摘要未展示满最短时长，会等播满后再隐藏并归档。
+                关闭后若最后一条摘要仍在切换周期内，会等播放完后再隐藏并归档。
               </p>
             </div>
             <Switch

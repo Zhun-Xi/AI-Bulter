@@ -20,6 +20,7 @@ import {
   DialogHeader,
 } from "@/ui/primitives/dialog";
 import { Button } from "@/ui/primitives/button";
+import { AnimatedBubble } from "./animated_bubble";
 
 const MEMORY_CATEGORY_LABEL: Record<MemoryCategory, string> = {
   profile: "个人资料",
@@ -107,7 +108,12 @@ function ScheduleFeatureCard({
   }
 
   return (
-    <div className="w-full rounded-card bg-surface px-4 py-3 shadow-card">
+    <AnimatedBubble
+      full_width
+      align="start"
+      className="rounded-card bg-surface shadow-card"
+      inner_class_name="px-4 py-3"
+    >
       <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-fg-soft">
         <CalendarDays size={14} className="shrink-0 text-accent" />
         <span className="truncate">{title || "待办与日程"}</span>
@@ -237,7 +243,7 @@ function ScheduleFeatureCard({
           </DialogContent>
         ) : null}
       </Dialog>
-    </div>
+    </AnimatedBubble>
   );
 }
 
@@ -278,7 +284,12 @@ function MemoryFeatureCard({
   }, [ids_key]);
 
   return (
-    <div className="w-full rounded-card bg-surface px-4 py-3 shadow-card">
+    <AnimatedBubble
+      full_width
+      align="start"
+      className="rounded-card bg-surface shadow-card"
+      inner_class_name="px-4 py-3"
+    >
       <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-fg-soft">
         <Brain size={14} className="shrink-0 text-accent" />
         <span className="truncate">{title || "相关记忆"}</span>
@@ -309,6 +320,6 @@ function MemoryFeatureCard({
           ))}
         </ul>
       )}
-    </div>
+    </AnimatedBubble>
   );
 }

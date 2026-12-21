@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { SummaryItem } from "@/types/domain";
 
+/** 切换动画与单条摘要等待换入的最大生命周期（毫秒）。 */
+export const MAX_SUMMARY_SWAP_MS = 300;
+
 export interface SummaryQueueOptions {
-  /** 单条摘要的最短展示时长（毫秒），默认 3000ms。 */
+  /** 单条摘要切换动画的最长驻留周期（毫秒），默认且上限 300ms。 */
   minShowMs?: number;
-  /** 本轮结束时若当前条未满 minShowMs，是否立即隐藏（默认 true）。 */
+  /** 本轮结束时若当前条未满切换周期，是否立即隐藏（默认 true）。 */
   hideImmediatelyOnRoundEnd?: boolean;
 }
 
@@ -19,11 +22,11 @@ export interface SummaryQueueSnapshot {
  * 动态行为摘要队列调度器（非阻塞异步定时器实现）。
  *
  * 规则：
- * 1. 每条真实摘要尽可能至少展示 `minShowMs`（默认 3s），未满时长时新元素只入队不打断；
- * 2. 满时长后队列有下一项则切换并递增 `transitionKey` 触发旧→新过渡动画；
+ * 1. 每条真实摘要以切换动画最大生命周期（默认且上限 300ms）为节奏控制，周期内新元素入队不打断当前过渡；
+ * 2. 满周期后队列有下一项则立刻切换并递增 `transitionKey` 触发旧→新过渡动画；
  * 3. 队列为空则保持最后一条/等待态，继续监听新元素追加；
- * 4. 初始占位项不锁满 3s，首个真实摘要到达后立刻过渡展示；
- * 5. 本轮结束按配置立即隐藏或等当前条满 3s 后隐藏，并按 `roundId` 严格隔离。
+ * 4. 初始占位项不锁周期，首个真实摘要到达后立刻过渡展示；
+ * 5. 本轮结束按配置立即隐藏或等当前周期收口后隐藏，并按 `roundId` 严格隔离。
  */
 export class SummaryQueueController {
   private readonly roundId: string;
@@ -49,7 +52,10 @@ export class SummaryQueueController {
     on_change: (snapshot: SummaryQueueSnapshot) => void,
   ) {
     this.roundId = round_id;
-    this.minShowMs = Math.max(0, options.minShowMs ?? 3000);
+    this.minShowMs = Math.min(
+      MAX_SUMMARY_SWAP_MS,
+      Math.max(0, options.minShowMs ?? MAX_SUMMARY_SWAP_MS),
+    );
     this.hideImmediatelyOnRoundEnd = options.hideImmediatelyOnRoundEnd ?? true;
     this.onChange = on_change;
   }
@@ -81,10 +87,28 @@ export class SummaryQueueController {
       return;
     }
     if (this.seenIds.has(item.id)) {
-      // 同 id 的条目发生更新（如 text 或 detail 补全）：同步到当前展示项或队列项。
+      // 同 id 的条目发生更新（如连续思考段更新过程摘要/最终完整思维链摘要或 detail 补全）：
+      // 若文本未变仅静默同步；若文本变更则按切换节奏平滑过渡，避免异常重复条目。
       if (this.current && this.current.id === item.id) {
-        this.current = item;
-        this.emit();
+        const text_changed = this.current.text !== item.text;
+        if (!text_changed) {
+          this.current = item;
+          this.emit();
+          return;
+        }
+        if (!this.roundActive) {
+          return;
+        }
+        if (!this.isLocked || this.isPlaceholder) {
+          this.applyTransition(item);
+        } else {
+          const queued_idx = this.queue.findIndex((queued) => queued.id === item.id);
+          if (queued_idx >= 0) {
+            this.queue[queued_idx] = item;
+          } else {
+            this.queue.unshift(item);
+          }
+        }
       } else {
         this.queue = this.queue.map((queued) => (queued.id === item.id ? item : queued));
       }
@@ -123,7 +147,7 @@ export class SummaryQueueController {
     if (this.disposed || !this.roundActive) {
       return;
     }
-    // 当前条尚未满 3s（且非初始占位）：不打断。
+    // 当前条尚未满周期（且非初始占位）：不打断。
     if (this.isLocked && !this.isPlaceholder) {
       return;
     }
@@ -131,7 +155,10 @@ export class SummaryQueueController {
     if (!next) {
       return;
     }
+    this.applyTransition(next);
+  }
 
+  private applyTransition(next: SummaryItem): void {
     this.clearTimer();
     this.previous = this.current;
     this.current = next;
@@ -195,7 +222,10 @@ export function useSummaryQueue(
   is_round_active: boolean,
   options: SummaryQueueOptions = {},
 ): SummaryQueueSnapshot {
-  const min_show_ms = options.minShowMs ?? 3000;
+  const min_show_ms = Math.min(
+    MAX_SUMMARY_SWAP_MS,
+    Math.max(0, options.minShowMs ?? MAX_SUMMARY_SWAP_MS),
+  );
   const hide_immediately = options.hideImmediatelyOnRoundEnd ?? true;
 
   const [snapshot, setSnapshot] = useState<SummaryQueueSnapshot>(EMPTY_SNAPSHOT);

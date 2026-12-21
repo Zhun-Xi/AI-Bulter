@@ -41,7 +41,7 @@ fn normalize_chat_process_settings(mut settings: ChatProcessSettings) -> ChatPro
         .filter(|value| !value.is_empty());
     settings.thinking_summary_interval_ms = settings.thinking_summary_interval_ms.clamp(2_000, 60_000);
     settings.thinking_summary_window_ms = settings.thinking_summary_window_ms.clamp(1_000, 60_000);
-    settings.min_summary_show_ms = settings.min_summary_show_ms.clamp(500, 15_000);
+    settings.min_summary_show_ms = settings.min_summary_show_ms.clamp(0, 300);
     settings
 }
 

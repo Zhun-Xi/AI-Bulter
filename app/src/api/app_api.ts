@@ -6,7 +6,7 @@ export const DEFAULT_CHAT_PROCESS_SETTINGS: ChatProcessSettings = {
   summaryModel: null,
   thinkingSummaryIntervalMs: 10_000,
   thinkingSummaryWindowMs: 6_000,
-  minSummaryShowMs: 3_000,
+  minSummaryShowMs: 300,
   hideSummaryImmediatelyOnRoundEnd: true,
 };
 

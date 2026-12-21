@@ -9,10 +9,14 @@ export interface SummaryBarProps {
   current: SummaryItem;
   previous: SummaryItem | null;
   transition_key: number;
+  /** 为 false 时播放 opacity: 1 -> 0（0.3s，不循环）后回调 `on_exit_complete`。 */
+  visible?: boolean;
+  on_exit_complete?: () => void;
   on_open_drawer: () => void;
 }
 
-const TRANSITION_DURATION_MS = 380;
+const TRANSITION_DURATION_MS = 300;
+const EXIT_FADE_DURATION_MS = 300;
 
 /**
  * 本轮处理期间的常驻行为摘要行。
@@ -30,6 +34,8 @@ export function SummaryBar({
   current,
   previous,
   transition_key,
+  visible = true,
+  on_exit_complete,
   on_open_drawer,
 }: SummaryBarProps) {
   const reduced_motion = prefersReducedMotion();
@@ -38,6 +44,29 @@ export function SummaryBar({
 
   const track_ref = useRef<HTMLDivElement | null>(null);
   const measure_ref = useRef<HTMLSpanElement | null>(null);
+  const exit_completed_ref = useRef(false);
+  const on_exit_complete_ref = useRef(on_exit_complete);
+  on_exit_complete_ref.current = on_exit_complete;
+
+  const is_fading_out = !visible;
+
+  // 退场淡出兜底：即使动画事件被跳过，也在 0.3s 后通知父级卸载。
+  useEffect(() => {
+    if (visible) {
+      exit_completed_ref.current = false;
+      return;
+    }
+    const timer = window.setTimeout(
+      () => {
+        if (!exit_completed_ref.current) {
+          exit_completed_ref.current = true;
+          on_exit_complete_ref.current?.();
+        }
+      },
+      reduced_motion ? 20 : EXIT_FADE_DURATION_MS + 40,
+    );
+    return () => window.clearTimeout(timer);
+  }, [visible, reduced_motion]);
 
   // 记录旧文本并在过渡结束后卸载。
   useEffect(() => {
@@ -76,18 +105,33 @@ export function SummaryBar({
   }, [current.text, transition_key]);
 
   return (
-    <div className="flex w-full justify-start">
+    <div
+      className={cn("flex w-full justify-start", is_fading_out && "summary-bar-exit")}
+      aria-hidden={is_fading_out || undefined}
+      onAnimationEnd={(event) => {
+        if (
+          is_fading_out &&
+          event.target === event.currentTarget &&
+          event.animationName === "summary-bar-fade-out" &&
+          !exit_completed_ref.current
+        ) {
+          exit_completed_ref.current = true;
+          on_exit_complete_ref.current?.();
+        }
+      }}
+    >
       <button
         type="button"
+        disabled={is_fading_out}
         onClick={on_open_drawer}
         aria-label={`查看处理过程：${current.text}`}
         className={cn(
-          "group/summary relative flex w-full max-w-full md:max-w-[680px] touch:min-h-11 items-center gap-2",
-          "bg-transparent px-1 py-1.5 text-left text-[13.5px] leading-6 text-fg-soft",
+          "group/summary relative flex h-[var(--summary-bar-height)] w-full max-w-full md:max-w-[680px] touch:min-h-11 items-center gap-2",
+          "bg-transparent px-1 py-0 text-left text-[13.5px] leading-[var(--summary-bar-height)] text-fg-soft",
           "focus-visible:rounded-control",
         )}
       >
-        <span className="flex size-5 shrink-0 items-center justify-center text-fg-soft transition-colors group-hover/summary:text-fg">
+        <span className="flex h-[var(--summary-bar-height)] w-5 shrink-0 items-center justify-center text-fg-soft transition-colors group-hover/summary:text-fg">
           <SummaryBehaviorIcon
             key={`${current.behavior}-${current.icon ?? "default"}`}
             behavior={current.behavior}
@@ -107,7 +151,7 @@ export function SummaryBar({
           <span
             ref={measure_ref}
             aria-hidden="true"
-            className="pointer-events-none invisible fixed whitespace-nowrap text-[13.5px] font-normal tracking-normal"
+            className="pointer-events-none invisible fixed whitespace-nowrap text-[13.5px] font-normal leading-[var(--summary-bar-height)] tracking-normal"
           >
             {current.text}
           </span>
@@ -151,12 +195,12 @@ export function SummaryBar({
             </span>
           </div>
 
-          {/* `>` 避让图标：纯 GPU transform 平滑移动到不遮挡当前摘要文本的位置。 */}
+          {/* `>` 避让图标：与文本行共用同一 24px 行高中心，纯 GPU translateX 平滑避让。 */}
           <span
             aria-hidden="true"
-            className="summary-chevron pointer-events-none absolute left-0 top-1/2 inline-flex -translate-y-1/2 items-center justify-center text-muted transition-colors group-hover/summary:text-fg"
+            className="summary-chevron pointer-events-none absolute left-0 top-0 inline-flex h-[var(--summary-bar-height)] items-center justify-center text-muted transition-colors group-hover/summary:text-fg"
             style={{
-              transform: `translate3d(${(text_width_px ?? 0) + 4}px, -50%, 0)`,
+              transform: `translate3d(${(text_width_px ?? 0) + 4}px, 0, 0)`,
               opacity: text_width_px !== null ? 1 : 0,
               transition: reduced_motion
                 ? "none"
