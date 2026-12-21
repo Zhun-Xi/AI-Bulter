@@ -3,6 +3,7 @@ import { MessageSquare } from "lucide-react";
 import type { SummaryItem } from "@/types/domain";
 import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
+import { ChatColumnWidthProvider, type ChatColumnWidthStore } from "./animated_bubble";
 import { MessageItem } from "./message_item";
 import type { ChatModelSelection } from "./model_selector";
 import { ProcessDrawer, type ProcessRoundArchive } from "./process_drawer";
@@ -194,7 +195,23 @@ export function MessageList({ model_selection }: MessageListProps) {
 
   const pending_approval_id = pending_approval?.toolCallId ?? null;
 
-  // 气泡高度在 0.3s 内平滑增长时，若当前贴近底部则跟随 scrollHeight 保持可见。
+  // 单例列宽广播存储：整个消息列表只挂 1 个 ResizeObserver，缩放窗口不触发 React 重渲染。
+  const column_width_ref = useRef(0);
+  const column_listeners_ref = useRef(new Set<(width: number) => void>());
+  const column_store = useMemo<ChatColumnWidthStore>(
+    () => ({
+      getWidth: () => column_width_ref.current,
+      subscribe: (listener) => {
+        column_listeners_ref.current.add(listener);
+        return () => {
+          column_listeners_ref.current.delete(listener);
+        };
+      },
+    }),
+    [],
+  );
+
+  // 气泡高度在 0.3s 内平滑增长时，合并到同一 rAF 跟随 scrollHeight，同时广播列表列宽变化。
   useEffect(() => {
     const container = container_ref.current;
     const content = content_ref.current;
@@ -202,19 +219,44 @@ export function MessageList({ model_selection }: MessageListProps) {
       return;
     }
     let last_scroll_height = container.scrollHeight;
-    const observer = new ResizeObserver(() => {
-      const next_scroll_height = container.scrollHeight;
-      if (
-        !pending_approval_id &&
-        is_near_bottom_ref.current &&
-        next_scroll_height > last_scroll_height
-      ) {
-        container.scrollTop = next_scroll_height;
+    let scroll_raf: number | null = null;
+
+    function resolveColumnWidth(inline_size: number): number {
+      const clamped = Math.max(0, Math.floor(inline_size));
+      const is_md =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(min-width: 768px)").matches;
+      return is_md ? Math.min(clamped, 680) : clamped;
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const inline_size = entries[0]?.contentBoxSize?.[0]?.inlineSize;
+      if (typeof inline_size === "number") {
+        const next_col_width = resolveColumnWidth(inline_size);
+        if (next_col_width > 0 && Math.abs(next_col_width - column_width_ref.current) >= 0.5) {
+          column_width_ref.current = next_col_width;
+          column_listeners_ref.current.forEach((listener) => listener(next_col_width));
+        }
       }
-      last_scroll_height = next_scroll_height;
+      if (!pending_approval_id && is_near_bottom_ref.current && scroll_raf === null) {
+        scroll_raf = window.requestAnimationFrame(() => {
+          scroll_raf = null;
+          const next_scroll_height = container.scrollHeight;
+          if (is_near_bottom_ref.current && next_scroll_height > last_scroll_height) {
+            container.scrollTop = next_scroll_height;
+          }
+          last_scroll_height = next_scroll_height;
+        });
+      }
     });
     observer.observe(content);
-    return () => observer.disconnect();
+    return () => {
+      if (scroll_raf !== null) {
+        window.cancelAnimationFrame(scroll_raf);
+      }
+      observer.disconnect();
+    };
   }, [pending_approval_id]);
 
   useLayoutEffect(() => {
@@ -280,10 +322,11 @@ export function MessageList({ model_selection }: MessageListProps) {
       data-page-content=""
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
-      <div
-        ref={content_ref}
-        className="mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-6 pt-4 md:px-6 md:pb-8 md:pt-6"
-      >
+      <ChatColumnWidthProvider store={column_store}>
+        <div
+          ref={content_ref}
+          className="mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-6 pt-4 md:px-6 md:pb-8 md:pt-6"
+        >
         {is_initial_loading ? (
           <MessageSkeleton />
         ) : active_path.length === 0 ? (
@@ -355,6 +398,7 @@ export function MessageList({ model_selection }: MessageListProps) {
           </>
         )}
       </div>
+      </ChatColumnWidthProvider>
 
       <ProcessDrawer
         open={drawer_round_id !== null}

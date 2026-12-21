@@ -109,6 +109,7 @@ export function MessageItem({
         {is_user ? (
           <AnimatedBubble
             align="end"
+            clip_radius="22px 22px 8px 22px"
             className="rounded-[22px] rounded-br-[8px] bg-bubble-user text-bubble-user-fg"
             inner_class_name="px-4 py-2.5 text-[15px] leading-[1.7]"
           >
@@ -121,6 +122,8 @@ export function MessageItem({
                 <AnimatedBubble
                   key={block.id}
                   align="start"
+                  animate={is_streaming && block.id === last_text_block_id}
+                  clip_radius="20px"
                   className="rounded-card bg-surface text-fg shadow-card"
                   inner_class_name="px-4 py-3 text-[15px] leading-[1.7]"
                 >

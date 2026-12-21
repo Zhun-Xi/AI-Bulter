@@ -487,6 +487,18 @@ html[data-theme="pure-white"] .theme-background__glow {
   animation: block-fade-in 180ms var(--ease-out) both;
 }
 
+.markdown-content-stable > *:first-child {
+  margin-top: 0;
+}
+
+.markdown-content-stable > *:last-child {
+  margin-bottom: 0.7em;
+}
+
+.markdown-content-streaming-tail > *:last-child {
+  margin-bottom: 0;
+}
+
 @keyframes block-fade-in {
   from {
     opacity: 0;
@@ -505,6 +517,10 @@ html[data-theme="pure-white"] .theme-background__glow {
 }
 
 /* ── 消息气泡平滑裁剪容器 ─────────────────────────────────────── */
+
+.animated-bubble-outer {
+  contain: layout style;
+}
 
 .animated-bubble-frame {
   overflow: hidden;

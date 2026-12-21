@@ -111,6 +111,8 @@ function ScheduleFeatureCard({
     <AnimatedBubble
       full_width
       align="start"
+      animate={is_loading}
+      clip_radius="20px"
       className="rounded-card bg-surface shadow-card"
       inner_class_name="px-4 py-3"
     >
@@ -287,6 +289,8 @@ function MemoryFeatureCard({
     <AnimatedBubble
       full_width
       align="start"
+      animate={is_loading}
+      clip_radius="20px"
       className="rounded-card bg-surface shadow-card"
       inner_class_name="px-4 py-3"
     >
