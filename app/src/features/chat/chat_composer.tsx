@@ -103,6 +103,15 @@ export function ChatComposer({
   const pushToast = useAppStore((state) => state.pushToast);
   // 只有窄屏才把模型选择器收成图标：宽屏胶囊够宽，完整文字更好读。
   const is_narrow = useIsNarrow();
+  /**
+   * 窄屏 + 已聚焦：模型选择器展开，同一行放不下「＋ / 选择器 / 文本 / 发送」四件事。
+   *
+   * 此时重排成两行（纯视觉重排，DOM 顺序不变，Tab 焦点顺序与读屏顺序都不受影响）：
+   * - 第一行：文本域独占整行；
+   * - 第二行：「＋」、模型选择器、发送键。
+   * 这样文字输入不再和按钮抢宽度，展开后文本域反而更长。
+   */
+  const is_stacked = is_narrow && is_composer_active;
   const is_controlled = draft_text !== undefined;
   const draft = is_controlled ? draft_text : inner_draft;
   const trimmed = draft.trim();
@@ -455,11 +464,14 @@ export function ChatComposer({
 
       <div
         className={cn(
-          "flex items-end gap-1.5 rounded-[28px] bg-surface px-2 py-1.5 shadow-float",
-          // 聚焦时向外扩一点：手机上左右各让出的空间让文本域明显变宽，
-          // 同时模型选择器展开也吃掉一部分宽度，两者一起构成「输入框变宽」的观感。
-          "max-md:transition-[margin] max-md:duration-[var(--duration-quick)]",
-          is_composer_active ? "max-md:-mx-2" : "max-md:mx-0",
+          "rounded-[28px] bg-surface shadow-float",
+          // 收起态：单行 flex，与原来一致。
+          // 展开态（is_stacked）：两行网格——文本域横跨整行置顶，按钮在下一行。
+          // 用网格而不是拆 DOM：DOM 顺序不变，textarea 不会被重新挂载（会掉焦点），
+          // Tab 顺序与读屏顺序也保持「先输入、再操作」的自然次序。
+          is_stacked
+            ? "grid grid-cols-[auto_auto_1fr_auto] items-center gap-x-1.5 gap-y-0.5 px-2 py-1.5"
+            : "flex items-end gap-1.5 px-2 py-1.5",
           "transition-shadow duration-[var(--duration-instant)] focus-within:shadow-[0_2px_10px_rgba(16,24,40,.08),0_30px_70px_-30px_rgba(16,24,40,.34)]",
         )}
       >
@@ -478,6 +490,9 @@ export function ChatComposer({
           className={cn(
             "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg-soft",
             "transition-colors hover:bg-hover hover:text-fg",
+            // 两行排布时落到第二行第一格；grid 的自动放置会按 DOM 顺序填，
+            // 这里显式指定行，避免文本域跨行把顺序挤乱。
+            is_stacked && "col-start-1 row-start-2",
             (is_extracting || is_generating) && "cursor-not-allowed opacity-50",
           )}
         >
@@ -490,7 +505,7 @@ export function ChatComposer({
 
         {/*
          * 模型选择器常驻胶囊内，紧跟「＋」：未聚焦时只有一个图标（与「＋」同为
-         * 44px 正圆），聚焦后展开成「厂商 · 模型」并占用文本域让出的宽度。
+         * 44px 正圆），聚焦后展开成「厂商 · 模型」。
          * 桌面端保持原来的完整文字胶囊（compact 不生效）。
          */}
         <ModelSelector
@@ -500,6 +515,7 @@ export function ChatComposer({
           on_manage_configs={on_manage_configs}
           compact={is_narrow}
           is_expanded={is_composer_active}
+          className={cn(is_stacked && "col-start-2 row-start-2")}
         />
 
         <textarea
@@ -509,9 +525,11 @@ export function ChatComposer({
           aria-label="消息内容"
           placeholder="发送消息…"
           className={cn(
-            "block max-h-48 min-h-[40px] w-full resize-none self-center bg-transparent px-1 py-2",
+            "block max-h-48 min-h-[40px] w-full resize-none bg-transparent px-1 py-2",
             "text-[15px] leading-[1.6] touch:text-[16px] focus:outline-none",
             "text-fg placeholder:text-muted",
+            // 两行排布：文本域横跨整行放在最上；单行时不参与 grid。
+            is_stacked ? "col-span-4 row-start-1 min-h-[44px] py-1.5" : "self-center",
           )}
           onChange={(event) => updateDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -528,7 +546,11 @@ export function ChatComposer({
             aria-label="停止生成"
             title="停止生成，已生成内容会保留"
             onClick={on_stop}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-hover text-fg transition-colors hover:bg-line-strong"
+            className={cn(
+              "inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-hover text-fg transition-colors hover:bg-line-strong",
+              // 「＋」占第 1 格、选择器占第 2 格，末格靠右对齐到第 4 列。
+              is_stacked && "col-start-4 row-start-2 justify-self-end",
+            )}
           >
             <Square size={13} fill="currentColor" />
           </button>
@@ -537,7 +559,10 @@ export function ChatComposer({
             type="button"
             title="尚未配置模型，点击前往设置"
             onClick={on_manage_configs}
-            className="inline-flex h-11 shrink-0 items-center gap-1 rounded-pill bg-hover px-3 text-[12.5px] text-fg transition-colors hover:bg-line-strong"
+            className={cn(
+              "inline-flex h-11 shrink-0 items-center gap-1 rounded-pill bg-hover px-3 text-[12.5px] text-fg transition-colors hover:bg-line-strong",
+              is_stacked && "col-start-4 row-start-2 justify-self-end",
+            )}
           >
             去配置模型
           </button>
@@ -551,6 +576,7 @@ export function ChatComposer({
             className={cn(
               "inline-flex size-11 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-[var(--duration-instant)]",
               "fine:active:scale-[0.94] motion-reduce:transition-none",
+              is_stacked && "col-start-4 row-start-2 justify-self-end",
               can_send
                 ? "bg-bubble-user text-bubble-user-fg"
                 : "cursor-not-allowed bg-hover text-muted",

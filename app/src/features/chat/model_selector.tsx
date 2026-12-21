@@ -36,6 +36,8 @@ export interface ModelSelectorProps {
   compact?: boolean;
   /** 紧凑形态下是否已展开文字；非紧凑形态忽略。 */
   is_expanded?: boolean;
+  /** 追加到触发按钮上的类名；用于让调用方决定它在父级布局里的位置。 */
+  className?: string;
 }
 
 function findModelSetting(config: ModelConfigView, model: string): ModelSetting {
@@ -84,6 +86,7 @@ export function ModelSelector({
   on_manage_configs,
   compact = false,
   is_expanded = true,
+  className,
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
   /** 正在浏览的厂商；档位区跟随这个厂商里已提交选中的模型。 */
@@ -154,6 +157,7 @@ export function ModelSelector({
               "transition-[max-width,padding,background-color] duration-[var(--duration-quick)]",
               is_expanded ? "justify-start px-1.5" : "w-11 justify-center hover:bg-hover",
             ),
+          className,
         )}
       >
         {/* 桌面端保留原来的小图标；手机上图标不再是装饰，而是唯一的收起态外观。 */}
