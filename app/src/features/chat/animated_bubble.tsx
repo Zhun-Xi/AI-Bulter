@@ -2,8 +2,12 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { cn } from "@/shared/lib/cn";
 import { prefersReducedMotion } from "@/ui/motion/reduced_motion";
 
-const SIZE_TRANSITION_MS = 300;
-const SIZE_TRANSITION = `width ${SIZE_TRANSITION_MS}ms var(--ease-out), height ${SIZE_TRANSITION_MS}ms var(--ease-out)`;
+// 临界阻尼弹簧角频率：ω = 19 时约 0.3s 收敛 97.8%（零过冲），
+// 且目标尺寸在流式吐字期间连续变化时保留当前速度，不会像 CSS transition 那样每次重启归零造成一顿一顿。
+const SPRING_OMEGA = 19;
+const SETTLE_POS_EPS_PX = 0.2;
+const SETTLE_VEL_EPS_PX_S = 1;
+const MAX_FRAME_DT_S = 0.05;
 
 export interface AnimatedBubbleProps {
   /** 外层气泡样式（背景、圆角、阴影等）；padding 需放在 `inner_class_name`。 */
@@ -20,6 +24,28 @@ export interface AnimatedBubbleProps {
 interface Size {
   width: number;
   height: number;
+}
+
+/** 临界阻尼弹簧闭式解析解：任意帧率下均稳定且在 target 频繁切换时保持速度连续。 */
+function stepCriticallyDampedSpring(
+  current: number,
+  velocity: number,
+  target: number,
+  omega: number,
+  dt: number,
+): [number, number] {
+  const displacement = current - target;
+  const exp = Math.exp(-omega * dt);
+  const coeff = velocity + omega * displacement;
+  const next_displacement = (displacement + coeff * dt) * exp;
+  const next_velocity = (velocity - coeff * omega * dt) * exp;
+  if (
+    Math.abs(next_displacement) < SETTLE_POS_EPS_PX &&
+    Math.abs(next_velocity) < SETTLE_VEL_EPS_PX_S
+  ) {
+    return [target, 0];
+  }
+  return [target + next_displacement, next_velocity];
 }
 
 function readParentContentWidth(outer: HTMLElement): number {
@@ -44,11 +70,13 @@ function measureTargetSize(inner: HTMLElement, max_width: number): Size {
 }
 
 /**
- * 气泡尺寸平滑过渡容器（targetSize / currentSize 分离）。
+ * 气泡尺寸平滑过渡容器（targetSize / currentSize 分离 + 速度连续临界阻尼弹簧）。
  *
  * 原理：
- * - 外层帧（`outer_ref`）持有背景、圆角、阴影与 `overflow: clip`，负责用 0.3s 过渡动画
- *   把 `currentSize` 平滑收敛到 `targetSize`；
+ * - 外层帧（`outer_ref`）持有背景、圆角、阴影与 `overflow: clip`，由 rAF 驱动的临界阻尼弹簧
+ *   把 `currentSize` 持续平滑追随到 `targetSize`（约 0.3s 收敛，零过冲）；
+ * - 流式生成期间 `targetSize` 每变化一次只直接更新目标值，保留当前速度继续运动，
+ *   避免 CSS transition 每次重启 `expo-out` 曲线导致「一顿一顿」；
  * - 宽度承载层（`carrier_ref`）绝对定位并始终等于父容器真实可用宽度（非外层动画宽度），
  *   内部测量层（`inner_ref`）在其中按 `fit-content`（受限于父容器可用宽度）独立排版，
  *   因此外层裁剪动画绝不会导致内部文本重排或引发 `targetSize` 震荡刷新。
@@ -76,9 +104,31 @@ export function AnimatedBubble({
 
     const reduced_motion = prefersReducedMotion();
     let active_parent_width = 0;
-    let last_size: Size | null = null;
-    let transition_enabled = false;
-    let enable_raf: number | null = null;
+    let initialized = false;
+    let current_w = 0;
+    let current_h = 0;
+    let vel_w = 0;
+    let vel_h = 0;
+    let target_w = 0;
+    let target_h = 0;
+    let raf_id: number | null = null;
+    let last_frame_ms = 0;
+
+    function stopAnimation(): void {
+      if (raf_id !== null) {
+        window.cancelAnimationFrame(raf_id);
+        raf_id = null;
+      }
+      last_frame_ms = 0;
+    }
+
+    function writeFrameSize(width: number, height: number): void {
+      if (!outer) {
+        return;
+      }
+      outer.style.width = `${width}px`;
+      outer.style.height = `${height}px`;
+    }
 
     function setCarrierLayout(parent_width: number): void {
       if (!carrier) {
@@ -96,31 +146,69 @@ export function AnimatedBubble({
       }
     }
 
-    function applySize(next: Size, animate: boolean): void {
-      if (!outer) {
-        return;
-      }
-      if (!animate || reduced_motion) {
-        outer.style.transition = "none";
-        outer.style.width = `${next.width}px`;
-        outer.style.height = `${next.height}px`;
-        if (transition_enabled && !reduced_motion) {
-          // 窗口尺寸变化后立即提交新尺寸，再恢复过渡，避免后续内容变更丢动画。
-          void outer.offsetWidth;
-          outer.style.transition = SIZE_TRANSITION;
-        }
-        last_size = next;
-        return;
-      }
+    function snapToTarget(next: Size): void {
+      stopAnimation();
+      current_w = next.width;
+      current_h = next.height;
+      target_w = next.width;
+      target_h = next.height;
+      vel_w = 0;
+      vel_h = 0;
+      writeFrameSize(next.width, next.height);
+    }
 
-      if (!transition_enabled) {
-        void outer.offsetWidth;
-        outer.style.transition = SIZE_TRANSITION;
-        transition_enabled = true;
+    function tick(now_ms: number): void {
+      const dt =
+        last_frame_ms === 0
+          ? 1 / 60
+          : Math.min(MAX_FRAME_DT_S, Math.max(0.001, (now_ms - last_frame_ms) / 1000));
+      last_frame_ms = now_ms;
+
+      [current_w, vel_w] = stepCriticallyDampedSpring(
+        current_w,
+        vel_w,
+        target_w,
+        SPRING_OMEGA,
+        dt,
+      );
+      [current_h, vel_h] = stepCriticallyDampedSpring(
+        current_h,
+        vel_h,
+        target_h,
+        SPRING_OMEGA,
+        dt,
+      );
+      writeFrameSize(current_w, current_h);
+
+      const settled =
+        current_w === target_w && current_h === target_h && vel_w === 0 && vel_h === 0;
+      if (settled) {
+        raf_id = null;
+        last_frame_ms = 0;
+        return;
       }
-      outer.style.width = `${next.width}px`;
-      outer.style.height = `${next.height}px`;
-      last_size = next;
+      raf_id = window.requestAnimationFrame(tick);
+    }
+
+    function retarget(next: Size): void {
+      target_w = next.width;
+      target_h = next.height;
+      if (reduced_motion) {
+        snapToTarget(next);
+        return;
+      }
+      if (
+        current_w === target_w &&
+        current_h === target_h &&
+        vel_w === 0 &&
+        vel_h === 0
+      ) {
+        return;
+      }
+      if (raf_id === null) {
+        last_frame_ms = 0;
+        raf_id = window.requestAnimationFrame(tick);
+      }
     }
 
     function syncInitialLayout(): boolean {
@@ -134,17 +222,8 @@ export function AnimatedBubble({
       active_parent_width = parent_width;
       setCarrierLayout(parent_width);
       const initial = measureTargetSize(inner, parent_width);
-      applySize(initial, false);
-      if (!reduced_motion && enable_raf === null) {
-        enable_raf = window.requestAnimationFrame(() => {
-          enable_raf = null;
-          if (!outer_ref.current || transition_enabled) {
-            return;
-          }
-          outer_ref.current.style.transition = SIZE_TRANSITION;
-          transition_enabled = true;
-        });
-      }
+      snapToTarget(initial);
+      initialized = true;
       return true;
     }
 
@@ -157,19 +236,16 @@ export function AnimatedBubble({
             if (!outer || !inner) {
               return;
             }
-            if (active_parent_width <= 0) {
+            if (!initialized || active_parent_width <= 0) {
               syncInitialLayout();
               return;
             }
             const next = measureTargetSize(inner, active_parent_width);
-            if (
-              last_size &&
-              next.width === last_size.width &&
-              next.height === last_size.height
-            ) {
+            if (next.width === target_w && next.height === target_h) {
               return;
             }
-            applySize(next, last_size !== null);
+            // targetSize 一变化立即切换动画目标，保留当前速度连续过渡。
+            retarget(next);
           });
 
     const parent_observer =
@@ -183,7 +259,7 @@ export function AnimatedBubble({
             if (next_parent_width <= 0) {
               return;
             }
-            if (active_parent_width <= 0) {
+            if (!initialized || active_parent_width <= 0) {
               syncInitialLayout();
               return;
             }
@@ -193,26 +269,19 @@ export function AnimatedBubble({
             active_parent_width = next_parent_width;
             setCarrierLayout(next_parent_width);
             const next = measureTargetSize(inner, next_parent_width);
-            if (
-              last_size &&
-              next.width === last_size.width &&
-              next.height === last_size.height
-            ) {
+            if (next.width === target_w && next.height === target_h) {
               return;
             }
-            applySize(next, false);
+            snapToTarget(next);
           });
 
     inner_observer?.observe(inner);
     parent_observer?.observe(parent);
 
     return () => {
-      if (enable_raf !== null) {
-        window.cancelAnimationFrame(enable_raf);
-      }
+      stopAnimation();
       inner_observer?.disconnect();
       parent_observer?.disconnect();
-      outer.style.transition = "";
       outer.style.width = "";
       outer.style.height = "";
       carrier.style.position = "";
