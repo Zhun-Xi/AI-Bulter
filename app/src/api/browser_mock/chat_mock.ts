@@ -1,7 +1,9 @@
 import { generateId } from "@/shared/lib/id";
 import type {
   ConversationAttachment,
+  MessageBlock,
   NodeStatus,
+  SummaryItem,
   ToolApprovalDecision,
   ToolApprovalRequest,
   ToolCallView,
@@ -105,6 +107,8 @@ function patchNode(
     status?: NodeStatus;
     updatedAt?: number;
     toolCalls?: ToolCallView[];
+    blocks?: MessageBlock[];
+    processItems?: SummaryItem[];
   },
 ): void {
   record.nodes = record.nodes.map((node) =>
@@ -149,14 +153,42 @@ async function streamReasoning(
   return accumulated;
 }
 
-async function streamReply(
+async function streamTextBubble(
   record: MockConversationRecord,
   assistant_node_id: string,
   reply: string,
   generation: MockGenerationHandle,
   channel: MockEventChannel,
-  tool_calls: ToolCallView[],
+  blocks: MessageBlock[],
+  process_items: SummaryItem[],
+  intent = "正在向你写入发送消息",
 ): Promise<{ status: NodeStatus; content: string }> {
+  const block_id = generateId();
+  const created_at = Date.now();
+  const summary_id = generateId();
+  const summary_item: SummaryItem = {
+    id: summary_id,
+    roundId: assistant_node_id,
+    text: intent,
+    behavior: "输出文本",
+    intent,
+    icon: "message-circle",
+    source: "assistant_text",
+    detail: {
+      mainContent: "",
+      toolCalling: {
+        name: "assistant_text",
+        serverId: "builtin-ui",
+        intent,
+        status: "running",
+      },
+    },
+    createdAt: created_at,
+  };
+  process_items.push(summary_item);
+  emitEvent(channel, { type: "summaryItemAdded", item: summary_item });
+  emitEvent(channel, { type: "blockStarted", blockId: block_id, createdAt: created_at });
+
   const chars = Array.from(reply);
   let cursor = 0;
   let turn = 0;
@@ -171,6 +203,7 @@ async function streamReply(
     cursor += size;
     if (chunk) {
       content += chunk;
+      emitEvent(channel, { type: "blockDelta", blockId: block_id, text: chunk });
       emitEvent(channel, { type: "delta", text: chunk });
     }
     if (cursor < chars.length) {
@@ -179,12 +212,34 @@ async function streamReply(
     turn += 1;
   }
 
+  if (content.trim()) {
+    blocks.push({ kind: "text", id: block_id, content, createdAt: created_at });
+  }
+  const finalized_summary: SummaryItem = {
+    ...summary_item,
+    detail: {
+      mainContent: content,
+      toolCalling: {
+        name: "assistant_text",
+        serverId: "builtin-ui",
+        intent,
+        status: generation.isStopped ? "canceled" : "success",
+      },
+    },
+  };
+  const idx = process_items.findIndex((item) => item.id === summary_id);
+  if (idx >= 0) {
+    process_items[idx] = finalized_summary;
+  }
+  emitEvent(channel, { type: "summaryItemUpdated", item: finalized_summary });
+
   const status: NodeStatus = generation.isStopped ? "interrupted" : "complete";
   patchNode(record, assistant_node_id, {
     content,
     status,
     updatedAt: Date.now(),
-    toolCalls: tool_calls,
+    blocks: [...blocks],
+    processItems: [...process_items],
   });
   refreshConversationSummary(record);
   return { status, content };
@@ -197,6 +252,8 @@ function finishGeneration(
   reasoning_content: string,
   channel: MockEventChannel,
   tool_calls: ToolCallView[],
+  blocks: MessageBlock[],
+  process_items: SummaryItem[],
 ): void {
   persistConversationRecord(record);
   emitEvent(channel, {
@@ -205,6 +262,8 @@ function finishGeneration(
     content,
     reasoningContent: reasoning_content,
     toolCalls: tool_calls,
+    blocks,
+    processItems: process_items,
   });
 }
 
@@ -394,17 +453,137 @@ interface AssistantTurnParams {
 async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
   const { record, assistant_node_id, prompt, request_id, generation, channel } = params;
   const tool_calls: ToolCallView[] = [];
+  const blocks: MessageBlock[] = [];
+  const process_items: SummaryItem[] = [];
   let reply = buildMockReply(prompt);
-  // 浏览器预览没有真实模型，用固定文本演示「思考与正文分开」的流式链路。
+
+  const reasoning_text =
+    "先理解用户的问题，再判断是否需要查询待办、日程或记忆；拆分成更轻松的短气泡与卡片来展示。";
   const reasoning = await streamReasoning(
     record,
     assistant_node_id,
-    "先理解用户的问题，再组织一个简洁准确的回答；如果涉及工具，需要先取得结果。",
+    reasoning_text,
     generation,
     channel,
   );
+  if (reasoning.trim()) {
+    const thinking_item: SummaryItem = {
+      id: generateId(),
+      roundId: assistant_node_id,
+      text: "正在理解你的需求并规划回复步骤",
+      behavior: "思考",
+      icon: "brain",
+      source: "thinking_summary",
+      detail: { thinking: reasoning },
+      createdAt: Date.now(),
+    };
+    process_items.push(thinking_item);
+    emitEvent(channel, { type: "summaryItemAdded", item: thinking_item });
+    await delay(1200);
+  }
 
-  if (shouldRunEchoTool(prompt) && !generation.isStopped) {
+  const wants_schedule_demo = /待办|日程|有啥活|安排/.test(prompt);
+  if (wants_schedule_demo && !generation.isStopped) {
+    await streamTextBubble(
+      record,
+      assistant_node_id,
+      "稍等噢，我看看。",
+      generation,
+      channel,
+      blocks,
+      process_items,
+      "正在先给你回个招呼",
+    );
+    if (!generation.isStopped) {
+      const db = loadMockDatabase();
+      const schedule_ids = db.schedules.slice(0, 3).map((item) => item.id);
+      const query_summary: SummaryItem = {
+        id: generateId(),
+        roundId: assistant_node_id,
+        text: "正在查看你今天的待办与日程",
+        behavior: "读与写",
+        intent: "正在查看你今天的待办与日程",
+        icon: "calendar",
+        source: "toolCalling",
+        detail: {
+          toolCalling: {
+            name: "list_schedule_occurrences",
+            serverId: "builtin-schedule",
+            intent: "正在查看你今天的待办与日程",
+            args: { kind: "todo" },
+            result: { count: schedule_ids.length },
+            status: "success",
+          },
+        },
+        createdAt: Date.now(),
+      };
+      process_items.push(query_summary);
+      emitEvent(channel, { type: "summaryItemAdded", item: query_summary });
+      await delay(1400);
+
+      if (schedule_ids.length > 0 && !generation.isStopped) {
+        const card_block: MessageBlock = {
+          kind: "feature_card",
+          id: generateId(),
+          cardType: "schedule",
+          title: "今天的待办安排",
+          itemIds: schedule_ids,
+          createdAt: Date.now(),
+        };
+        blocks.push(card_block);
+        emitEvent(channel, { type: "blockAdded", block: card_block });
+        const card_summary: SummaryItem = {
+          id: generateId(),
+          roundId: assistant_node_id,
+          text: "正在为你整理待办事项卡片",
+          behavior: "用其他工具",
+          intent: "正在为你整理待办事项卡片",
+          icon: "layout-grid",
+          source: "toolCalling",
+          detail: {
+            toolCalling: {
+              name: "show_cards",
+              serverId: "builtin-ui",
+              intent: "正在为你整理待办事项卡片",
+              args: { cardType: "schedule", itemIds: schedule_ids },
+              result: { ok: true, renderedCount: schedule_ids.length },
+              status: "success",
+            },
+          },
+          createdAt: Date.now(),
+        };
+        process_items.push(card_summary);
+        emitEvent(channel, { type: "summaryItemAdded", item: card_summary });
+        await delay(900);
+        reply = "我看你还挺忙的，要不先从上面这个简单的入手？";
+      } else {
+        reply = "我帮你翻了一圈日程表，今天暂时还没有待办安排，可以轻松一点，或者告诉我帮你新建一条。";
+      }
+    }
+  } else if (shouldRunEchoTool(prompt) && !generation.isStopped) {
+    const echo_summary_id = generateId();
+    const echo_summary: SummaryItem = {
+      id: echo_summary_id,
+      roundId: assistant_node_id,
+      text: "正在执行回显测试工具",
+      behavior: "用其他工具",
+      intent: "正在执行回显测试工具",
+      icon: "wrench",
+      source: "toolCalling",
+      detail: {
+        toolCalling: {
+          name: ECHO_TOOL_NAME,
+          serverId: BUILTIN_ECHO_SERVER_ID,
+          intent: "正在执行回显测试工具",
+          args: { text: prompt },
+          status: "running",
+        },
+      },
+      createdAt: Date.now(),
+    };
+    process_items.push(echo_summary);
+    emitEvent(channel, { type: "summaryItemAdded", item: echo_summary });
+
     const outcome = await runEchoTool(
       record,
       assistant_node_id,
@@ -414,12 +593,34 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
       channel,
     );
     tool_calls.push(outcome.tool_call);
+    const updated_echo_summary: SummaryItem = {
+      ...echo_summary,
+      detail: {
+        toolCalling: {
+          toolCallId: outcome.tool_call.id,
+          name: ECHO_TOOL_NAME,
+          serverId: BUILTIN_ECHO_SERVER_ID,
+          intent: "正在执行回显测试工具",
+          args: { text: outcome.text },
+          result: outcome.status === "success" ? outcome.text : null,
+          status: outcome.status === "success" ? "success" : "canceled",
+        },
+      },
+    };
+    const idx = process_items.findIndex((item) => item.id === echo_summary_id);
+    if (idx >= 0) {
+      process_items[idx] = updated_echo_summary;
+    }
+    emitEvent(channel, { type: "summaryItemUpdated", item: updated_echo_summary });
+
     if (outcome.status === "cancelled") {
       patchNode(record, assistant_node_id, {
         content: "",
         status: "interrupted",
         updatedAt: Date.now(),
         toolCalls: tool_calls,
+        blocks,
+        processItems: process_items,
       });
       refreshConversationSummary(record);
       persistConversationRecord(record);
@@ -429,21 +630,41 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
         content: "",
         reasoningContent: reasoning,
         toolCalls: tool_calls,
+        blocks,
+        processItems: process_items,
       });
       return;
     }
     reply = outcome.status === "success" ? buildEchoReply(outcome.text) : buildDeniedReply();
   }
 
-  const result = await streamReply(
+  const result = await streamTextBubble(
     record,
     assistant_node_id,
     reply,
     generation,
     channel,
-    tool_calls,
+    blocks,
+    process_items,
   );
-  finishGeneration(record, result.status, result.content, reasoning, channel, tool_calls);
+  patchNode(record, assistant_node_id, {
+    content: result.content,
+    status: result.status,
+    updatedAt: Date.now(),
+    toolCalls: tool_calls,
+    blocks,
+    processItems: process_items,
+  });
+  finishGeneration(
+    record,
+    result.status,
+    result.content,
+    reasoning,
+    channel,
+    tool_calls,
+    blocks,
+    process_items,
+  );
 }
 
 function createEmptyRecord(conversation_id: string, is_temp: boolean): MockConversationRecord {

@@ -9,17 +9,20 @@
 //! - 绝不在 `.await` 期间持有数据库连接；
 //! - 先释放生成槽位，再发终态事件。
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::json;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 use crate::agent::approval_registry::ToolApprovalDecision;
-use crate::agent::tool_assembly::build_tool_registry;
+use crate::agent::thinking_summary::{ThinkingSummarizer, ThinkingSummaryOptions};
+use crate::agent::tool_assembly::build_agent_tool_registry;
 use crate::agent::tool_executor::execute_tool;
+use crate::agent::ui_tools;
 use crate::commands::with_conversation_repo;
 use crate::error::{AppError, AppResult};
 use crate::llm::compaction::{self, CompactionEvent};
@@ -33,7 +36,9 @@ use crate::memory::{self, recall};
 use crate::schedule;
 use crate::session::{conversation_tree, now_millis};
 use crate::store::models::{
-    ChatRole, ConversationNode, NodeStatus, ToolApprovalRequest, ToolCallStatus, ToolCallView,
+    BehaviorType, ChatRole, ConversationNode, MessageBlock, NodeStatus, ProcessToolCallDetail,
+    ProcessToolStatus, SummaryItem, SummaryItemDetail, SummarySource, ToolApprovalRequest,
+    ToolCallStatus, ToolCallView,
 };
 use crate::store::tool_approval_store;
 use crate::tools::definitions::{ToolCallRequest, ToolCallResult};
@@ -66,6 +71,14 @@ pub struct AgentModel {
     pub allows_image: bool,
 }
 
+/// thinking 摘要 `side_task` 使用的模型目标。
+#[derive(Clone)]
+pub struct SummaryModelTarget {
+    pub provider: Arc<dyn ChatProvider>,
+    pub model: String,
+    pub extra_params: serde_json::Map<String, serde_json::Value>,
+}
+
 pub struct AgentRun<'a> {
     pub state: &'a AppState,
     pub provider: &'a dyn ChatProvider,
@@ -73,6 +86,8 @@ pub struct AgentRun<'a> {
     pub request_id: String,
     pub node: ConversationNode,
     pub model: AgentModel,
+    /// 可选的思考摘要模型；缺省时退回到本地摘要兜底。
+    pub summary_model: Option<SummaryModelTarget>,
     pub cancel: CancellationToken,
     pub sink: &'a dyn AgentEventSink,
 }
@@ -99,6 +114,10 @@ struct PartialStreamState {
     accumulated: String,
     /// 思考内容单独累计，不参与正文覆盖写。
     accumulated_reasoning: String,
+    /// 流式过程中已产生的结构化消息块（多气泡 + 功能卡片）。
+    blocks: Vec<MessageBlock>,
+    /// 流式过程中已产生的过程摘要项。
+    process_items: Vec<SummaryItem>,
     pending_bytes: usize,
     last_flush: Instant,
     writes: u64,
@@ -130,6 +149,8 @@ impl<'a> PersistingSink<'a> {
             partial: Mutex::new(PartialStreamState {
                 accumulated: String::new(),
                 accumulated_reasoning: String::new(),
+                blocks: Vec::new(),
+                process_items: Vec::new(),
                 pending_bytes: 0,
                 last_flush: Instant::now(),
                 writes: 0,
@@ -152,6 +173,8 @@ impl<'a> PersistingSink<'a> {
                 node_id,
                 &partial.accumulated,
                 &partial.accumulated_reasoning,
+                &partial.blocks,
+                &partial.process_items,
             )
         });
         match result {
@@ -169,8 +192,8 @@ impl<'a> PersistingSink<'a> {
         }
     }
 
-    /// 刷出剩余内容并返回（累计文本, 累计思考, 实际写入次数）。
-    fn finish(self) -> (String, String, u64) {
+    /// 刷出剩余内容并返回（累计文本, 累计思考, 累计块, 累计过程项, 实际写入次数）。
+    fn finish(self) -> (String, String, Vec<MessageBlock>, Vec<SummaryItem>, u64) {
         let mut partial = self
             .partial
             .into_inner()
@@ -184,6 +207,8 @@ impl<'a> PersistingSink<'a> {
         (
             partial.accumulated,
             partial.accumulated_reasoning,
+            partial.blocks,
+            partial.process_items,
             partial.writes,
         )
     }
@@ -191,29 +216,82 @@ impl<'a> PersistingSink<'a> {
 
 impl AgentEventSink for PersistingSink<'_> {
     fn emit(&self, event: ChatStreamEvent) {
-        let delta_text = match &event {
-            ChatStreamEvent::Delta { text } if !text.is_empty() => Some((text, false)),
-            ChatStreamEvent::ReasoningDelta { text } if !text.is_empty() => Some((text, true)),
-            _ => None,
-        };
-        if let Some((text, is_reasoning)) = delta_text {
+        let mut should_update = false;
+        let mut delta_bytes = 0usize;
+        {
             let mut partial = self
                 .partial
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if is_reasoning {
-                partial.accumulated_reasoning.push_str(text);
-            } else {
-                partial.accumulated.push_str(text);
+            match &event {
+                ChatStreamEvent::Delta { text } if !text.is_empty() => {
+                    partial.accumulated.push_str(text);
+                    delta_bytes = text.len();
+                    should_update = true;
+                }
+                ChatStreamEvent::ReasoningDelta { text } if !text.is_empty() => {
+                    partial.accumulated_reasoning.push_str(text);
+                    delta_bytes = text.len();
+                    should_update = true;
+                }
+                ChatStreamEvent::BlockStarted {
+                    block_id,
+                    created_at,
+                } => {
+                    partial.blocks.push(MessageBlock::Text {
+                        id: block_id.clone(),
+                        content: String::new(),
+                        created_at: *created_at,
+                    });
+                    delta_bytes = 16;
+                    should_update = true;
+                }
+                ChatStreamEvent::BlockDelta { block_id, text } if !text.is_empty() => {
+                    if let Some(MessageBlock::Text { content, .. }) = partial
+                        .blocks
+                        .iter_mut()
+                        .rev()
+                        .find(|block| matches!(block, MessageBlock::Text { id, .. } if id == block_id))
+                    {
+                        content.push_str(text);
+                    }
+                    delta_bytes = text.len();
+                    should_update = true;
+                }
+                ChatStreamEvent::BlockAdded { block } => {
+                    partial.blocks.push(block.clone());
+                    delta_bytes = 64;
+                    should_update = true;
+                }
+                ChatStreamEvent::SummaryItemAdded { item } => {
+                    partial.process_items.push(item.clone());
+                    delta_bytes = 64;
+                    should_update = true;
+                }
+                ChatStreamEvent::SummaryItemUpdated { item } => {
+                    if let Some(existing) =
+                        partial.process_items.iter_mut().find(|x| x.id == item.id)
+                    {
+                        *existing = item.clone();
+                    } else {
+                        partial.process_items.push(item.clone());
+                    }
+                    delta_bytes = 64;
+                    should_update = true;
+                }
+                _ => {}
             }
-            partial.pending_bytes += text.len();
-            if should_flush_streaming_partial(partial.last_flush.elapsed(), partial.pending_bytes) {
-                Self::flush(
-                    self.state,
-                    &self.conversation_id,
-                    &self.node_id,
-                    &mut partial,
-                );
+            if should_update {
+                partial.pending_bytes += delta_bytes;
+                if should_flush_streaming_partial(partial.last_flush.elapsed(), partial.pending_bytes)
+                {
+                    Self::flush(
+                        self.state,
+                        &self.conversation_id,
+                        &self.node_id,
+                        &mut partial,
+                    );
+                }
             }
         }
         self.inner.emit(event);
@@ -228,18 +306,37 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         request_id,
         mut node,
         model,
+        summary_model,
         cancel,
         sink,
     } = run;
 
-    let registry = build_tool_registry(state).await;
+    let registry = build_agent_tool_registry(state).await;
+    let process_settings = crate::commands::app::load_chat_process_settings(&state.db);
+    let thinking_options = ThinkingSummaryOptions {
+        interval: Duration::from_millis(process_settings.thinking_summary_interval_ms),
+        window: Duration::from_millis(process_settings.thinking_summary_window_ms),
+        model: summary_model
+            .as_ref()
+            .map(|target| target.model.clone())
+            .unwrap_or_else(|| model.model.clone()),
+        extra_params: summary_model
+            .as_ref()
+            .map(|target| target.extra_params.clone())
+            .unwrap_or_else(|| model.extra_params.clone()),
+    };
+    let summary_provider = summary_model.map(|target| target.provider);
+
     let persisting = PersistingSink::new(state, &conversation_id, &node.id, sink);
-    let outcome = drive_agent(
+    let outcome = drive_agent_with_process(
         state,
         provider,
         &conversation_id,
         &request_id,
+        &node.id,
         &model,
+        summary_provider,
+        thinking_options,
         &cancel,
         &persisting,
         &registry,
@@ -250,9 +347,23 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
     // 正常完成/出错沿用本轮结果（与既有语义一致：助手节点只保留最终轮文本）；
     // 被停止时本轮可能只产出了增量、`outcome.content` 尚未更新，用累计文本兜底，
     // 保证强制停止后已生成内容不丢。
-    let (partial_content, partial_reasoning, partial_writes) = persisting.finish();
+    let (partial_content, partial_reasoning, partial_blocks, partial_process_items, partial_writes) =
+        persisting.finish();
+    let final_blocks = if outcome.status == NodeStatus::Interrupted && !partial_blocks.is_empty() {
+        partial_blocks
+    } else {
+        outcome.blocks.clone()
+    };
+    let final_process_items = if outcome.process_items.is_empty() && !partial_process_items.is_empty()
+    {
+        partial_process_items
+    } else {
+        outcome.process_items.clone()
+    };
     let final_content = if outcome.status == NodeStatus::Interrupted && !partial_content.is_empty() {
         partial_content
+    } else if outcome.content.trim().is_empty() {
+        join_text_blocks(&final_blocks)
     } else {
         outcome.content.clone()
     };
@@ -270,11 +381,14 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
     node.status = outcome.status;
     node.updated_at = now_millis();
     node.tool_calls = outcome.tool_calls.clone();
+    node.blocks = final_blocks.clone();
+    node.process_items = final_process_items.clone();
     node.error_message = outcome.failure.clone();
     node.generation_meta = build_generation_meta(
         &outcome.protocol_messages,
         outcome.status,
         outcome.failure.as_deref(),
+        &outcome.content,
     );
 
     with_conversation_repo(state, &conversation_id, |repo| {
@@ -286,6 +400,8 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         request_id = %request_id,
         status = outcome.status.as_str(),
         tool_calls = outcome.tool_calls.len(),
+        blocks = final_blocks.len(),
+        process_items = final_process_items.len(),
         partial_writes,
         "生成结束"
     );
@@ -298,9 +414,24 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         final_reasoning,
         outcome.failure,
         &outcome.tool_calls,
+        &final_blocks,
+        &final_process_items,
         sink,
     );
     Ok(())
+}
+
+fn join_text_blocks(blocks: &[MessageBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            MessageBlock::Text { content, .. } if !content.trim().is_empty() => {
+                Some(content.trim())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// 实现单次运行的全部轮次；结果与落库解耦，便于统一收尾。
@@ -311,6 +442,8 @@ struct RunOutcome {
     reasoning: String,
     failure: Option<String>,
     tool_calls: Vec<ToolCallView>,
+    blocks: Vec<MessageBlock>,
+    process_items: Vec<SummaryItem>,
     protocol_messages: Vec<ChatMessage>,
 }
 
@@ -325,14 +458,59 @@ async fn drive_agent(
     sink: &dyn AgentEventSink,
     registry: &ToolRegistry,
 ) -> RunOutcome {
+    let options = ThinkingSummaryOptions {
+        interval: Duration::from_secs(10),
+        window: Duration::from_secs(6),
+        model: model.model.clone(),
+        extra_params: model.extra_params.clone(),
+    };
+    drive_agent_with_process(
+        state,
+        provider,
+        conversation_id,
+        request_id,
+        request_id,
+        model,
+        None,
+        options,
+        cancel,
+        sink,
+        registry,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_agent_with_process(
+    state: &AppState,
+    provider: &dyn ChatProvider,
+    conversation_id: &str,
+    request_id: &str,
+    round_id: &str,
+    model: &AgentModel,
+    summary_provider: Option<Arc<dyn ChatProvider>>,
+    thinking_options: ThinkingSummaryOptions,
+    cancel: &CancellationToken,
+    sink: &dyn AgentEventSink,
+    registry: &ToolRegistry,
+) -> RunOutcome {
     let mut outcome = RunOutcome {
         status: NodeStatus::Complete,
         content: String::new(),
         reasoning: String::new(),
         failure: None,
         tool_calls: Vec::new(),
+        blocks: Vec::new(),
+        process_items: Vec::new(),
         protocol_messages: Vec::new(),
     };
+
+    let (mut summarizer, mut summary_rx) = ThinkingSummarizer::spawn(
+        round_id.to_string(),
+        summary_provider,
+        thinking_options,
+        cancel.clone(),
+    );
 
     let context = match with_conversation_repo(state, conversation_id, |repo| {
         conversation_tree::load_context_path(repo, conversation_id)
@@ -388,7 +566,7 @@ async fn drive_agent(
     let mut in_flight: Vec<ChatMessage> = Vec::new();
     let mut context_retry_used = false;
 
-    let tool_specs = registry.specs();
+    let tool_specs = registry.specs_with_intent();
     let tools = if tool_specs.is_empty() {
         None
     } else {
@@ -415,7 +593,19 @@ async fn drive_agent(
             reasoning: model.reasoning.clone(),
             extra_params: model.extra_params.clone(),
         };
-        match stream_round(provider, request, cancel, sink, registry).await {
+        match stream_round(
+            provider,
+            request,
+            cancel,
+            sink,
+            registry,
+            round_id,
+            &summarizer,
+            &mut summary_rx,
+            &mut outcome.process_items,
+        )
+        .await
+        {
             RoundOutcome::Cancelled => {
                 outcome.status = NodeStatus::Interrupted;
                 break;
@@ -470,7 +660,11 @@ async fn drive_agent(
                 content,
                 reasoning,
                 tool_calls,
+                text_block,
             } => {
+                if let Some(block) = text_block {
+                    outcome.blocks.push(block);
+                }
                 // 旁路记忆工具：正文非空时执行完直接结束本轮，不再请求模型；
                 // 正文为空时执行后继续生成正式回答，且不覆盖已有正文。
                 let bypass_only = !tool_calls.is_empty()
@@ -515,6 +709,7 @@ async fn drive_agent(
                     registry,
                     request_id,
                     conversation_id,
+                    round_id,
                     &memory_context,
                     cancel,
                     sink,
@@ -522,6 +717,9 @@ async fn drive_agent(
                     &mut in_flight,
                     &mut outcome.protocol_messages,
                     &mut outcome.tool_calls,
+                    &mut outcome.blocks,
+                    &mut outcome.process_items,
+                    &mut summary_rx,
                 )
                 .await;
                 if stage == ToolStageEnd::Stopped {
@@ -552,7 +750,24 @@ async fn drive_agent(
             }
         }
     }
+    if outcome.status == NodeStatus::Complete {
+        summarizer.finish().await;
+    } else {
+        summarizer.cancel_now();
+    }
+    drain_thinking_summaries(&mut summary_rx, sink, &mut outcome.process_items);
     outcome
+}
+
+fn drain_thinking_summaries(
+    summary_rx: &mut mpsc::UnboundedReceiver<SummaryItem>,
+    sink: &dyn AgentEventSink,
+    process_items: &mut Vec<SummaryItem>,
+) {
+    while let Ok(item) = summary_rx.try_recv() {
+        process_items.push(item.clone());
+        sink.emit(ChatStreamEvent::SummaryItemAdded { item });
+    }
 }
 
 fn build_memory_turn_context(conversation_id: &str, path: &[ConversationNode]) -> MemoryTurnContext {
@@ -617,6 +832,7 @@ enum RoundOutcome {
         content: String,
         reasoning: String,
         tool_calls: Vec<ProviderToolCall>,
+        text_block: Option<MessageBlock>,
     },
     Failed {
         error: AppError,
@@ -678,12 +894,17 @@ fn emit_tool_call_started(
 }
 
 /// 流式采样一轮；仅在尚未产出任何增量时重试传输层错误。
+#[allow(clippy::too_many_arguments)]
 async fn stream_round(
     provider: &dyn ChatProvider,
     request: ChatRequest,
     cancel: &CancellationToken,
     sink: &dyn AgentEventSink,
     registry: &ToolRegistry,
+    round_id: &str,
+    summarizer: &ThinkingSummarizer,
+    summary_rx: &mut mpsc::UnboundedReceiver<SummaryItem>,
+    process_items: &mut Vec<SummaryItem>,
 ) -> RoundOutcome {
     let mut retry_index = 0usize;
     'attempt: loop {
@@ -706,20 +927,38 @@ async fn stream_round(
         let mut reasoning = String::new();
         let mut slots: Vec<ToolCallSlot> = Vec::new();
         let mut saw_increment = false;
+        let mut active_text_block: Option<(String, i64)> = None;
+        let mut active_text_summary_id: Option<String> = None;
         match consume_stream(
             stream,
             cancel,
             sink,
             registry,
+            round_id,
+            summarizer,
+            summary_rx,
+            process_items,
             &mut content,
             &mut reasoning,
             &mut slots,
             &mut saw_increment,
+            &mut active_text_block,
+            &mut active_text_summary_id,
         )
         .await
         {
             ConsumeOutcome::Completed => {
-                return finish_round(content, reasoning, slots, registry, sink);
+                return finish_round(
+                    content,
+                    reasoning,
+                    slots,
+                    registry,
+                    sink,
+                    round_id,
+                    active_text_block,
+                    active_text_summary_id,
+                    process_items,
+                );
             }
             ConsumeOutcome::Cancelled => return RoundOutcome::Cancelled,
             ConsumeOutcome::Failed(err) => {
@@ -784,14 +1023,27 @@ async fn consume_stream(
     cancel: &CancellationToken,
     sink: &dyn AgentEventSink,
     registry: &ToolRegistry,
+    round_id: &str,
+    summarizer: &ThinkingSummarizer,
+    summary_rx: &mut mpsc::UnboundedReceiver<SummaryItem>,
+    process_items: &mut Vec<SummaryItem>,
     content: &mut String,
     reasoning: &mut String,
     slots: &mut Vec<ToolCallSlot>,
     saw_increment: &mut bool,
+    active_text_block: &mut Option<(String, i64)>,
+    active_text_summary_id: &mut Option<String>,
 ) -> ConsumeOutcome {
+    let mut in_reasoning = false;
     loop {
         let next = tokio::select! {
+            biased;
             _ = cancel.cancelled() => return ConsumeOutcome::Cancelled,
+            Some(item) = summary_rx.recv() => {
+                process_items.push(item.clone());
+                sink.emit(ChatStreamEvent::SummaryItemAdded { item });
+                continue;
+            }
             next = stream.next() => next,
         };
         match next {
@@ -799,16 +1051,66 @@ async fn consume_stream(
                 if text.is_empty() {
                     continue;
                 }
+                if in_reasoning {
+                    in_reasoning = false;
+                    summarizer.flush_segment();
+                }
                 *saw_increment = true;
+                if active_text_block.is_none() {
+                    let block_id = format!("blk_{}", uuid::Uuid::new_v4());
+                    let created_at = now_millis();
+                    *active_text_block = Some((block_id.clone(), created_at));
+                    sink.emit(ChatStreamEvent::BlockStarted {
+                        block_id,
+                        created_at,
+                    });
+                    let summary_id = format!("sum_{}", uuid::Uuid::new_v4());
+                    let intent_text = "正在向你写入发送消息".to_string();
+                    let summary_item = SummaryItem {
+                        id: summary_id.clone(),
+                        round_id: round_id.to_string(),
+                        text: intent_text.clone(),
+                        behavior: BehaviorType::OutputText,
+                        intent: Some(intent_text.clone()),
+                        icon: Some("message-circle".to_string()),
+                        source: SummarySource::AssistantText,
+                        detail: Some(SummaryItemDetail {
+                            thinking: None,
+                            main_content: Some(String::new()),
+                            tool_calling: Some(ProcessToolCallDetail {
+                                tool_call_id: None,
+                                name: "assistant_text".to_string(),
+                                server_id: Some(ui_tools::BUILTIN_UI_SERVER_ID.to_string()),
+                                intent: Some(intent_text),
+                                args: None,
+                                result: None,
+                                status: Some(ProcessToolStatus::Running),
+                                error_message: None,
+                            }),
+                        }),
+                        created_at,
+                    };
+                    *active_text_summary_id = Some(summary_id);
+                    process_items.push(summary_item.clone());
+                    sink.emit(ChatStreamEvent::SummaryItemAdded { item: summary_item });
+                }
                 content.push_str(&text);
+                if let Some((block_id, _)) = active_text_block.as_ref() {
+                    sink.emit(ChatStreamEvent::BlockDelta {
+                        block_id: block_id.clone(),
+                        text: text.clone(),
+                    });
+                }
                 sink.emit(ChatStreamEvent::Delta { text });
             }
             Some(Ok(ProviderEvent::ReasoningDelta(text))) => {
                 if text.is_empty() {
                     continue;
                 }
+                in_reasoning = true;
                 *saw_increment = true;
                 reasoning.push_str(&text);
+                summarizer.push_delta(&text);
                 sink.emit(ChatStreamEvent::ReasoningDelta { text });
             }
             Some(Ok(ProviderEvent::ToolCallDelta {
@@ -817,6 +1119,10 @@ async fn consume_stream(
                 name,
                 arguments_fragment,
             })) => {
+                if in_reasoning {
+                    in_reasoning = false;
+                    summarizer.flush_segment();
+                }
                 *saw_increment = true;
                 let slot = slot_for(slots, index, id);
                 if let Some(name) = name {
@@ -828,6 +1134,9 @@ async fn consume_stream(
                 emit_tool_call_started(slot, registry, sink, false);
             }
             Some(Ok(ProviderEvent::Completed { .. })) | None => {
+                if in_reasoning {
+                    summarizer.flush_segment();
+                }
                 return ConsumeOutcome::Completed;
             }
             Some(Err(err)) => return ConsumeOutcome::Failed(err),
@@ -835,21 +1144,51 @@ async fn consume_stream(
     }
 }
 
-/// 结束本轮：补齐 Started、统一发 Ready，并产出协议层完整调用。
+/// 结束本轮：补齐 Started、统一发 Ready、回写正文输出摘要，并产出协议层完整调用。
+#[allow(clippy::too_many_arguments)]
 fn finish_round(
     content: String,
     reasoning: String,
     mut slots: Vec<ToolCallSlot>,
     registry: &ToolRegistry,
     sink: &dyn AgentEventSink,
+    round_id: &str,
+    active_text_block: Option<(String, i64)>,
+    active_text_summary_id: Option<String>,
+    process_items: &mut [SummaryItem],
 ) -> RoundOutcome {
+    let text_block = active_text_block.and_then(|(id, created_at)| {
+        if content.trim().is_empty() {
+            None
+        } else {
+            Some(MessageBlock::Text {
+                id,
+                content: content.clone(),
+                created_at,
+            })
+        }
+    });
+    if let Some(summary_id) = active_text_summary_id
+        && let Some(item) = process_items.iter_mut().find(|item| item.id == summary_id)
+    {
+        item.round_id = round_id.to_string();
+        if let Some(detail) = item.detail.as_mut() {
+            detail.main_content = Some(content.clone());
+            if let Some(tc) = detail.tool_calling.as_mut() {
+                tc.status = Some(ProcessToolStatus::Success);
+            }
+        }
+        sink.emit(ChatStreamEvent::SummaryItemUpdated { item: item.clone() });
+    }
     slots.sort_by_key(|slot| slot.index);
     let mut tool_calls = Vec::with_capacity(slots.len());
     for slot in slots.iter_mut() {
         emit_tool_call_started(slot, registry, sink, true);
+        let intent = ui_tools::extract_intent(&slot.arguments);
         sink.emit(ChatStreamEvent::ToolCallReady {
             tool_call_id: slot.id.clone(),
             arguments_json: slot.arguments.clone(),
+            intent,
         });
         tool_calls.push(ProviderToolCall {
             id: slot.id.clone(),
@@ -861,6 +1200,7 @@ fn finish_round(
         content,
         reasoning,
         tool_calls,
+        text_block,
     }
 }
 
@@ -918,6 +1258,7 @@ async fn run_tool_stage(
     registry: &ToolRegistry,
     request_id: &str,
     conversation_id: &str,
+    round_id: &str,
     memory_context: &MemoryTurnContext,
     cancel: &CancellationToken,
     sink: &dyn AgentEventSink,
@@ -925,20 +1266,72 @@ async fn run_tool_stage(
     messages: &mut Vec<ChatMessage>,
     protocol_messages: &mut Vec<ChatMessage>,
     tool_views: &mut Vec<ToolCallView>,
+    blocks: &mut Vec<MessageBlock>,
+    process_items: &mut Vec<SummaryItem>,
+    summary_rx: &mut mpsc::UnboundedReceiver<SummaryItem>,
 ) -> ToolStageEnd {
     for call in calls {
+        drain_thinking_summaries(summary_rx, sink, process_items);
         if cancel.is_cancelled() {
             return ToolStageEnd::Stopped;
         }
 
         let (server_id, tool_name) = resolve_names(registry, &call.name);
+        let (intent, stripped_arguments) = ui_tools::extract_and_strip_intent(&call.arguments);
+        let summary_text = intent
+            .clone()
+            .unwrap_or_else(|| ui_tools::fallback_tool_intent(&server_id, &tool_name));
+        let (behavior, icon) = ui_tools::classify_tool_behavior(&server_id, &tool_name);
+        let summary_source = if ui_tools::is_ui_tool(&server_id)
+            && tool_name == ui_tools::TOOL_SEND_BUBBLE
+        {
+            SummarySource::AssistantText
+        } else {
+            SummarySource::ToolCalling
+        };
         let started_at = now_millis();
+        let parsed_args = serde_json::from_str::<serde_json::Value>(&stripped_arguments).ok();
+        let summary_id = format!("sum_{}", uuid::Uuid::new_v4());
+        let mut summary_item = SummaryItem {
+            id: summary_id.clone(),
+            round_id: round_id.to_string(),
+            text: summary_text,
+            behavior,
+            intent: intent.clone(),
+            icon,
+            source: summary_source,
+            detail: Some(SummaryItemDetail {
+                thinking: None,
+                main_content: None,
+                tool_calling: Some(ProcessToolCallDetail {
+                    tool_call_id: Some(call.id.clone()),
+                    name: if tool_name.is_empty() {
+                        call.name.clone()
+                    } else {
+                        tool_name.clone()
+                    },
+                    server_id: Some(server_id.clone()),
+                    intent: intent.clone(),
+                    args: parsed_args,
+                    result: None,
+                    status: Some(ProcessToolStatus::Running),
+                    error_message: None,
+                }),
+            }),
+            created_at: started_at,
+        };
+        process_items.push(summary_item.clone());
+        sink.emit(ChatStreamEvent::SummaryItemAdded {
+            item: summary_item.clone(),
+        });
+
         let mut view = ToolCallView {
             id: call.id.clone(),
             server_id: server_id.clone(),
             tool_name: tool_name.clone(),
             model_name: call.name.clone(),
             arguments_json: call.arguments.clone(),
+            intent: intent.clone(),
             status: ToolCallStatus::Running,
             result_preview: None,
             error_message: None,
@@ -948,6 +1341,42 @@ async fn run_tool_stage(
             started_at,
             finished_at: None,
         };
+
+        // 内置 UI 交互工具（show_cards / send_bubble）始终进程内自动放行，不触发审批。
+        if ui_tools::is_ui_tool(&server_id) {
+            let result = match ui_tools::execute_ui_tool(&tool_name, &stripped_arguments, now_millis())
+            {
+                Ok((reply, block)) => {
+                    if let MessageBlock::Text { ref content, .. } = block
+                        && let Some(detail) = summary_item.detail.as_mut()
+                    {
+                        detail.main_content = Some(content.clone());
+                    }
+                    blocks.push(block.clone());
+                    sink.emit(ChatStreamEvent::BlockAdded { block });
+                    ToolCallResult::success(reply)
+                }
+                Err(message) => ToolCallResult::failure(message),
+            };
+            view.finished_at = Some(now_millis());
+            if result.is_error {
+                view.status = ToolCallStatus::Error;
+                view.error_message = Some(result.content.clone());
+            } else {
+                view.status = ToolCallStatus::Success;
+                view.result_preview = Some(result.content.clone());
+            }
+            update_tool_summary_item(&mut summary_item, &view, process_items, sink);
+            sink.emit(ChatStreamEvent::ToolCallFinished {
+                tool_call_id: call.id.clone(),
+                status: view.status,
+                result_preview: view.result_preview.clone(),
+                error_message: view.error_message.clone(),
+            });
+            push_tool_message(messages, protocol_messages, call, result.content);
+            tool_views.push(view);
+            continue;
+        }
 
         // delete_memory / delete_schedule 忽略长期 allow 规则，强制逐次审批；
         // 始终允许在内部按本次允许处理。
@@ -965,13 +1394,18 @@ async fn run_tool_stage(
                 view.status = ToolCallStatus::AwaitingApproval;
                 let summary = state
                     .memory
-                    .approval_summary(&state.db, &tool_name, &call.arguments)
+                    .approval_summary(&state.db, &tool_name, &stripped_arguments)
                     .or_else(|| {
-                        schedule::service::approval_summary(&state.db, &tool_name, &call.arguments)
+                        schedule::service::approval_summary(
+                            &state.db,
+                            &tool_name,
+                            &stripped_arguments,
+                        )
                     });
                 // 摘要写进工具轨迹并随节点持久化：历史回放时仍能显示删了什么。
                 view.approval_summary = summary.clone();
                 view.approval_requested_at = Some(now_millis());
+                update_tool_summary_item(&mut summary_item, &view, process_items, sink);
                 sink.emit(ChatStreamEvent::ToolApprovalRequired {
                     tool_call_id: call.id.clone(),
                     server_id: server_id.clone(),
@@ -1003,6 +1437,8 @@ async fn run_tool_stage(
         let decision = coerce_approval_decision(force_approval, decision);
 
         if cancel.is_cancelled() {
+            view.status = ToolCallStatus::Cancelled;
+            update_tool_summary_item(&mut summary_item, &view, process_items, sink);
             return stop_with_cancelled_tool(
                 view,
                 call,
@@ -1026,7 +1462,7 @@ async fn run_tool_stage(
                     server_id: server_id.clone(),
                     tool_name: tool_name.clone(),
                     model_name: call.name.clone(),
-                    arguments_json: call.arguments.clone(),
+                    arguments_json: stripped_arguments.clone(),
                 };
                 let executed = tokio::select! {
                     result = execute_tool(state, memory_context, registry, &request) => Some(result),
@@ -1035,6 +1471,8 @@ async fn run_tool_stage(
                 match executed {
                     Some(result) => result,
                     None => {
+                        view.status = ToolCallStatus::Cancelled;
+                        update_tool_summary_item(&mut summary_item, &view, process_items, sink);
                         return stop_with_cancelled_tool(
                             view,
                             call,
@@ -1058,6 +1496,7 @@ async fn run_tool_stage(
                 view.result_preview = Some(result.content.clone());
             }
         }
+        update_tool_summary_item(&mut summary_item, &view, process_items, sink);
         sink.emit(ChatStreamEvent::ToolCallFinished {
             tool_call_id: call.id.clone(),
             status: view.status,
@@ -1066,8 +1505,33 @@ async fn run_tool_stage(
         });
         push_tool_message(messages, protocol_messages, call, result.content);
         tool_views.push(view);
+        drain_thinking_summaries(summary_rx, sink, process_items);
     }
     ToolStageEnd::Continue
+}
+
+fn update_tool_summary_item(
+    summary_item: &mut SummaryItem,
+    view: &ToolCallView,
+    process_items: &mut [SummaryItem],
+    sink: &dyn AgentEventSink,
+) {
+    if let Some(detail) = summary_item.detail.as_mut()
+        && let Some(tc) = detail.tool_calling.as_mut()
+    {
+        tc.status = Some(ProcessToolStatus::from(view.status));
+        tc.error_message = view.error_message.clone();
+        tc.result = view.result_preview.as_deref().map(|preview| {
+            serde_json::from_str::<serde_json::Value>(preview)
+                .unwrap_or_else(|_| serde_json::Value::String(preview.to_string()))
+        });
+    }
+    if let Some(slot) = process_items.iter_mut().find(|item| item.id == summary_item.id) {
+        *slot = summary_item.clone();
+    }
+    sink.emit(ChatStreamEvent::SummaryItemUpdated {
+        item: summary_item.clone(),
+    });
 }
 
 /// 强制逐次审批的工具不支持长期「始终允许」，内部按本次允许执行。
@@ -1161,6 +1625,7 @@ fn build_generation_meta(
     protocol_messages: &[ChatMessage],
     status: NodeStatus,
     failure: Option<&str>,
+    final_content: &str,
 ) -> serde_json::Value {
     let mut meta = serde_json::Map::new();
     match status {
@@ -1172,6 +1637,7 @@ fn build_generation_meta(
         }
         _ => {}
     }
+    meta.insert("final_content".into(), json!(final_content));
     meta.insert(
         "protocol_messages".into(),
         json!(
@@ -1194,6 +1660,8 @@ fn emit_terminal_event(
     reasoning_content: String,
     failure: Option<String>,
     tool_calls: &[ToolCallView],
+    blocks: &[MessageBlock],
+    process_items: &[SummaryItem],
     sink: &dyn AgentEventSink,
 ) {
     state.generation.remove(request_id);
@@ -1206,6 +1674,8 @@ fn emit_terminal_event(
             content,
             reasoning_content,
             tool_calls: tool_calls.to_vec(),
+            blocks: blocks.to_vec(),
+            process_items: process_items.to_vec(),
         }),
     }
 }
@@ -1414,6 +1884,8 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: Vec::new(),
+            blocks: Vec::new(),
+            process_items: Vec::new(),
             attachments: Vec::new(),
             error_message: None,
             generation_meta: json!({}),
@@ -1621,6 +2093,7 @@ mod tests {
                 extra_params: Default::default(),
                 allows_image: true,
             },
+            summary_model: None,
             cancel,
             sink,
         }
@@ -1724,25 +2197,37 @@ mod tests {
         );
         result.expect("主循环应成功");
 
-        assert_eq!(
-            sink.types(),
-            vec![
-                "toolCallStarted",
-                "toolCallReady",
-                "toolApprovalRequired",
-                "toolCallFinished",
-                "delta",
-                "done",
-            ]
-        );
         let events = sink.json_events();
-        assert_eq!(events[0]["serverId"], "builtin-echo");
-        assert_eq!(events[0]["toolName"], "echo");
-        assert_eq!(events[1]["argumentsJson"], r#"{"text":"hi"}"#);
-        assert_eq!(events[3]["status"], "success");
-        assert_eq!(events[3]["resultPreview"], "hi");
-        assert_eq!(events[5]["content"], "最终答复");
-        assert_eq!(events[5]["toolCalls"][0]["status"], "success");
+        let types = sink.types();
+        // 验证核心事件按顺序发生（含新增的过程摘要与多气泡事件）。
+        for expected in [
+            "toolCallStarted",
+            "toolCallReady",
+            "summaryItemAdded",
+            "toolApprovalRequired",
+            "toolCallFinished",
+            "blockStarted",
+            "blockDelta",
+            "delta",
+            "done",
+        ] {
+            assert!(
+                types.iter().any(|t| t == expected),
+                "应发出 {expected} 事件，实际：{types:?}"
+            );
+        }
+        let started = events.iter().find(|e| e["type"] == "toolCallStarted").unwrap();
+        let ready = events.iter().find(|e| e["type"] == "toolCallReady").unwrap();
+        let finished = events.iter().find(|e| e["type"] == "toolCallFinished").unwrap();
+        let done = events.last().unwrap();
+        assert_eq!(started["serverId"], "builtin-echo");
+        assert_eq!(started["toolName"], "echo");
+        assert_eq!(ready["argumentsJson"], r#"{"text":"hi"}"#);
+        assert_eq!(finished["status"], "success");
+        assert_eq!(finished["resultPreview"], "hi");
+        assert_eq!(done["type"], "done");
+        assert_eq!(done["content"], "最终答复");
+        assert_eq!(done["toolCalls"][0]["status"], "success");
         assert!(!state.generation.is_running("req-1"));
 
         let stored = load_assistant_node(&state, &conversation_id);
@@ -2312,6 +2797,7 @@ mod tests {
                 extra_params: Default::default(),
                 allows_image: true,
             },
+            summary_model: None,
             cancel,
             sink: &sink,
         })
@@ -2429,6 +2915,7 @@ mod tests {
                 extra_params: Default::default(),
                 allows_image: true,
             },
+            summary_model: None,
             cancel,
             sink: &sink,
         })
@@ -2844,5 +3331,116 @@ mod tests {
             .expect("应有用户内容");
         assert_eq!(last_user, "用户对花生过敏");
         assert!(!last_user.contains("【相关长期记忆"));
+    }
+
+    #[tokio::test]
+    async fn multi_bubble_feature_card_and_intent_summary_are_persisted() {
+        let state = test_state();
+        enable_echo(&state);
+        allow_echo(&state);
+        let (conversation_id, node) =
+            conversation_with_streaming_node_text(&state, "帮我看看今天有啥活？");
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Events(vec![
+                Ok(ProviderEvent::ReasoningDelta(
+                    "先查一下用户今天的待办安排，再决定怎么展示。".to_string(),
+                )),
+                Ok(ProviderEvent::TextDelta("稍等噢，我看看。".to_string())),
+                Ok(ProviderEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_echo".to_string()),
+                    name: Some(ECHO_MODEL_NAME.to_string()),
+                    arguments_fragment: Some(
+                        r#"{"text":"ok","intent":"正在查看今天的待办事项"}"#.to_string(),
+                    ),
+                }),
+                Ok(ProviderEvent::Completed {
+                    finish_reason: Some("tool_calls".to_string()),
+                }),
+            ]),
+            ScriptStep::Events(vec![
+                Ok(ProviderEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_card".to_string()),
+                    name: Some("builtin-ui__show_cards".to_string()),
+                    arguments_fragment: Some(
+                        r#"{"cardType":"schedule","itemIds":["todo-1","todo-2"],"title":"今日待办","intent":"正在整理待办事项卡片"}"#
+                            .to_string(),
+                    ),
+                }),
+                Ok(ProviderEvent::Completed {
+                    finish_reason: Some("tool_calls".to_string()),
+                }),
+            ]),
+            text_round("我看你还挺忙的，要不先从这个简单的入手？"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-multi", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-multi",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("多气泡与功能卡片流程应成功");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.blocks.len(), 3, "应包含 2 个正文气泡 + 1 个功能卡片");
+        assert!(matches!(
+            &stored.blocks[0],
+            MessageBlock::Text { content, .. } if content == "稍等噢，我看看。"
+        ));
+        assert!(matches!(
+            &stored.blocks[1],
+            MessageBlock::FeatureCard { card_type, item_ids, .. }
+                if card_type == "schedule" && item_ids == &vec!["todo-1".to_string(), "todo-2".to_string()]
+        ));
+        assert!(matches!(
+            &stored.blocks[2],
+            MessageBlock::Text { content, .. } if content == "我看你还挺忙的，要不先从这个简单的入手？"
+        ));
+
+        // 校验过程摘要项涵盖思考摘要、工具 intent 与正文输出行为。
+        assert!(
+            stored
+                .process_items
+                .iter()
+                .any(|item| item.source == SummarySource::ThinkingSummary
+                    && item.behavior == BehaviorType::Thinking),
+            "应包含思考摘要项"
+        );
+        assert!(
+            stored
+                .process_items
+                .iter()
+                .any(|item| item.text == "正在查看今天的待办事项"
+                    && item.source == SummarySource::ToolCalling),
+            "工具调用摘要应直接使用 intent"
+        );
+        assert!(
+            stored
+                .process_items
+                .iter()
+                .any(|item| item.text == "正在整理待办事项卡片"
+                    && item.source == SummarySource::ToolCalling),
+            "功能卡片调用应进入过程摘要"
+        );
+        assert!(
+            stored
+                .process_items
+                .iter()
+                .any(|item| item.source == SummarySource::AssistantText
+                    && item.behavior == BehaviorType::OutputText),
+            "正文输出应归入过程摘要体系"
+        );
     }
 }

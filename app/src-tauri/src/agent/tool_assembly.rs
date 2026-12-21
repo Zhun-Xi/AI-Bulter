@@ -62,6 +62,15 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
     ToolRegistry::new(definitions)
 }
 
+/// 在已启用的 MCP/内置工具基础上追加内置 UI 交互工具（`show_cards` / `send_bubble`）。
+pub async fn build_agent_tool_registry(state: &AppState) -> ToolRegistry {
+    let base = build_tool_registry(state).await;
+    let mut definitions = base.all_definitions().to_vec();
+    definitions.extend(crate::agent::ui_tools::tool_definitions());
+    naming::assign_unique_model_names(&mut definitions);
+    ToolRegistry::new(definitions)
+}
+
 fn definition_from_tool(row: &McpServerRow, tool: &McpToolInfo) -> ToolDefinition {
     ToolDefinition {
         server_id: row.id.clone(),

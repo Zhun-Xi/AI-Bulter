@@ -3,11 +3,13 @@
 //! 命令层只做校验、会话/节点准备与事件通道接线；真正的多轮工具循环在
 //! `agent::agent_loop`。约束：绝不在 `.await` 期间持有数据库锁。
 
+use std::sync::Arc;
+
 use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::AppState;
-use crate::agent::agent_loop::{AgentModel, AgentRun, run_agent};
+use crate::agent::agent_loop::{AgentModel, AgentRun, SummaryModelTarget, run_agent};
 use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::error::{AppError, AppResult};
 use crate::llm::provider::ChatProvider;
@@ -239,11 +241,12 @@ pub async fn send_message(
     )?;
     // 附件能力校验：前端已按模型声明过滤，这里是防绕过的最终裁决。
     validate_attachments_against_model(app_state, &model, &attachments)?;
-    let provider = crate::llm::create_provider(
+    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider(
         &model.api_format,
         model.base_url.clone(),
         model.api_key.clone(),
-    )?;
+    )?);
+    let summary_target = resolve_summary_model_target(app_state, &model, &provider);
 
     let target_id = conversation_id.clone().unwrap_or_else(|| {
         if is_temp {
@@ -296,6 +299,7 @@ pub async fn send_message(
             node: assistant_node,
         },
         model.into_agent_model(),
+        Some(summary_target),
         cancel,
         &on_event,
     )
@@ -430,11 +434,12 @@ pub async fn regenerate_message(
         model.as_deref(),
         reasoning_effort.as_deref(),
     )?;
-    let provider = crate::llm::create_provider(
+    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider(
         &model.api_format,
         model.base_url.clone(),
         model.api_key.clone(),
-    )?;
+    )?);
+    let summary_target = resolve_summary_model_target(app_state, &model, &provider);
 
     let cancel = app_state
         .generation
@@ -472,6 +477,7 @@ pub async fn regenerate_message(
             node: assistant_node,
         },
         model.into_agent_model(),
+        Some(summary_target),
         cancel,
         &on_event,
     )
@@ -481,11 +487,41 @@ pub async fn regenerate_message(
     result
 }
 
+/// 解析 thinking 摘要 `side_task` 使用的模型与 provider；未配置或配置不可用时自动沿用主模型。
+fn resolve_summary_model_target(
+    state: &AppState,
+    active: &ActiveModel,
+    active_provider: &Arc<dyn ChatProvider>,
+) -> SummaryModelTarget {
+    let settings = crate::commands::app::load_chat_process_settings(&state.db);
+    if let Some(config_id) = settings.summary_model_config_id.as_deref()
+        && let Ok(summary_model) =
+            resolve_active_model(state, Some(config_id), settings.summary_model.as_deref(), None)
+        && let Ok(summary_provider) = crate::llm::create_provider(
+            &summary_model.api_format,
+            summary_model.base_url.clone(),
+            summary_model.api_key.clone(),
+        )
+    {
+        return SummaryModelTarget {
+            provider: Arc::from(summary_provider),
+            model: summary_model.model,
+            extra_params: summary_model.extra_params,
+        };
+    }
+    SummaryModelTarget {
+        provider: Arc::clone(active_provider),
+        model: settings.summary_model.unwrap_or_else(|| active.model.clone()),
+        extra_params: active.extra_params.clone(),
+    }
+}
+
 async fn run_agent_cli(
     state: &AppState,
     provider: &dyn ChatProvider,
     params: AgentRunParams,
     model: AgentModel,
+    summary_model: Option<SummaryModelTarget>,
     cancel: tokio_util::sync::CancellationToken,
     on_event: &Channel<ChatStreamEvent>,
 ) -> AppResult<()> {
@@ -496,6 +532,7 @@ async fn run_agent_cli(
         request_id: params.request_id,
         node: params.node,
         model,
+        summary_model,
         cancel,
         sink: on_event,
     })

@@ -75,6 +75,7 @@ export function ChatPage() {
   const sendMessage = useChatStore((state) => state.sendMessage);
   const stopGeneration = useChatStore((state) => state.stopGeneration);
   const syncActiveGenerations = useChatStore((state) => state.syncActiveGenerations);
+  const refreshProcessSettings = useChatStore((state) => state.refreshProcessSettings);
 
   const configs = useModelConfigStore((state) => state.configs);
   const effective_config_id = useModelConfigStore((state) => state.effective_config_id);
@@ -114,6 +115,10 @@ export function ChatPage() {
   // 模型配置由 AppShell 在启动时统一拉取（用户可能先进记忆或日程页，
   // 等到进聊天页才拉会让首句发言多等一次配置读取）。这里只在配置还是空的
   // 时候补一次：覆盖「启动时那次请求失败、用户重进聊天页」的情况。
+  useEffect(() => {
+    void refreshProcessSettings();
+  }, [refreshProcessSettings]);
+
   useEffect(() => {
     if (configs.length > 0 || is_configs_loading) {
       return;

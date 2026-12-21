@@ -32,6 +32,18 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// 转成发给模型的工具声明，并为每个工具自动注入可选 `intent` 字段。
+    pub fn specs_with_intent(&self) -> Vec<ToolSpec> {
+        self.definitions
+            .iter()
+            .map(|definition| ToolSpec {
+                name: definition.model_name.clone(),
+                description: definition.description.clone(),
+                parameters: crate::agent::ui_tools::inject_intent_property(&definition.parameters),
+            })
+            .collect()
+    }
+
     pub fn find_by_model_name(&self, model_name: &str) -> Option<&ToolDefinition> {
         naming::find_by_model_name(&self.definitions, model_name)
     }

@@ -123,6 +123,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::get_app_meta,
+            commands::app::get_chat_process_settings,
+            commands::app::save_chat_process_settings,
             commands::document::extract_document_for_upload,
             commands::conversation::list_conversations,
             commands::conversation::list_active_generations,

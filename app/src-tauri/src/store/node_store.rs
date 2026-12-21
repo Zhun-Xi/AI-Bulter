@@ -5,12 +5,13 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::error::{AppError, AppResult};
 
 use super::models::{
-    ChatRole, ConversationAttachment, ConversationNode, NodeOrigin, NodeStatus, ToolCallView,
+    ChatRole, ConversationAttachment, ConversationNode, MessageBlock, NodeOrigin, NodeStatus,
+    SummaryItem, ToolCallView,
 };
 
 const NODE_COLUMNS: &str = "id, conversation_id, parent_id, role, content, status, origin, \
     copied_from_node_id, tool_calls, generation_meta, created_at, updated_at, seq, attachments, \
-    reasoning_content";
+    reasoning_content, blocks, process_items";
 
 fn invalid_text(index: usize, column: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidColumnType(index, column.to_string(), rusqlite::types::Type::Text)
@@ -23,6 +24,8 @@ fn map_node(row: &Row<'_>) -> rusqlite::Result<ConversationNode> {
     let tool_calls_text: String = row.get(8)?;
     let generation_meta_text: String = row.get(9)?;
     let attachments_text: String = row.get(13)?;
+    let blocks_text: String = row.get(15)?;
+    let process_items_text: String = row.get(16)?;
     let generation_meta: serde_json::Value =
         serde_json::from_str(&generation_meta_text).unwrap_or_else(|_| serde_json::json!({}));
     let error_message = generation_meta
@@ -40,6 +43,9 @@ fn map_node(row: &Row<'_>) -> rusqlite::Result<ConversationNode> {
         origin: NodeOrigin::from_db(&origin_text).ok_or_else(|| invalid_text(6, "origin"))?,
         copied_from_node_id: row.get(7)?,
         tool_calls: serde_json::from_str::<Vec<ToolCallView>>(&tool_calls_text).unwrap_or_default(),
+        blocks: serde_json::from_str::<Vec<MessageBlock>>(&blocks_text).unwrap_or_default(),
+        process_items: serde_json::from_str::<Vec<SummaryItem>>(&process_items_text)
+            .unwrap_or_default(),
         attachments: serde_json::from_str::<Vec<ConversationAttachment>>(&attachments_text)
             .unwrap_or_default(),
         error_message,
@@ -58,13 +64,17 @@ pub fn insert_nodes_in_tx(
     let mut stmt = tx.prepare(
         "INSERT INTO conversation_nodes \
          (id, conversation_id, parent_id, role, content, status, origin, copied_from_node_id, \
-          tool_calls, generation_meta, created_at, updated_at, seq, attachments, reasoning_content) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+          tool_calls, generation_meta, created_at, updated_at, seq, attachments, reasoning_content, \
+          blocks, process_items) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
     )?;
     for node in nodes {
         let tool_calls = serde_json::to_string(&node.tool_calls).unwrap_or_else(|_| "[]".into());
         let attachments =
             serde_json::to_string(&node.attachments).unwrap_or_else(|_| "[]".into());
+        let blocks = serde_json::to_string(&node.blocks).unwrap_or_else(|_| "[]".into());
+        let process_items =
+            serde_json::to_string(&node.process_items).unwrap_or_else(|_| "[]".into());
         let generation_meta = node.generation_meta.to_string();
         stmt.execute(params![
             node.id,
@@ -82,6 +92,8 @@ pub fn insert_nodes_in_tx(
             node.seq,
             attachments,
             node.reasoning_content,
+            blocks,
+            process_items,
         ])?;
     }
     Ok(())
@@ -184,7 +196,7 @@ pub fn update_node_after_stream(conn: &Connection, node: &ConversationNode) -> A
     let affected = conn.execute(
         "UPDATE conversation_nodes \
          SET content = ?2, reasoning_content = ?3, status = ?4, tool_calls = ?5, \
-             generation_meta = ?6, updated_at = ?7 \
+             generation_meta = ?6, updated_at = ?7, blocks = ?8, process_items = ?9 \
          WHERE id = ?1",
         params![
             node.id,
@@ -193,7 +205,9 @@ pub fn update_node_after_stream(conn: &Connection, node: &ConversationNode) -> A
             node.status.as_str(),
             serde_json::to_string(&node.tool_calls).unwrap_or_else(|_| "[]".into()),
             node.generation_meta.to_string(),
-            node.updated_at
+            node.updated_at,
+            serde_json::to_string(&node.blocks).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&node.process_items).unwrap_or_else(|_| "[]".into()),
         ],
     )?;
     if affected == 0 {
@@ -202,7 +216,7 @@ pub fn update_node_after_stream(conn: &Connection, node: &ConversationNode) -> A
     Ok(())
 }
 
-/// 流式过程中节流写入已生成内容与思考内容，只更新时间，不改变节点状态。
+/// 流式过程中节流写入已生成内容、思考内容、结构化消息块与过程摘要，只更新时间，不改变节点状态。
 ///
 /// 节点已经结束时（status 不再是 streaming）更新 0 行视为正常，不报错。
 pub fn update_streaming_node_content(
@@ -211,16 +225,20 @@ pub fn update_streaming_node_content(
     node_id: &str,
     content: &str,
     reasoning_content: &str,
+    blocks: &[MessageBlock],
+    process_items: &[SummaryItem],
 ) -> AppResult<()> {
     conn.execute(
         "UPDATE conversation_nodes \
-         SET content = ?3, reasoning_content = ?4, updated_at = ?5 \
+         SET content = ?3, reasoning_content = ?4, blocks = ?5, process_items = ?6, updated_at = ?7 \
          WHERE id = ?2 AND conversation_id = ?1 AND status = 'streaming'",
         params![
             conversation_id,
             node_id,
             content,
             reasoning_content,
+            serde_json::to_string(blocks).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(process_items).unwrap_or_else(|_| "[]".into()),
             crate::session::now_millis()
         ],
     )?;
@@ -260,6 +278,8 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            blocks: vec![],
+            process_items: vec![],
             attachments: vec![ConversationAttachment {
                 name: "a.txt".into(),
                 text: "hello".into(),
@@ -322,6 +342,8 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            blocks: vec![],
+            process_items: vec![],
             attachments: vec![],
             error_message: None,
             generation_meta: serde_json::Value::Null,
@@ -341,7 +363,15 @@ mod tests {
 
         database
             .with_conn(|conn| -> AppResult<()> {
-                update_streaming_node_content(conn, &conversation.id, &node_id, "正文", "思考")
+                update_streaming_node_content(
+                    conn,
+                    &conversation.id,
+                    &node_id,
+                    "正文",
+                    "思考",
+                    &[],
+                    &[],
+                )
             })
             .expect("流式写入失败");
 

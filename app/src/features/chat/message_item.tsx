@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, ChevronRight, FileText, RefreshCw, Wrench } from "lucide-react";
+import type { ReactNode } from "react";
+import { FileText, Layers, RefreshCw } from "lucide-react";
 import type {
   ConversationNode,
+  MessageBlock,
   ToolApprovalDecision,
   ToolApprovalRequest,
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { formatGenerationError } from "@/shared/lib/generation_error";
 import { Button } from "@/ui/primitives/button";
-import { Collapse } from "@/ui/primitives/collapse";
 import { MarkdownContent } from "@/ui/primitives/markdown_content";
 import { BranchSwitcher } from "./branch_switcher";
+import { FeatureCardBlock } from "./feature_card_block";
 import { MessageActions } from "./message_actions";
 import type { ChatModelSelection } from "./model_selector";
 import { collectSavedItems, SavedItemsCards } from "./saved_items_card";
@@ -24,12 +25,20 @@ export interface MessageItemProps {
   on_resolve_approval: (decision: ToolApprovalDecision) => Promise<boolean>;
   /** 仅助手消息生成失败时注入，走现有的重新生成分支逻辑。 */
   on_retry?: () => void;
+  /** 仅助手消息注入：打开“查看过程”抽屉。 */
+  on_view_process?: () => void;
   /** 当前展开「…」菜单的消息 id；同一时刻只允许一条。 */
   open_actions_node_id: string | null;
   on_actions_open_change: (node_id: string | null) => void;
 }
 
-/** 单条消息：内容块 + 标签 + 工具卡片 + 分支切换 + 悬浮操作区。 */
+/**
+ * 单条消息：
+ * - 用户消息：深色气泡 + 附件标签；
+ * - 助手消息：单轮支持多正文气泡与 AI 指定 item id 的功能卡片；
+ * - 思考、工具调用、正文输出等中间过程不再在主对话流内展开，统一收进常驻摘要行与“查看过程”抽屉；
+ * - 仅当存在等待用户确认的敏感工具审批时，就地展示审批卡片，决策后收起。
+ */
 export function MessageItem({
   node,
   is_generating,
@@ -37,103 +46,146 @@ export function MessageItem({
   pending_approval,
   on_resolve_approval,
   on_retry,
+  on_view_process,
   open_actions_node_id,
   on_actions_open_change,
 }: MessageItemProps) {
   const is_user = node.role === "user";
   const is_assistant = node.role === "assistant";
   const is_streaming = node.status === "streaming";
-  const has_content = node.content.trim().length > 0;
   const has_reasoning = is_assistant && (node.reasoningContent ?? "").trim().length > 0;
-  const has_tool_calls = node.toolCalls.length > 0;
   const has_error_message = node.status === "error" && Boolean(node.errorMessage);
-  // 本次对话新增的记忆 / 日程；由工具结果解析而来，无需额外请求。
-  // 流式过程中工具结果还在变，定稿后再算，避免卡片闪烁。
-  const saved_items = is_assistant && !is_streaming ? collectSavedItems(node.toolCalls) : [];
-  // 只有思考、没有正文时被停止：展开思考区，明确告知未生成正文。
-  const is_reasoning_only_stop =
-    node.status === "interrupted" && !has_content && has_reasoning;
+
+  // 结构化块列表：优先使用多气泡/功能卡片块；旧节点或未分段流式节点回退为单气泡。
+  const blocks: MessageBlock[] = is_assistant ? resolveAssistantBlocks(node) : [];
+  const has_visible_blocks = blocks.length > 0;
+  const has_content = node.content.trim().length > 0 || has_visible_blocks;
+
+  // 仅当有「等待审批」的工具调用归属本节点时，在主对话流内展示审批卡，避免卡住审批入口。
+  const awaiting_call =
+    is_assistant && pending_approval
+      ? node.toolCalls.find(
+          (call) =>
+            call.id === pending_approval.toolCallId && call.status === "awaiting_approval",
+        ) ?? null
+      : null;
+
+  // 本轮新增的记忆/日程快捷卡：去重已在功能卡片里渲染过的 item id，避免重复展示。
+  const rendered_card_ids = new Set(
+    blocks.flatMap((block) => (block.kind === "feature_card" ? block.itemIds : [])),
+  );
+  const saved_items =
+    is_assistant && !is_streaming
+      ? collectSavedItems(node.toolCalls).filter((item) => !rendered_card_ids.has(item.id))
+      : [];
+
+  // 流式阶段若还没有正文气泡也没有功能卡片且没有报错，不渲染空壳白卡——由下方的常驻行为摘要行承载状态反馈。
+  const hide_empty_streaming_card =
+    is_assistant && is_streaming && !has_visible_blocks && !has_error_message;
+
+  const last_text_block_id = findLastTextBlockId(blocks);
 
   return (
     <div className={cn("group flex w-full gap-2.5", is_user ? "justify-end" : "justify-start")}>
       <div
         className={cn(
-          "flex min-w-0 max-w-full flex-col gap-1.5 md:max-w-[680px]",
+          "flex min-w-0 max-w-full flex-col gap-2 md:max-w-[680px]",
           is_user && "items-end",
           is_assistant && "w-full",
         )}
       >
-        {has_reasoning ? (
-          <ReasoningBlock
-            text={node.reasoningContent}
-            is_streaming={is_streaming}
-            default_open={is_reasoning_only_stop}
-          />
-        ) : null}
-        {has_tool_calls ? (
-          <ToolCallsGroup
-            tool_calls={node.toolCalls}
-            is_node_streaming={is_streaming}
-            is_generating={is_generating}
-            pending_approval={pending_approval}
-            on_resolve_approval={on_resolve_approval}
-          />
-        ) : null}
-
-        {/* 用户消息是深色气泡；AI 消息是白色圆角卡片。 */}
-        <div
-          className={cn(
-            "max-w-full break-words text-[15px] leading-[1.7]",
-            is_user &&
-              "rounded-[22px] rounded-br-[8px] bg-bubble-user px-4 py-2.5 text-bubble-user-fg",
-            is_assistant && "w-full rounded-card bg-surface px-4 py-3 text-fg shadow-card",
-            !is_user && !is_assistant && "rounded-card bg-surface/70 px-3 py-2 text-muted",
-          )}
-        >
-          {has_content ? (
-            is_assistant ? (
-              <MarkdownContent content={node.content} is_streaming={is_streaming} />
-            ) : (
-              <p className="whitespace-pre-wrap break-words">{node.content}</p>
-            )
-          ) : has_error_message || has_tool_calls ? null : (
-            <EmptyContentLabel node={node} has_reasoning={has_reasoning} />
-          )}
-          {has_error_message ? (
-            <div className={cn("flex flex-col gap-1.5", has_content && "mt-1.5")}>
-              <p
-                title={node.errorMessage ?? undefined}
-                className="whitespace-pre-wrap break-words text-[13px] text-danger"
-              >
-                {formatGenerationError(node.errorMessage)}
-              </p>
-              {is_assistant && on_retry ? (
-                <div>
-                  <Button size="sm" variant="secondary" disabled={is_generating} onClick={on_retry}>
-                    <RefreshCw size={13} />
-                    重试
-                  </Button>
+        {is_user ? (
+          <div className="max-w-full break-words rounded-[22px] rounded-br-[8px] bg-bubble-user px-4 py-2.5 text-[15px] leading-[1.7] text-bubble-user-fg">
+            <p className="whitespace-pre-wrap break-words">{node.content}</p>
+          </div>
+        ) : is_assistant ? (
+          <>
+            {blocks.map((block) =>
+              block.kind === "text" ? (
+                <div
+                  key={block.id}
+                  className="w-full max-w-full break-words rounded-card bg-surface px-4 py-3 text-[15px] leading-[1.7] text-fg shadow-card"
+                >
+                  <MarkdownContent
+                    content={block.content}
+                    is_streaming={is_streaming && block.id === last_text_block_id}
+                  />
                 </div>
-              ) : null}
-            </div>
-          ) : null}
-          {is_streaming && !(is_assistant && has_content) ? (
-            <span
-              aria-hidden="true"
-              className="ml-1 inline-block h-4 w-1 animate-pulse rounded-sm bg-fg/50 align-middle"
-            />
-          ) : null}
-        </div>
+              ) : (
+                <FeatureCardBlock
+                  key={block.id}
+                  card_type={block.cardType}
+                  title={block.title}
+                  item_ids={block.itemIds}
+                />
+              ),
+            )}
 
-        {/* 本轮新增的记忆/日程与「也加进日程」等快捷卡片放在正文之后：
-            它们是这一轮结果的延伸操作，挡在回答前面会打断阅读。 */}
-        {saved_items.length > 0 ? <SavedItemsCards items={saved_items} /> : null}
+            {awaiting_call ? (
+              <div data-tool-call-id={awaiting_call.id} className="w-full">
+                <ToolCallCard
+                  tool_call={awaiting_call}
+                  on_resolve_approval={on_resolve_approval}
+                  approval_summary={pending_approval?.summary ?? null}
+                />
+              </div>
+            ) : null}
+
+            {!hide_empty_streaming_card && (!has_visible_blocks || has_error_message) ? (
+              <div className="w-full max-w-full break-words rounded-card bg-surface px-4 py-3 text-[15px] leading-[1.7] text-fg shadow-card">
+                {!has_visible_blocks && !has_error_message ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <EmptyContentLabel node={node} has_reasoning={has_reasoning} />
+                    {on_view_process && has_reasoning ? (
+                      <Button size="sm" variant="ghost" onClick={on_view_process}>
+                        <Layers size={13} />
+                        查看过程
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {has_error_message ? (
+                  <div className="flex flex-col gap-1.5">
+                    <p
+                      title={node.errorMessage ?? undefined}
+                      className="whitespace-pre-wrap break-words text-[13px] text-danger"
+                    >
+                      {formatGenerationError(node.errorMessage)}
+                    </p>
+                    {on_retry ? (
+                      <div>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={is_generating}
+                          onClick={on_retry}
+                        >
+                          <RefreshCw size={13} />
+                          重试
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {saved_items.length > 0 ? <SavedItemsCards items={saved_items} /> : null}
+          </>
+        ) : (
+          <div className="max-w-full break-words rounded-card bg-surface/70 px-3 py-2 text-[15px] leading-[1.7] text-muted">
+            {has_content ? (
+              <p className="whitespace-pre-wrap break-words">{node.content}</p>
+            ) : (
+              <EmptyContentLabel node={node} has_reasoning={false} />
+            )}
+          </div>
+        )}
 
         {node.attachments.length > 0 ? (
           <div className={cn("flex max-w-full flex-wrap gap-1.5", is_user && "justify-end")}>
             {node.attachments.map((attachment, index) => {
               const image_count = attachment.images?.length ?? 0;
-              // 图片附件没有字符数，标题不能一律写「0 字」。
               const title =
                 attachment.kind === "image" || attachment.kind === "video"
                   ? `${attachment.name} · ${attachment.kind === "video" ? "视频" : "图片"}`
@@ -157,210 +209,64 @@ export function MessageItem({
           </div>
         ) : null}
 
-        <div
-          className={cn(
-            "flex min-h-6 flex-wrap items-center gap-1.5",
-            is_user && "justify-end",
-          )}
-        >
-          {node.origin === "edited_copy" || node.origin === "copied" ? (
-            <MessageTag>基于旧内容生成</MessageTag>
-          ) : null}
-          {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
-          {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
-          {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
-          {is_streaming ? (
-            <MessageTag>
-              <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-accent" />
-              正在生成
-            </MessageTag>
-          ) : null}
+        {!hide_empty_streaming_card ? (
+          <div
+            className={cn(
+              "flex min-h-6 flex-wrap items-center gap-1.5",
+              is_user && "justify-end",
+            )}
+          >
+            {node.origin === "edited_copy" || node.origin === "copied" ? (
+              <MessageTag>基于旧内容生成</MessageTag>
+            ) : null}
+            {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
+            {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
+            {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
 
-          <BranchSwitcher node_id={node.id} disabled={is_generating} />
-          <MessageActions
-            node={node}
-            is_menu_open={open_actions_node_id === node.id}
-            on_menu_open_change={(open) => on_actions_open_change(open ? node.id : null)}
-            is_generating={is_generating}
-            model_selection={model_selection}
-          />
-        </div>
+            <BranchSwitcher node_id={node.id} disabled={is_generating} />
+            <MessageActions
+              node={node}
+              is_menu_open={open_actions_node_id === node.id}
+              on_menu_open_change={(open) => on_actions_open_change(open ? node.id : null)}
+              is_generating={is_generating}
+              model_selection={model_selection}
+              on_view_process={is_assistant ? on_view_process : undefined}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );
 }
 
-/**
- * 一条消息里的连续工具调用组。
- *
- * 生成过程中保持展开（实时看每个工具的执行状态）；回答结束后自动折叠成
- * 一行摘要，用户点击摘要可随时展开/收起。有正在执行或待审批的调用时强制展开，
- * 避免审批入口被折进摘要里。
- */
-function ToolCallsGroup({
-  tool_calls,
-  is_node_streaming,
-  is_generating,
-  pending_approval,
-  on_resolve_approval,
-}: {
-  tool_calls: ConversationNode["toolCalls"];
-  is_node_streaming: boolean;
-  is_generating: boolean;
-  pending_approval: ToolApprovalRequest | null;
-  on_resolve_approval: (decision: ToolApprovalDecision) => Promise<boolean>;
-}) {
-  const has_active_call = tool_calls.some(
-    (tool_call) =>
-      tool_call.status === "running" || tool_call.status === "awaiting_approval",
+function resolveAssistantBlocks(node: ConversationNode): MessageBlock[] {
+  const raw_blocks = node.blocks ?? [];
+  const filtered = raw_blocks.filter((block) =>
+    block.kind === "text" ? block.content.trim().length > 0 : block.itemIds.length > 0,
   );
-  const [expanded, setExpanded] = useState(
-    is_node_streaming || is_generating || has_active_call,
-  );
-  const error_count = tool_calls.filter((tool_call) => tool_call.status === "error").length;
-  const denied_count = tool_calls.filter((tool_call) => tool_call.status === "denied").length;
-
-  // 回答结束（节点流式结束、无活跃调用、无待审批）时自动折叠；
-  // 出现待审批卡则立刻展开，保证审批入口可见。
-  useEffect(() => {
-    if (has_active_call || pending_approval) {
-      setExpanded(true);
-      return;
-    }
-    if (!is_node_streaming && !is_generating) {
-      setExpanded(false);
-    }
-  }, [has_active_call, pending_approval, is_node_streaming, is_generating]);
-
-  const summary = (
-    <>
-      <Wrench size={12} className="shrink-0" />
-      <span>
-        {tool_calls.length} 次工具调用
-        {error_count > 0 ? <span className="text-danger"> · {error_count} 个失败</span> : null}
-        {denied_count > 0 ? <span className="text-danger"> · {denied_count} 个已拒绝</span> : null}
-      </span>
-    </>
-  );
-
-  return (
-    <div className="flex w-full flex-col gap-1.5">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
-        className={cn(
-          "flex touch:min-h-11 items-center gap-1.5 self-start rounded-control bg-surface/80 px-2.5 py-1.5",
-          "text-[12.5px] text-fg-soft transition-colors hover:bg-surface hover:text-fg",
-        )}
-      >
-        {summary}
-        <ChevronRight
-          size={13}
-          className={cn(
-            "shrink-0 transition-transform duration-[var(--duration-quick)]",
-            expanded && "rotate-90",
-          )}
-        />
-      </button>
-      {/* 展开列表高度过渡；流式期间为 0，避免与自动贴底抢时序。 */}
-      <Collapse open={expanded} duration={is_node_streaming ? 0 : undefined}>
-        <div className="flex flex-col gap-1.5">
-          {tool_calls.map((tool_call) => (
-            // data 属性供 MessageList 定位审批卡并滚动到完整可见。
-            <div key={tool_call.id} data-tool-call-id={tool_call.id}>
-              <ToolCallCard
-                tool_call={tool_call}
-                on_resolve_approval={
-                  pending_approval?.toolCallId === tool_call.id
-                    ? on_resolve_approval
-                    : undefined
-                }
-                approval_summary={
-                  pending_approval?.toolCallId === tool_call.id
-                    ? (pending_approval?.summary ?? null)
-                    : null
-                }
-              />
-            </div>
-          ))}
-        </div>
-      </Collapse>
-    </div>
-  );
+  if (filtered.length > 0) {
+    return filtered;
+  }
+  if (node.content.trim().length > 0) {
+    return [
+      {
+        kind: "text",
+        id: `legacy_${node.id}`,
+        content: node.content,
+        createdAt: node.createdAt,
+      },
+    ];
+  }
+  return [];
 }
 
-function ReasoningBlock({
-  text,
-  is_streaming,
-  default_open = false,
-}: {
-  text: string;
-  is_streaming: boolean;
-  default_open?: boolean;
-}) {
-  const [is_open, setOpen] = useState(default_open);
-  /** 用户是否手动干预过：干预后不再被「流式自动展开」覆盖。 */
-  const is_user_controlled = useRef(false);
-
-  // 停止时从「生成中」切到「仅思考」需要自动展开，不能让内容藏在折叠区里。
-  useEffect(() => {
-    if (default_open) {
-      setOpen(true);
+function findLastTextBlockId(blocks: MessageBlock[]): string | null {
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    if (blocks[i].kind === "text") {
+      return blocks[i].id;
     }
-  }, [default_open]);
-
-  /**
-   * 流式期间自动展开思考区。
-   *
-   * 原来的行为是全程折叠、只露一行「思考中…」——真模型推理要几秒到几十秒，
-   * 用户扫一眼只会看到「AI 没在想过」。展开后能实时看到推理在往下写。
-   * 一旦用户自己点过收起/展开，就不再自动干预。
-   */
-  useEffect(() => {
-    if (is_streaming && !is_user_controlled.current) {
-      setOpen(true);
-    }
-  }, [is_streaming]);
-
-  function handleToggle(): void {
-    is_user_controlled.current = true;
-    setOpen((value) => !value);
   }
-
-  return (
-    <div className="w-full overflow-hidden rounded-control bg-surface/70">
-      <button
-        type="button"
-        aria-expanded={is_open}
-        aria-label={is_open ? "收起思考过程" : "展开思考过程"}
-        onClick={handleToggle}
-        className="flex w-full touch:min-h-11 items-center gap-1.5 px-2.5 py-1.5 text-left text-[12.5px] text-fg-soft transition-colors hover:text-fg"
-      >
-        <ChevronRight
-          size={12}
-          className={cn(
-            "shrink-0 transition-transform duration-[var(--duration-quick)]",
-            is_open && "rotate-90",
-          )}
-        />
-        <Brain size={12} className="shrink-0" />
-        <span>{is_streaming ? "思考中…" : "思考过程"}</span>
-        {is_streaming ? (
-          <span className="ml-1 inline-block size-1.5 animate-pulse rounded-full bg-accent" />
-        ) : null}
-      </button>
-      {/*
-        思考区高度过渡；流式期间时长为 0，避免与消息列表的自动贴底抢时序。
-        内容常挂载，收起时由 Collapse 的 inert 挡住键盘与读屏。
-      */}
-      <Collapse open={is_open} duration={is_streaming ? 0 : undefined}>
-        <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-t border-line px-2.5 py-2 text-[13px] leading-[1.7] text-fg-soft">
-          {text}
-        </div>
-      </Collapse>
-    </div>
-  );
+  return null;
 }
 
 function EmptyContentLabel({

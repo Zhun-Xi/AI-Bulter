@@ -4,6 +4,10 @@ import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
 import { MessageItem } from "./message_item";
 import type { ChatModelSelection } from "./model_selector";
+import { ProcessDrawer, type ProcessRoundArchive } from "./process_drawer";
+import { SummaryBar } from "./summary_bar";
+import { resolveNodeProcessItems } from "./summary_icons";
+import { useSummaryQueue } from "./summary_queue";
 
 export interface MessageListProps {
   model_selection: ChatModelSelection;
@@ -14,26 +18,96 @@ const NEAR_BOTTOM_THRESHOLD_PX = 96;
 /**
  * 仅渲染活跃分支：活跃节点回溯到根。
  *
- * **消息列表不做任何 layout / FLIP 动画**：流式期间内容高度持续变化，
- * 会和 `scrollHeight` 贴底抢时序，表现为「已经在输出、页面却看着没动」。
+ * - 主对话流只展示用户消息、AI 正文气泡（单轮可多个）、功能卡片以及本轮处理期间的常驻行为摘要行；
+ * - 点击常驻摘要行或消息菜单「查看过程」打开只读过程抽屉，不在主对话流重绘高度展开过程；
+ * - 消息列表不做任何 layout / FLIP 动画，避免和 `scrollHeight` 贴底抢时序。
  */
 export function MessageList({ model_selection }: MessageListProps) {
   const nodes = useChatStore((state) => state.nodes);
   const active_node_id = useChatStore((state) => state.active_node_id);
+  const assistant_node_id = useChatStore((state) => state.assistant_node_id);
   const is_loading = useChatStore((state) => state.is_loading);
   const is_generating = useChatStore((state) => state.is_generating);
   const pending_approval = useChatStore((state) => state.pending_approval);
+  const process_settings = useChatStore((state) => state.process_settings);
   const resolveToolApproval = useChatStore((state) => state.resolveToolApproval);
   const regenerateMessage = useChatStore((state) => state.regenerateMessage);
 
   // 消息「…」菜单的单一打开来源：同一时刻只允许一条消息的菜单展开。
   const [open_actions_node_id, setOpenActionsNodeId] = useState<string | null>(null);
+  // “查看过程”抽屉状态：记录打开的轮次 id（null 表示关闭）。
+  const [drawer_round_id, setDrawerRoundId] = useState<string | null>(null);
 
   const active_path = useMemo(
     () => selectActivePath({ nodes, active_node_id }),
     [nodes, active_node_id],
   );
-  const last_content_length = active_path[active_path.length - 1]?.content.length ?? 0;
+
+  // 按轮次归档当前分支上的所有助手过程，供“查看过程”抽屉切换查看。
+  const process_rounds = useMemo<ProcessRoundArchive[]>(() => {
+    const rounds: ProcessRoundArchive[] = [];
+    let round_index = 0;
+    for (let i = 0; i < active_path.length; i += 1) {
+      const node = active_path[i];
+      if (node.role !== "assistant") {
+        continue;
+      }
+      round_index += 1;
+      const previous = i > 0 ? active_path[i - 1] : null;
+      const user_prompt =
+        previous && previous.role === "user" ? previous.content.trim().slice(0, 48) : "";
+      rounds.push({
+        roundId: node.id,
+        roundIndex: round_index,
+        userPrompt: user_prompt,
+        isStreaming: node.status === "streaming",
+        items: resolveNodeProcessItems(node),
+      });
+    }
+    return rounds;
+  }, [active_path]);
+
+  // 当前正在处理的轮次节点（按 roundId 隔离动态摘要队列）。
+  const active_streaming_node = useMemo(() => {
+    if (assistant_node_id) {
+      const direct = active_path.find((node) => node.id === assistant_node_id);
+      if (direct && direct.role === "assistant") {
+        return direct;
+      }
+    }
+    const tail = active_path[active_path.length - 1];
+    if (tail && tail.role === "assistant" && (tail.status === "streaming" || is_generating)) {
+      return tail;
+    }
+    return null;
+  }, [active_path, assistant_node_id, is_generating]);
+
+  const active_round_id = active_streaming_node?.id ?? null;
+  const is_round_active = Boolean(
+    active_streaming_node &&
+      (active_streaming_node.status === "streaming" || is_generating),
+  );
+  const active_round_items = useMemo(
+    () => (active_streaming_node ? (active_streaming_node.processItems ?? []) : []),
+    [active_streaming_node],
+  );
+
+  const summary_queue = useSummaryQueue(active_round_id, active_round_items, is_round_active, {
+    minShowMs: process_settings.minSummaryShowMs,
+    hideImmediatelyOnRoundEnd: process_settings.hideSummaryImmediatelyOnRoundEnd,
+  });
+
+  const last_node = active_path[active_path.length - 1];
+  const last_blocks_fingerprint = useMemo(() => {
+    if (!last_node) {
+      return 0;
+    }
+    const block_chars = (last_node.blocks ?? []).reduce(
+      (sum, block) => sum + (block.kind === "text" ? block.content.length : block.itemIds.length * 10),
+      0,
+    );
+    return last_node.content.length + block_chars + (summary_queue.visible ? 1 : 0);
+  }, [last_node, summary_queue.visible]);
 
   const container_ref = useRef<HTMLDivElement | null>(null);
   const is_near_bottom_ref = useRef(true);
@@ -51,15 +125,10 @@ export function MessageList({ model_selection }: MessageListProps) {
       container.scrollTop = container.scrollHeight;
       is_near_bottom_ref.current = true;
     }
-  }, [active_node_id, active_path.length, last_content_length]);
+  }, [active_node_id, active_path.length, last_blocks_fingerprint]);
 
   const pending_approval_id = pending_approval?.toolCallId ?? null;
 
-  // 新审批出现时把「整张审批卡」滚进视野。
-  //
-  // 只把 scrollTop 拉到底在窄屏不够：输入框会占据底部高度，卡片底部按钮
-  // 可能被压在输入区后面（实测 390×844 时「允许本次」点不到）。
-  // 这里直接定位卡片元素，并在下一帧与容器尺寸变化时各校正一次。
   useLayoutEffect(() => {
     const container = container_ref.current;
     if (!container) {
@@ -78,12 +147,10 @@ export function MessageList({ model_selection }: MessageListProps) {
         `[data-tool-call-id="${pending_approval_id}"]`,
       );
       if (!card) {
-        // 卡片尚未挂载时退回原始行为，至少把最新内容带到视口内。
         container.scrollTop = container.scrollHeight;
         return;
       }
       card.scrollIntoView({ block: "nearest" });
-      // block:"nearest" 不保证整张卡可见；卡片高于可视区时对齐顶部更实用。
       const card_rect = card.getBoundingClientRect();
       const container_rect = container.getBoundingClientRect();
       if (card_rect.bottom > container_rect.bottom) {
@@ -95,7 +162,6 @@ export function MessageList({ model_selection }: MessageListProps) {
     const frame = window.requestAnimationFrame(scroll_to_card);
     is_near_bottom_ref.current = true;
 
-    // 多行输入会让输入区变高、消息区变矮，此时需要重新校正一次。
     const observer =
       typeof ResizeObserver === "undefined"
         ? null
@@ -123,7 +189,6 @@ export function MessageList({ model_selection }: MessageListProps) {
     <div
       ref={container_ref}
       onScroll={handleScroll}
-      // 换页动效只作用于这一块：标题区与底部输入区原地不动。
       data-page-content=""
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
@@ -138,30 +203,53 @@ export function MessageList({ model_selection }: MessageListProps) {
             description="输入第一条消息。之后可以编辑任意消息、重新生成回复，或切换不同分支。"
           />
         ) : (
-          active_path.map((node) => (
-            <MessageItem
-              key={node.id}
-              node={node}
-              is_generating={is_generating}
-              model_selection={model_selection}
-              pending_approval={pending_approval}
-              on_resolve_approval={resolveToolApproval}
-              open_actions_node_id={open_actions_node_id}
-              on_actions_open_change={setOpenActionsNodeId}
-              on_retry={
-                node.role === "assistant" && node.status === "error"
-                  ? () =>
-                      void regenerateMessage(node.id, {
-                        modelConfigId: model_selection.config_id,
-                        model: model_selection.model,
-                        reasoningEffort: model_selection.reasoning_effort,
-                      })
-                  : undefined
-              }
-            />
-          ))
+          <>
+            {active_path.map((node) => (
+              <MessageItem
+                key={node.id}
+                node={node}
+                is_generating={is_generating}
+                model_selection={model_selection}
+                pending_approval={pending_approval}
+                on_resolve_approval={resolveToolApproval}
+                open_actions_node_id={open_actions_node_id}
+                on_actions_open_change={setOpenActionsNodeId}
+                on_view_process={
+                  node.role === "assistant" ? () => setDrawerRoundId(node.id) : undefined
+                }
+                on_retry={
+                  node.role === "assistant" && node.status === "error"
+                    ? () =>
+                        void regenerateMessage(node.id, {
+                          modelConfigId: model_selection.config_id,
+                          model: model_selection.model,
+                          reasoningEffort: model_selection.reasoning_effort,
+                        })
+                    : undefined
+                }
+              />
+            ))}
+
+            {/* 本轮处理期间的全局常驻行为摘要行：与单个正文气泡解耦，本轮结束后隐藏。 */}
+            {summary_queue.visible && summary_queue.current && active_round_id ? (
+              <SummaryBar
+                current={summary_queue.current}
+                previous={summary_queue.previous}
+                transition_key={summary_queue.transitionKey}
+                on_open_drawer={() => setDrawerRoundId(active_round_id)}
+              />
+            ) : null}
+          </>
         )}
       </div>
+
+      <ProcessDrawer
+        open={drawer_round_id !== null}
+        rounds={process_rounds}
+        active_round_id={drawer_round_id}
+        on_select_round={setDrawerRoundId}
+        on_close={() => setDrawerRoundId(null)}
+      />
     </div>
   );
 }

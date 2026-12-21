@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Copy, Ellipsis, Pencil, RefreshCw, Trash } from "lucide-react";
+import { Copy, Ellipsis, Layers, Pencil, RefreshCw, Trash } from "lucide-react";
 import type { ConversationNode } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
@@ -23,15 +23,30 @@ export interface MessageActionsProps {
   on_menu_open_change: (open: boolean) => void;
   is_generating: boolean;
   model_selection: ChatModelSelection;
+  /** 仅助手消息注入：打开“查看过程”抽屉。 */
+  on_view_process?: () => void;
 }
 
-/** 消息的「…」菜单：复制、编辑、重新生成、删除。 */
+/** 收集节点可复制的正文（多气泡按空行拼接，旧节点退回 content）。 */
+function collectCopyableText(node: ConversationNode): string {
+  const text_blocks = (node.blocks ?? [])
+    .filter((block): block is Extract<typeof block, { kind: "text" }> => block.kind === "text")
+    .map((block) => block.content.trim())
+    .filter(Boolean);
+  if (text_blocks.length > 0) {
+    return text_blocks.join("\n\n");
+  }
+  return node.content;
+}
+
+/** 消息的「…」菜单：查看过程、复制、编辑、重新生成、删除。 */
 export function MessageActions({
   node,
   is_menu_open,
   on_menu_open_change,
   is_generating,
   model_selection,
+  on_view_process,
 }: MessageActionsProps) {
   const is_narrow = useIsNarrow();
   const pushToast = useAppStore((state) => state.pushToast);
@@ -48,18 +63,19 @@ export function MessageActions({
 
   const is_locked = is_generating || node.status === "streaming";
   const is_assistant = node.role === "assistant";
-  const can_copy = node.content.trim().length > 0;
+  const copyable_text = collectCopyableText(node);
+  const can_copy = copyable_text.trim().length > 0;
 
   async function handleCopy(): Promise<void> {
     try {
-      await navigator.clipboard.writeText(node.content);
+      await navigator.clipboard.writeText(copyable_text);
       pushToast("已复制");
       return;
     } catch {
       // 剪贴板 API 不可用时退回旧接口。
     }
     const textarea = document.createElement("textarea");
-    textarea.value = node.content;
+    textarea.value = copyable_text;
     textarea.style.position = "fixed";
     textarea.style.opacity = "0";
     document.body.appendChild(textarea);
@@ -115,6 +131,12 @@ export function MessageActions({
           <Ellipsis size={14} />
         </MenuTrigger>
         <MenuContent align={node.role === "user" ? "end" : "start"}>
+          {is_assistant && on_view_process ? (
+            <MenuItem onSelect={on_view_process}>
+              <Layers size={15} />
+              查看过程
+            </MenuItem>
+          ) : null}
           <MenuItem disabled={!can_copy} onSelect={() => void handleCopy()}>
             <Copy size={15} />
             复制

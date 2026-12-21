@@ -503,3 +503,202 @@ html[data-theme="pure-white"] .theme-background__glow {
     animation: none;
   }
 }
+
+/* ── 常驻行为摘要行：高光扫过、上下透明遮罩与状态切换动画 ────────── */
+
+:root {
+  --summary-bar-height: 24px;
+  --summary-bar-fade: calc(var(--summary-bar-height) * 0.3);
+}
+
+/*
+ * 上下各保留 0.3 * height 的透明过渡区：
+ *   0px - 0.3 * height    -> transparent
+ *   0px                   -> opacity: 1
+ *   height                -> opacity: 1
+ *   height + 0.3 * height -> transparent
+ * 通过正 padding + 等量负 margin 保持主对话流布局高度严格等于 height。
+ */
+.summary-mask-viewport {
+  height: calc(var(--summary-bar-height) + var(--summary-bar-fade) * 2);
+  margin-top: calc(var(--summary-bar-fade) * -1);
+  margin-bottom: calc(var(--summary-bar-fade) * -1);
+  padding-top: var(--summary-bar-fade);
+  padding-bottom: var(--summary-bar-fade);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--summary-bar-fade),
+    #000 calc(var(--summary-bar-fade) + var(--summary-bar-height)),
+    transparent calc(var(--summary-bar-fade) * 2 + var(--summary-bar-height))
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--summary-bar-fade),
+    #000 calc(var(--summary-bar-fade) + var(--summary-bar-height)),
+    transparent calc(var(--summary-bar-fade) * 2 + var(--summary-bar-height))
+  );
+}
+
+.summary-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--summary-bar-fade);
+  height: var(--summary-bar-height);
+  line-height: var(--summary-bar-height);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-text-base {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--color-fg-soft) 72%, transparent);
+}
+
+/*
+ * 常驻高光扫过动画：使用 mask-image 与 background-color + background-clip: text，
+ * 在透明背景上实现文字从左到右循环“渐渐亮起”。
+ */
+.summary-text-shimmer {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  background-color: var(--color-fg);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-mask-image: linear-gradient(
+    105deg,
+    transparent 20%,
+    rgba(0, 0, 0, 0.92) 48%,
+    rgba(0, 0, 0, 0.92) 54%,
+    transparent 82%
+  );
+  mask-image: linear-gradient(
+    105deg,
+    transparent 20%,
+    rgba(0, 0, 0, 0.92) 48%,
+    rgba(0, 0, 0, 0.92) 54%,
+    transparent 82%
+  );
+  -webkit-mask-size: 240% 100%;
+  mask-size: 240% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: summary-shimmer-sweep 2.2s linear infinite;
+}
+
+.summary-text-shimmer-static {
+  animation: none;
+  display: none;
+}
+
+@keyframes summary-shimmer-sweep {
+  from {
+    -webkit-mask-position: 130% 0;
+    mask-position: 130% 0;
+  }
+  to {
+    -webkit-mask-position: -130% 0;
+    mask-position: -130% 0;
+  }
+}
+
+/* 旧文本：模糊、变透明、上移；新文本：由模糊渐清晰、渐显、上移，相同 translateY 与 ease-in-out。 */
+.summary-line-exit {
+  pointer-events: none;
+  animation: summary-swap-exit 380ms ease-in-out both;
+  will-change: transform, opacity, filter;
+}
+
+.summary-line-enter {
+  animation: summary-swap-enter 380ms ease-in-out both;
+  will-change: transform, opacity, filter;
+}
+
+.summary-line-enter-reduced {
+  animation: summary-swap-fade-only 160ms ease both;
+}
+
+@keyframes summary-swap-exit {
+  from {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(0, -100%, 0);
+  }
+}
+
+@keyframes summary-swap-enter {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes summary-swap-fade-only {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.summary-icon-pop {
+  animation: summary-icon-swap 300ms ease-in-out both;
+}
+
+@keyframes summary-icon-swap {
+  from {
+    opacity: 0.35;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .summary-text-shimmer {
+    animation: none !important;
+    display: none;
+  }
+
+  .summary-text-base {
+    color: var(--color-fg-soft);
+  }
+
+  .summary-line-exit {
+    display: none;
+  }
+
+  .summary-line-enter,
+  .summary-icon-pop {
+    animation: summary-swap-fade-only 0.01ms linear both !important;
+    filter: none !important;
+    transform: none !important;
+  }
+}

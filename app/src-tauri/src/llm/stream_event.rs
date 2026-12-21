@@ -4,7 +4,9 @@
 
 use serde::Serialize;
 
-use crate::store::models::{NodeStatus, ToolCallStatus, ToolCallView};
+use crate::store::models::{
+    MessageBlock, NodeStatus, SummaryItem, ToolCallStatus, ToolCallView,
+};
 
 /// 上下文压缩类型；本阶段只定义事件，压缩本身在后续任务接入。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -32,6 +34,33 @@ pub enum ChatStreamEvent {
     ReasoningDelta {
         text: String,
     },
+    /// 单轮多气泡：开始一个新的正文气泡块。
+    #[serde(rename_all = "camelCase")]
+    BlockStarted {
+        block_id: String,
+        created_at: i64,
+    },
+    /// 单轮多气泡：向指定正文气泡块追加流式文本。
+    #[serde(rename_all = "camelCase")]
+    BlockDelta {
+        block_id: String,
+        text: String,
+    },
+    /// 单轮多气泡/功能卡片：追加一个完整块（如待办功能卡片或工具生成的正文气泡）。
+    #[serde(rename_all = "camelCase")]
+    BlockAdded {
+        block: MessageBlock,
+    },
+    /// 动态行为摘要：追加一条新的过程摘要项（进入摘要队列与过程抽屉）。
+    #[serde(rename_all = "camelCase")]
+    SummaryItemAdded {
+        item: SummaryItem,
+    },
+    /// 动态行为摘要：更新已有过程摘要项（例如工具结果返回或正文输出完毕后补全 detail）。
+    #[serde(rename_all = "camelCase")]
+    SummaryItemUpdated {
+        item: SummaryItem,
+    },
     #[serde(rename_all = "camelCase")]
     ToolCallStarted {
         tool_call_id: String,
@@ -42,6 +71,8 @@ pub enum ChatStreamEvent {
     ToolCallReady {
         tool_call_id: String,
         arguments_json: String,
+        #[serde(default)]
+        intent: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     ToolApprovalRequired {
@@ -72,6 +103,10 @@ pub enum ChatStreamEvent {
         /// 与正文分开持久化的思考内容。
         reasoning_content: String,
         tool_calls: Vec<ToolCallView>,
+        #[serde(default)]
+        blocks: Vec<MessageBlock>,
+        #[serde(default)]
+        process_items: Vec<SummaryItem>,
     },
     Error {
         message: String,
@@ -102,6 +137,8 @@ mod tests {
             content: "半截".into(),
             reasoning_content: "想过".into(),
             tool_calls: Vec::new(),
+            blocks: Vec::new(),
+            process_items: Vec::new(),
         })
         .unwrap();
         assert_eq!(done["type"], "done");
@@ -135,6 +172,7 @@ mod tests {
         let ready = serde_json::to_value(ChatStreamEvent::ToolCallReady {
             tool_call_id: "call_1".into(),
             arguments_json: "{\"text\":\"hi\"}".into(),
+            intent: Some("测试回显".into()),
         })
         .unwrap();
         assert_eq!(ready["type"], "toolCallReady");

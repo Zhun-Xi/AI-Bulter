@@ -13,14 +13,22 @@ import {
   stopGeneration as stopGenerationApi,
 } from "@/api/chat_api";
 import { ApiError } from "@/api/transport";
+import {
+  DEFAULT_CHAT_PROCESS_SETTINGS,
+  getChatProcessSettings,
+  saveChatProcessSettings,
+} from "@/api/app_api";
 import type {
   ActiveGeneration,
+  ChatProcessSettings,
   ChatStreamEvent,
   ConversationAttachment,
   ConversationNode,
   ConversationSnapshot,
   ConversationSummary,
+  MessageBlock,
   ModelReasoningEffort,
+  SummaryItem,
   ToolApprovalDecision,
   ToolApprovalRequest,
   ToolCallView,
@@ -67,6 +75,8 @@ export interface ChatState {
   is_loading: boolean;
   /** 后端当前等待用户决策的工具调用；非审批期间为 null。 */
   pending_approval: ToolApprovalRequest | null;
+  /** 聊天过程展示与思考摘要配置。 */
+  process_settings: ChatProcessSettings;
   last_error: string | null;
   /** 最近一次错误的错误码，供 `notConfigured` 等场景分支处理。 */
   last_error_code: string | null;
@@ -75,6 +85,10 @@ export interface ChatState {
   refreshSnapshot: () => Promise<void>;
   /** 一次拉取全部在跑的生成，恢复/清理所有会话的侧栏脉冲。 */
   syncActiveGenerations: () => Promise<void>;
+  /** 读取聊天过程与思考摘要配置。 */
+  refreshProcessSettings: () => Promise<void>;
+  /** 更新聊天过程与思考摘要配置。 */
+  updateProcessSettings: (settings: ChatProcessSettings) => Promise<boolean>;
   clear: () => void;
   /** 返回是否发送成功；失败时调用方负责回填草稿。 */
   sendMessage: (content: string, options?: SendMessageOptions) => Promise<boolean>;
@@ -109,6 +123,9 @@ interface ActiveStream {
   buffer: string;
   /** 思考增量的独立缓冲，避免与正文混在一起。 */
   reasoning_buffer: string;
+  /** 快照到达前的结构化块与过程摘要缓冲。 */
+  buffered_blocks: MessageBlock[];
+  buffered_process_items: SummaryItem[];
 }
 
 /** 以会话 id 键控的在跑流；新会话 started 前用空串占位。 */
@@ -330,6 +347,126 @@ export const useChatStore = create<ChatState>()((set, get) => {
     });
   }
 
+  function mergeBlocks(existing: MessageBlock[], incoming: MessageBlock[]): MessageBlock[] {
+    const next = [...existing];
+    for (const block of incoming) {
+      const idx = next.findIndex((item) => item.id === block.id);
+      if (idx >= 0) {
+        next[idx] = block;
+      } else {
+        next.push(block);
+      }
+    }
+    return next;
+  }
+
+  function mergeProcessItems(existing: SummaryItem[], incoming: SummaryItem[]): SummaryItem[] {
+    const next = [...existing];
+    for (const item of incoming) {
+      const idx = next.findIndex((x) => x.id === item.id);
+      if (idx >= 0) {
+        next[idx] = item;
+      } else {
+        next.push(item);
+      }
+    }
+    return next;
+  }
+
+  function startAssistantBlock(node_id: string, block_id: string, created_at: number): void {
+    const node = get().node_index[node_id];
+    if (!node) {
+      return;
+    }
+    const blocks = node.blocks ?? [];
+    if (blocks.some((item) => item.id === block_id)) {
+      return;
+    }
+    patchAssistantNode(node_id, {
+      blocks: [...blocks, { kind: "text", id: block_id, content: "", createdAt: created_at }],
+      status: "streaming",
+      updatedAt: Date.now(),
+    });
+  }
+
+  function appendAssistantBlockDelta(node_id: string, block_id: string, text: string): void {
+    const node = get().node_index[node_id];
+    if (!node) {
+      return;
+    }
+    const blocks = node.blocks ?? [];
+    const exists = blocks.some((item) => item.id === block_id);
+    const next_blocks: MessageBlock[] = exists
+      ? blocks.map((item) =>
+          item.kind === "text" && item.id === block_id
+            ? { ...item, content: item.content + text }
+            : item,
+        )
+      : [...blocks, { kind: "text", id: block_id, content: text, createdAt: Date.now() }];
+    patchAssistantNode(node_id, {
+      blocks: next_blocks,
+      status: "streaming",
+      updatedAt: Date.now(),
+    });
+  }
+
+  function upsertAssistantBlock(node_id: string, block: MessageBlock): void {
+    const node = get().node_index[node_id];
+    if (!node) {
+      return;
+    }
+    patchAssistantNode(node_id, {
+      blocks: mergeBlocks(node.blocks ?? [], [block]),
+      status: "streaming",
+      updatedAt: Date.now(),
+    });
+  }
+
+  function upsertAssistantProcessItem(node_id: string, item: SummaryItem): void {
+    const node = get().node_index[node_id];
+    if (!node) {
+      return;
+    }
+    patchAssistantNode(node_id, {
+      processItems: mergeProcessItems(node.processItems ?? [], [item]),
+      status: "streaming",
+      updatedAt: Date.now(),
+    });
+  }
+
+  function flushBufferedStreamData(stream: ActiveStream, assistant_node_id: string): void {
+    const buffered = stream.buffer;
+    const buffered_reasoning = stream.reasoning_buffer;
+    const buffered_blocks = stream.buffered_blocks;
+    const buffered_items = stream.buffered_process_items;
+    stream.buffer = "";
+    stream.reasoning_buffer = "";
+    stream.buffered_blocks = [];
+    stream.buffered_process_items = [];
+    if (buffered_reasoning) {
+      appendAssistantReasoning(assistant_node_id, buffered_reasoning);
+    }
+    if (buffered) {
+      appendAssistantText(assistant_node_id, buffered);
+    }
+    if (buffered_blocks.length > 0) {
+      const node = get().node_index[assistant_node_id];
+      if (node) {
+        patchAssistantNode(assistant_node_id, {
+          blocks: mergeBlocks(node.blocks ?? [], buffered_blocks),
+        });
+      }
+    }
+    if (buffered_items.length > 0) {
+      const node = get().node_index[assistant_node_id];
+      if (node) {
+        patchAssistantNode(assistant_node_id, {
+          processItems: mergeProcessItems(node.processItems ?? [], buffered_items),
+        });
+      }
+    }
+  }
+
   async function reloadSnapshot(): Promise<void> {
     const conversation_id = get().conversation_id;
     if (!conversation_id) {
@@ -343,19 +480,16 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       applySnapshot(snapshot);
       const stream = active_streams.get(conversation_id);
-      if (stream?.buffer || stream?.reasoning_buffer) {
-        const buffered = stream.buffer;
-        const buffered_reasoning = stream.reasoning_buffer;
-        stream.buffer = "";
-        stream.reasoning_buffer = "";
+      if (
+        stream &&
+        (stream.buffer ||
+          stream.reasoning_buffer ||
+          stream.buffered_blocks.length > 0 ||
+          stream.buffered_process_items.length > 0)
+      ) {
         const assistant_node_id = stream.assistant_node_id ?? get().assistant_node_id;
         if (assistant_node_id) {
-          if (buffered_reasoning) {
-            appendAssistantReasoning(assistant_node_id, buffered_reasoning);
-          }
-          if (buffered) {
-            appendAssistantText(assistant_node_id, buffered);
-          }
+          flushBufferedStreamData(stream, assistant_node_id);
         }
       }
       // 后端快照是「是否仍在生成」的唯一真相：断连标记据此增删。
@@ -393,6 +527,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       stream.buffer = "";
       stream.reasoning_buffer = "";
+      stream.buffered_blocks = [];
+      stream.buffered_process_items = [];
       set({
         conversation_id: event.conversationId,
         assistant_node_id: event.assistantNodeId,
@@ -426,6 +562,57 @@ export const useChatStore = create<ChatState>()((set, get) => {
         appendAssistantReasoning(assistant_node_id, event.text);
         break;
       }
+      case "blockStarted": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id || !get().node_index[assistant_node_id]) {
+          stream.buffered_blocks = mergeBlocks(stream.buffered_blocks, [
+            { kind: "text", id: event.blockId, content: "", createdAt: event.createdAt },
+          ]);
+          return;
+        }
+        startAssistantBlock(assistant_node_id, event.blockId, event.createdAt);
+        break;
+      }
+      case "blockDelta": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id || !get().node_index[assistant_node_id]) {
+          const exists = stream.buffered_blocks.some((item) => item.id === event.blockId);
+          stream.buffered_blocks = exists
+            ? stream.buffered_blocks.map((item) =>
+                item.kind === "text" && item.id === event.blockId
+                  ? { ...item, content: item.content + event.text }
+                  : item,
+              )
+            : [
+                ...stream.buffered_blocks,
+                { kind: "text", id: event.blockId, content: event.text, createdAt: Date.now() },
+              ];
+          return;
+        }
+        appendAssistantBlockDelta(assistant_node_id, event.blockId, event.text);
+        break;
+      }
+      case "blockAdded": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id || !get().node_index[assistant_node_id]) {
+          stream.buffered_blocks = mergeBlocks(stream.buffered_blocks, [event.block]);
+          return;
+        }
+        upsertAssistantBlock(assistant_node_id, event.block);
+        break;
+      }
+      case "summaryItemAdded":
+      case "summaryItemUpdated": {
+        const assistant_node_id = get().assistant_node_id;
+        if (!assistant_node_id || !get().node_index[assistant_node_id]) {
+          stream.buffered_process_items = mergeProcessItems(stream.buffered_process_items, [
+            event.item,
+          ]);
+          return;
+        }
+        upsertAssistantProcessItem(assistant_node_id, event.item);
+        break;
+      }
       case "toolCallStarted": {
         const assistant_node_id = get().assistant_node_id;
         if (!assistant_node_id) {
@@ -447,6 +634,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
         patchToolCall(assistant_node_id, event.toolCallId, {
           argumentsJson: event.argumentsJson,
+          ...(event.intent !== undefined ? { intent: event.intent } : {}),
         });
         break;
       }
@@ -511,6 +699,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
             reasoningContent: event.reasoningContent,
             status: event.status,
             toolCalls: event.toolCalls,
+            ...(event.blocks ? { blocks: event.blocks } : {}),
+            ...(event.processItems ? { processItems: event.processItems } : {}),
             updatedAt: Date.now(),
           });
         }
@@ -547,6 +737,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     active_generation_ids: [],
     is_loading: false,
     pending_approval: null,
+    process_settings: DEFAULT_CHAT_PROCESS_SETTINGS,
     last_error: null,
     last_error_code: null,
 
@@ -560,6 +751,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (stream) {
         stream.buffer = "";
         stream.reasoning_buffer = "";
+        stream.buffered_blocks = [];
+        stream.buffered_process_items = [];
       }
       const detached = detached_streams.get(conversation_id);
       set({
@@ -604,17 +797,14 @@ export const useChatStore = create<ChatState>()((set, get) => {
             request_id: stream_after.request_id,
             assistant_node_id,
           });
-          if (assistant_node_id && (stream_after.buffer || stream_after.reasoning_buffer)) {
-            const buffered = stream_after.buffer;
-            const buffered_reasoning = stream_after.reasoning_buffer;
-            stream_after.buffer = "";
-            stream_after.reasoning_buffer = "";
-            if (buffered_reasoning) {
-              appendAssistantReasoning(assistant_node_id, buffered_reasoning);
-            }
-            if (buffered) {
-              appendAssistantText(assistant_node_id, buffered);
-            }
+          if (
+            assistant_node_id &&
+            (stream_after.buffer ||
+              stream_after.reasoning_buffer ||
+              stream_after.buffered_blocks.length > 0 ||
+              stream_after.buffered_process_items.length > 0)
+          ) {
+            flushBufferedStreamData(stream_after, assistant_node_id);
           }
         } else {
           // 以快照为唯一判据：activeRequestId 为空时必须无条件清掉断连标记并重算脉冲，
@@ -635,6 +825,26 @@ export const useChatStore = create<ChatState>()((set, get) => {
 
     refreshSnapshot: async () => {
       await reloadSnapshot();
+    },
+
+    refreshProcessSettings: async () => {
+      try {
+        const settings = await getChatProcessSettings();
+        set({ process_settings: settings });
+      } catch {
+        // 读取失败沿用默认配置，不阻塞对话。
+      }
+    },
+
+    updateProcessSettings: async (settings) => {
+      try {
+        const saved = await saveChatProcessSettings(settings);
+        set({ process_settings: saved });
+        return true;
+      } catch (error) {
+        reportError(error, "保存过程展示配置失败");
+        return false;
+      }
     },
 
     syncActiveGenerations: async () => {
@@ -713,6 +923,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
         assistant_node_id: null,
         buffer: "",
         reasoning_buffer: "",
+        buffered_blocks: [],
+        buffered_process_items: [],
       };
       active_streams.set(key, stream);
       syncStreamState();
@@ -825,6 +1037,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
         assistant_node_id: null,
         buffer: "",
         reasoning_buffer: "",
+        buffered_blocks: [],
+        buffered_process_items: [],
       };
       active_streams.set(conversation_id, stream);
       syncStreamState();

@@ -1,16 +1,74 @@
+import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
+import type { ChatProcessSettings } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { useTheme } from "@/theme/theme_provider";
 import { THEMES, type ThemeId } from "@/theme/themes";
+import { useAppStore } from "@/stores/app_store";
+import { useChatStore } from "@/stores/chat_store";
+import { useModelConfigStore } from "@/stores/model_config_store";
+import { Button } from "@/ui/primitives/button";
+import { TextInput } from "@/ui/primitives/input";
+import { SelectDropdown } from "@/ui/primitives/select";
 import { GroupCard, GroupLabel } from "@/ui/primitives/surface";
+import { Switch } from "@/ui/primitives/switch";
 import { SettingsDetailLayout } from "./settings_page";
 
-/** 外观设置：三套主题的预览卡，选中即切换（全端生效）。 */
+const FOLLOW_CHAT_MODEL = "__follow__";
+
+/** 外观与聊天过程展示设置。 */
 export function AppearancePage() {
   const { theme, setTheme } = useTheme();
+  const pushToast = useAppStore((state) => state.pushToast);
+  const process_settings = useChatStore((state) => state.process_settings);
+  const refreshProcessSettings = useChatStore((state) => state.refreshProcessSettings);
+  const updateProcessSettings = useChatStore((state) => state.updateProcessSettings);
+  const configs = useModelConfigStore((state) => state.configs);
+  const refreshConfigs = useModelConfigStore((state) => state.refresh);
+
+  const [draft, setDraft] = useState<ChatProcessSettings>(process_settings);
+  const [is_saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    void refreshProcessSettings();
+    if (configs.length === 0) {
+      void refreshConfigs();
+    }
+  }, [refreshProcessSettings, configs.length, refreshConfigs]);
+
+  useEffect(() => {
+    setDraft(process_settings);
+  }, [process_settings]);
+
+  const model_options = [
+    { value: FOLLOW_CHAT_MODEL, label: "跟随当前对话模型" },
+    ...configs.flatMap((config) =>
+      config.models.map((model_id) => ({
+        value: `${config.id}::${model_id}`,
+        label: `${config.name} · ${model_id}`,
+      })),
+    ),
+  ];
+
+  const selected_summary_model =
+    draft.summaryModelConfigId && draft.summaryModel
+      ? `${draft.summaryModelConfigId}::${draft.summaryModel}`
+      : FOLLOW_CHAT_MODEL;
+
+  async function handleSaveProcessSettings(): Promise<void> {
+    if (is_saving) {
+      return;
+    }
+    setSaving(true);
+    const ok = await updateProcessSettings(draft);
+    setSaving(false);
+    if (ok) {
+      pushToast("已保存过程展示与摘要配置");
+    }
+  }
 
   return (
-    <SettingsDetailLayout title="外观" description="切换应用的主题配色，手机与电脑同步生效。">
+    <SettingsDetailLayout title="外观" description="切换主题配色，并配置聊天过程摘要与思考摘要参数。">
       <section className="flex flex-col gap-2">
         <GroupLabel>主题</GroupLabel>
         <GroupCard className="p-3">
@@ -31,10 +89,129 @@ export function AppearancePage() {
       </section>
 
       <section className="flex flex-col gap-2">
+        <GroupLabel>过程展示与思考摘要</GroupLabel>
+        <GroupCard className="flex flex-col gap-4 px-4 py-3.5">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[13px] font-medium text-fg">思考摘要模型</label>
+            <SelectDropdown
+              aria_label="思考摘要模型"
+              value={selected_summary_model}
+              options={model_options}
+              onChange={(value: string) => {
+                if (value === FOLLOW_CHAT_MODEL) {
+                  setDraft((prev) => ({
+                    ...prev,
+                    summaryModelConfigId: null,
+                    summaryModel: null,
+                  }));
+                  return;
+                }
+                const sep = value.indexOf("::");
+                if (sep > 0) {
+                  setDraft((prev) => ({
+                    ...prev,
+                    summaryModelConfigId: value.slice(0, sep),
+                    summaryModel: value.slice(sep + 2),
+                  }));
+                }
+              }}
+            />
+            <p className="text-[12px] text-muted">
+              用于异步提炼 AI 思考过程的一句话进度摘要；未单独指定时沿用当前对话模型。
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-[12.5px] font-medium text-fg">思考摘要间隔（秒）</span>
+              <TextInput
+                type="number"
+                min={2}
+                max={60}
+                value={String(Math.round(draft.thinkingSummaryIntervalMs / 1000))}
+                onChange={(event) => {
+                  const sec = Number(event.target.value);
+                  if (Number.isFinite(sec)) {
+                    setDraft((prev) => ({
+                      ...prev,
+                      thinkingSummaryIntervalMs: Math.round(sec * 1000),
+                    }));
+                  }
+                }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12.5px] font-medium text-fg">思考采样窗口（秒）</span>
+              <TextInput
+                type="number"
+                min={1}
+                max={60}
+                value={String(Math.round(draft.thinkingSummaryWindowMs / 1000))}
+                onChange={(event) => {
+                  const sec = Number(event.target.value);
+                  if (Number.isFinite(sec)) {
+                    setDraft((prev) => ({
+                      ...prev,
+                      thinkingSummaryWindowMs: Math.round(sec * 1000),
+                    }));
+                  }
+                }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12.5px] font-medium text-fg">摘要最短展示（秒）</span>
+              <TextInput
+                type="number"
+                min={1}
+                max={15}
+                value={String(Math.round(draft.minSummaryShowMs / 1000))}
+                onChange={(event) => {
+                  const sec = Number(event.target.value);
+                  if (Number.isFinite(sec)) {
+                    setDraft((prev) => ({
+                      ...prev,
+                      minSummaryShowMs: Math.round(sec * 1000),
+                    }));
+                  }
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="min-w-0 flex-1">
+              <p className="text-[13.5px] font-medium text-fg">本轮结束后立即隐藏摘要行</p>
+              <p className="text-[12px] text-muted">
+                关闭后若最后一条摘要未展示满最短时长，会等播满后再隐藏并归档。
+              </p>
+            </div>
+            <Switch
+              checked={draft.hideSummaryImmediatelyOnRoundEnd}
+              onCheckedChange={(checked) =>
+                setDraft((prev) => ({ ...prev, hideSummaryImmediatelyOnRoundEnd: checked }))
+              }
+              aria-label="本轮结束后立即隐藏摘要行"
+            />
+          </div>
+
+          <div className="flex justify-end border-t border-line pt-3">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={is_saving}
+              onClick={() => void handleSaveProcessSettings()}
+            >
+              {is_saving ? "保存中…" : "保存配置"}
+            </Button>
+          </div>
+        </GroupCard>
+      </section>
+
+      <section className="flex flex-col gap-2">
         <GroupLabel>说明</GroupLabel>
         <GroupCard className="px-4 py-3">
           <p className="text-[13px] leading-relaxed text-fg-soft">
-            切换主题时界面会做一次交叉淡入。系统开启「减少动态效果」时直接切换，不做过渡。
+            切换主题与动态行为摘要均支持系统的「减少动态效果」设置：开启后自动关闭高光扫过与位移模糊过渡。
           </p>
         </GroupCard>
       </section>

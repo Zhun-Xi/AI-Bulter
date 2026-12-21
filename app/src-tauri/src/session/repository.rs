@@ -5,7 +5,9 @@
 
 use crate::error::AppResult;
 use crate::store::db::Database;
-use crate::store::models::{ConversationNode, ConversationSnapshot, ConversationSummary};
+use crate::store::models::{
+    ConversationNode, ConversationSnapshot, ConversationSummary, MessageBlock, SummaryItem,
+};
 use crate::store::{conversation_store, node_store};
 
 use super::temp_session_store::{TempSessionStore, to_snapshot};
@@ -39,12 +41,15 @@ pub trait ConversationRepo: Send + Sync {
     fn save_node(&self, conversation_id: &str, node: &ConversationNode) -> AppResult<()>;
 
     /// 流式过程中节流写入已生成内容；不改变节点状态，节点已结束时静默忽略。
+    #[allow(clippy::too_many_arguments)]
     fn update_streaming_node_content(
         &self,
         conversation_id: &str,
         node_id: &str,
         content: &str,
         reasoning_content: &str,
+        blocks: &[MessageBlock],
+        process_items: &[SummaryItem],
     ) -> AppResult<()>;
 
     fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()>;
@@ -156,6 +161,8 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
         node_id: &str,
         content: &str,
         reasoning_content: &str,
+        blocks: &[MessageBlock],
+        process_items: &[SummaryItem],
     ) -> AppResult<()> {
         self.db.with_conn(|conn| {
             node_store::update_streaming_node_content(
@@ -164,6 +171,8 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
                 node_id,
                 content,
                 reasoning_content,
+                blocks,
+                process_items,
             )
         })
     }
@@ -246,12 +255,16 @@ impl ConversationRepo for TempConversationRepo<'_> {
         node_id: &str,
         content: &str,
         reasoning_content: &str,
+        blocks: &[MessageBlock],
+        process_items: &[SummaryItem],
     ) -> AppResult<()> {
         self.store.update_streaming_node_content(
             conversation_id,
             node_id,
             content,
             reasoning_content,
+            blocks,
+            process_items,
         )
     }
 

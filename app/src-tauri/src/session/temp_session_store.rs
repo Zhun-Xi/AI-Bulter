@@ -5,7 +5,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::error::{AppError, AppResult};
 use crate::store::models::{
-    ConversationNode, ConversationSnapshot, ConversationSummary, NodeStatus, shorten_preview,
+    ConversationNode, ConversationSnapshot, ConversationSummary, MessageBlock, NodeStatus,
+    SummaryItem, shorten_preview,
 };
 
 use super::{DEFAULT_CONVERSATION_TITLE, TEMP_ID_PREFIX, now_millis};
@@ -260,12 +261,15 @@ impl TempSessionStore {
     }
 
     /// 流式过程中节流写入已生成内容；节点已结束时静默忽略。
+    #[allow(clippy::too_many_arguments)]
     pub fn update_streaming_node_content(
         &self,
         conversation_id: &str,
         node_id: &str,
         content: &str,
         reasoning_content: &str,
+        blocks: &[MessageBlock],
+        process_items: &[SummaryItem],
     ) -> AppResult<()> {
         self.update_session(conversation_id, |session| {
             if let Some(node) = session.nodes.iter_mut().find(|node| node.id == node_id)
@@ -273,6 +277,8 @@ impl TempSessionStore {
             {
                 node.content = content.to_string();
                 node.reasoning_content = reasoning_content.to_string();
+                node.blocks = blocks.to_vec();
+                node.process_items = process_items.to_vec();
                 node.updated_at = now_millis();
                 refresh_summary(session);
             }

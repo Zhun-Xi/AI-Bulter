@@ -125,6 +125,9 @@ pub struct ToolCallView {
     pub model_name: String,
     #[serde(default)]
     pub arguments_json: String,
+    /// 工具调用意图（AI 填写的一句话说明，用于摘要行与过程抽屉）。
+    #[serde(default)]
+    pub intent: Option<String>,
     #[serde(default)]
     pub status: ToolCallStatus,
     #[serde(default)]
@@ -215,6 +218,179 @@ fn default_attachment_kind() -> String {
     "text".to_string()
 }
 
+/// 过程摘要行为分类；用于默认图标映射与抽屉分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BehaviorType {
+    #[serde(rename = "思考")]
+    Thinking,
+    #[serde(rename = "读与写")]
+    ReadWrite,
+    #[serde(rename = "用其他工具")]
+    OtherTool,
+    #[serde(rename = "使用连接器")]
+    Connector,
+    #[serde(rename = "输出文本")]
+    OutputText,
+}
+
+/// 过程摘要条目来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SummarySource {
+    #[serde(rename = "toolCalling")]
+    ToolCalling,
+    #[serde(rename = "assistant_text")]
+    AssistantText,
+    #[serde(rename = "thinking_summary")]
+    ThinkingSummary,
+}
+
+/// 过程抽屉内工具调用详情状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessToolStatus {
+    Running,
+    AwaitingApproval,
+    Success,
+    Failed,
+    Canceled,
+    Killed,
+}
+
+impl From<ToolCallStatus> for ProcessToolStatus {
+    fn from(status: ToolCallStatus) -> Self {
+        match status {
+            ToolCallStatus::Running => ProcessToolStatus::Running,
+            ToolCallStatus::AwaitingApproval => ProcessToolStatus::AwaitingApproval,
+            ToolCallStatus::Success => ProcessToolStatus::Success,
+            ToolCallStatus::Error => ProcessToolStatus::Failed,
+            ToolCallStatus::Denied | ToolCallStatus::Cancelled => ProcessToolStatus::Canceled,
+        }
+    }
+}
+
+/// 过程抽屉内展开的工具调用详情。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessToolCallDetail {
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub intent: Option<String>,
+    #[serde(default)]
+    pub args: Option<serde_json::Value>,
+    #[serde(default)]
+    pub result: Option<serde_json::Value>,
+    #[serde(default)]
+    pub status: Option<ProcessToolStatus>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+/// 过程摘要条目的可展开详情（thinking 原文 / 正文输出 / 工具参数结果）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryItemDetail {
+    #[serde(default)]
+    pub thinking: Option<String>,
+    #[serde(default)]
+    pub main_content: Option<String>,
+    #[serde(default)]
+    pub tool_calling: Option<ProcessToolCallDetail>,
+}
+
+/// 单条行为摘要项：同时用于主对话区动态摘要行与“查看过程”抽屉折叠项。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryItem {
+    pub id: String,
+    pub round_id: String,
+    pub text: String,
+    pub behavior: BehaviorType,
+    #[serde(default)]
+    pub intent: Option<String>,
+    /// 自定义图标标识；为空时由前端按 `behavior` 取默认图标。
+    #[serde(default)]
+    pub icon: Option<String>,
+    pub source: SummarySource,
+    #[serde(default)]
+    pub detail: Option<SummaryItemDetail>,
+    pub created_at: i64,
+}
+
+/// 助手单轮输出的结构化消息块：支持单轮多正文气泡与 AI 指定 item id 的功能卡片。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MessageBlock {
+    #[serde(rename_all = "camelCase")]
+    Text {
+        id: String,
+        content: String,
+        created_at: i64,
+    },
+    #[serde(rename_all = "camelCase")]
+    FeatureCard {
+        id: String,
+        /// 卡片类型：`schedule`（待办/日程）或 `memory`（记忆）。
+        card_type: String,
+        #[serde(default)]
+        title: Option<String>,
+        item_ids: Vec<String>,
+        created_at: i64,
+    },
+}
+
+/// 聊天过程展示与 thinking 摘要 side_task 的持久化配置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatProcessSettings {
+    /// 思考摘要使用的模型配置 id；为空时沿用当前对话模型配置。
+    #[serde(default)]
+    pub summary_model_config_id: Option<String>,
+    /// 思考摘要使用的具体模型名；为空时沿用当前对话模型。
+    #[serde(default)]
+    pub summary_model: Option<String>,
+    /// thinking 摘要触发间隔（毫秒），默认 10000ms（10s）。
+    #[serde(default = "default_thinking_summary_interval_ms")]
+    pub thinking_summary_interval_ms: u64,
+    /// thinking 摘要采样窗口（毫秒），默认 6000ms（6s）。
+    #[serde(default = "default_thinking_summary_window_ms")]
+    pub thinking_summary_window_ms: u64,
+    /// 动态摘要行单条最短展示时长（毫秒），默认 3000ms（3s）。
+    #[serde(default = "default_min_summary_show_ms")]
+    pub min_summary_show_ms: u64,
+    /// 本轮结束时若当前摘要未满 3s，是否立即隐藏并归档（默认 true）。
+    #[serde(default = "default_true")]
+    pub hide_summary_immediately_on_round_end: bool,
+}
+
+fn default_thinking_summary_interval_ms() -> u64 {
+    10_000
+}
+
+fn default_thinking_summary_window_ms() -> u64 {
+    6_000
+}
+
+fn default_min_summary_show_ms() -> u64 {
+    3_000
+}
+
+impl Default for ChatProcessSettings {
+    fn default() -> Self {
+        Self {
+            summary_model_config_id: None,
+            summary_model: None,
+            thinking_summary_interval_ms: default_thinking_summary_interval_ms(),
+            thinking_summary_window_ms: default_thinking_summary_window_ms(),
+            min_summary_show_ms: default_min_summary_show_ms(),
+            hide_summary_immediately_on_round_end: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationNode {
@@ -230,6 +406,12 @@ pub struct ConversationNode {
     pub origin: NodeOrigin,
     pub copied_from_node_id: Option<String>,
     pub tool_calls: Vec<ToolCallView>,
+    /// 助手单轮输出的结构化消息块（多正文气泡 + 功能卡片）；旧数据为空数组。
+    #[serde(default)]
+    pub blocks: Vec<MessageBlock>,
+    /// 本轮过程摘要项归档（思考摘要、工具调用、输出文本），供“查看过程”抽屉展示。
+    #[serde(default)]
+    pub process_items: Vec<SummaryItem>,
     /// 用户消息携带的文件提取文本；其他角色恒为空。
     #[serde(default)]
     pub attachments: Vec<ConversationAttachment>,
@@ -491,6 +673,8 @@ mod tests {
             origin: NodeOrigin::EditedCopy,
             copied_from_node_id: Some("n0".into()),
             tool_calls: vec![],
+            blocks: vec![],
+            process_items: vec![],
             attachments: vec![],
             error_message: None,
             generation_meta: serde_json::json!({}),
@@ -579,6 +763,7 @@ mod tests {
             tool_name: "echo".into(),
             model_name: "builtin-echo__echo".into(),
             arguments_json: "{}".into(),
+            intent: Some("测试回显".into()),
             status: ToolCallStatus::AwaitingApproval,
             result_preview: None,
             error_message: None,

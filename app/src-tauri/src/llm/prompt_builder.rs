@@ -29,8 +29,10 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = "你是 AI-Bulter，一个服务于单�
 const TOOL_USAGE_PROMPT: &str = "工具使用约定：\
 先判断当前问题是否真的需要调用工具，能直接回答就不要调用；\
 调用工具时参数必须是合法 JSON，字段名与类型要符合工具定义；\
+每次调用工具时务必填写简短自然的中文 intent 字段（说明正在做什么，如「正在查看今天的待办事项」）；\
 不要臆造工具结果，也不要假装已经调用过工具；\
 工具返回错误时据实说明，不要编造成功的输出；\
+单轮回答支持自然分成多条简短正文气泡：在调用工具前可先发一句简短过渡话语，查到需要展示给用户的待办/日程或记忆条目时可调用 show_cards 传入真实 itemIds 渲染功能卡片，然后再给出后续建议；\
 正文里声称要操作 N 个对象（删除、修改、完成等）时，必须实际产生 N 个对应工具调用；\
 无法或没有产生某个调用时，不要把它写进「准备执行」的清单，改在结果说明里讲清未执行的原因；\
 如果部分工具调用被拒绝或失败，必须逐个说明哪些已完成、哪些没有，不能让用户以为全部成功。";
@@ -120,10 +122,16 @@ pub fn build_request_messages_with_capability(
             let protocol_messages = protocol_messages_of(node);
             if !protocol_messages.is_empty() {
                 messages.extend(protocol_messages);
-                if !node.content.trim().is_empty() {
+                // 若节点存在多气泡拼接，历史回放优先使用最后一轮的 final_content，避免重复前面的中间气泡。
+                let trailing_content = node
+                    .generation_meta
+                    .get("final_content")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(node.content.as_str());
+                if !trailing_content.trim().is_empty() {
                     messages.push(ChatMessage {
                         role: ChatRole::Assistant,
-                        content: Some(node.content.clone()),
+                        content: Some(trailing_content.to_string()),
                         media: Vec::new(),
                         tool_calls: None,
                         tool_call_id: None,
@@ -337,6 +345,8 @@ mod tests {
             origin: NodeOrigin::Generated,
             copied_from_node_id: None,
             tool_calls: vec![],
+            blocks: vec![],
+            process_items: vec![],
             attachments: vec![],
             error_message: None,
             generation_meta: serde_json::json!({}),

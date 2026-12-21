@@ -27,6 +27,8 @@ export interface ToolCallView {
   /** 发给模型的规范化工具名。 */
   modelName: string;
   argumentsJson: string;
+  /** AI 填写的本次工具调用意图说明，用于摘要行与过程抽屉。 */
+  intent?: string | null;
   status: ToolCallStatus;
   resultPreview: string | null;
   errorMessage: string | null;
@@ -106,6 +108,81 @@ export interface DocumentPickResult {
   failures: { name: string; message: string }[];
 }
 
+/** 过程摘要行为分类，用于默认图标映射与抽屉分类。 */
+export type BehaviorType = "思考" | "读与写" | "用其他工具" | "使用连接器" | "输出文本";
+
+/** 过程摘要条目来源。 */
+export type SummarySource = "toolCalling" | "assistant_text" | "thinking_summary";
+
+/** 过程抽屉内工具调用详情状态。 */
+export type ProcessToolStatus =
+  | "running"
+  | "awaiting_approval"
+  | "success"
+  | "failed"
+  | "canceled"
+  | "killed";
+
+/** 过程抽屉内展开的工具调用详情。 */
+export interface ProcessToolCallDetail {
+  toolCallId?: string | null;
+  name: string;
+  serverId?: string | null;
+  intent?: string | null;
+  args?: unknown;
+  result?: unknown;
+  status?: ProcessToolStatus;
+  errorMessage?: string | null;
+}
+
+/** 过程摘要条目的可展开详情。 */
+export interface SummaryItemDetail {
+  thinking?: string | null;
+  mainContent?: string | null;
+  toolCalling?: ProcessToolCallDetail | null;
+}
+
+/** 单条行为摘要项：同时用于主对话区动态摘要行与“查看过程”抽屉折叠项。 */
+export interface SummaryItem {
+  id: string;
+  roundId: string;
+  text: string;
+  behavior: BehaviorType;
+  intent?: string | null;
+  /** 自定义图标标识；缺省按 behavior 取默认图标。 */
+  icon?: string | null;
+  source: SummarySource;
+  detail?: SummaryItemDetail | null;
+  createdAt: number;
+}
+
+/** 助手单轮输出的结构化消息块：支持单轮多正文气泡与 AI 指定 item id 的功能卡片。 */
+export type MessageBlock =
+  | {
+      kind: "text";
+      id: string;
+      content: string;
+      createdAt: number;
+    }
+  | {
+      kind: "feature_card";
+      id: string;
+      cardType: "schedule" | "memory" | (string & {});
+      title?: string | null;
+      itemIds: string[];
+      createdAt: number;
+    };
+
+/** 聊天过程展示与思考摘要配置。 */
+export interface ChatProcessSettings {
+  summaryModelConfigId: string | null;
+  summaryModel: string | null;
+  thinkingSummaryIntervalMs: number;
+  thinkingSummaryWindowMs: number;
+  minSummaryShowMs: number;
+  hideSummaryImmediatelyOnRoundEnd: boolean;
+}
+
 export interface ConversationNode {
   id: string;
   conversationId: string;
@@ -120,6 +197,10 @@ export interface ConversationNode {
   origin: NodeOrigin;
   copiedFromNodeId: string | null;
   toolCalls: ToolCallView[];
+  /** 助手单轮输出的结构化消息块（多正文气泡 + 功能卡片）；旧数据为空数组。 */
+  blocks?: MessageBlock[];
+  /** 本轮过程摘要项归档；旧数据为空数组。 */
+  processItems?: SummaryItem[];
   /** 用户消息携带的附件；其他角色为空。 */
   attachments: ConversationAttachment[];
   createdAt: number;
@@ -324,13 +405,23 @@ export type ChatStreamEvent =
     }
   | { type: "delta"; text: string }
   | { type: "reasoningDelta"; text: string }
+  | { type: "blockStarted"; blockId: string; createdAt: number }
+  | { type: "blockDelta"; blockId: string; text: string }
+  | { type: "blockAdded"; block: MessageBlock }
+  | { type: "summaryItemAdded"; item: SummaryItem }
+  | { type: "summaryItemUpdated"; item: SummaryItem }
   | {
       type: "toolCallStarted";
       toolCallId: string;
       serverId: string;
       toolName: string;
     }
-  | { type: "toolCallReady"; toolCallId: string; argumentsJson: string }
+  | {
+      type: "toolCallReady";
+      toolCallId: string;
+      argumentsJson: string;
+      intent?: string | null;
+    }
   | {
       type: "toolApprovalRequired";
       toolCallId: string;
@@ -354,6 +445,8 @@ export type ChatStreamEvent =
       content: string;
       reasoningContent: string;
       toolCalls: ToolCallView[];
+      blocks?: MessageBlock[];
+      processItems?: SummaryItem[];
     }
   | { type: "error"; message: string };
 
