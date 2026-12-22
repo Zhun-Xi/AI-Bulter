@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 16;
+pub const LATEST_SCHEMA_VERSION: i32 = 17;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -58,6 +58,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (
         16,
         include_str!("../../migrations/0016_model_metadata_dialect.sql"),
+    ),
+    (
+        17,
+        include_str!("../../migrations/0017_mcp_server_identity.sql"),
     ),
 ];
 

@@ -28,6 +28,8 @@ pub enum ToolApprovalDecision {
 struct PendingApproval {
     request: ToolApprovalRequest,
     model_name: String,
+    /// 该工具的审批声明；命令层据此判断能否落长期「始终允许」规则。
+    approval_spec: crate::tools::ToolApprovalSpec,
     decision_sender: oneshot::Sender<ToolApprovalDecision>,
 }
 
@@ -52,6 +54,7 @@ impl ApprovalRegistry {
         &self,
         request: ToolApprovalRequest,
         model_name: String,
+        approval_spec: crate::tools::ToolApprovalSpec,
         timeout: Duration,
         cancel: CancellationToken,
     ) -> ToolApprovalDecision {
@@ -62,6 +65,7 @@ impl ApprovalRegistry {
             PendingApproval {
                 request,
                 model_name,
+                approval_spec,
                 decision_sender,
             },
         );
@@ -109,6 +113,21 @@ impl ApprovalRegistry {
             .pending
             .get(&(request_id.to_string(), tool_call_id.to_string()))
             .map(|pending| pending.model_name.clone())
+    }
+
+    /// 待审批工具的审批声明；命令层据此决定能否落长期规则。
+    ///
+    /// 窗口期与 `find_model_name` 相同：用户只在卡片可见时提交决策，
+    /// 此时登记一定还在。
+    pub fn find_approval_spec(
+        &self,
+        request_id: &str,
+        tool_call_id: &str,
+    ) -> Option<crate::tools::ToolApprovalSpec> {
+        self.lock_inner()
+            .pending
+            .get(&(request_id.to_string(), tool_call_id.to_string()))
+            .map(|pending| pending.approval_spec)
     }
 
     /// 供会话快照恢复待审批卡片。
@@ -196,7 +215,7 @@ mod tests {
         let registry = Arc::clone(registry);
         tokio::spawn(async move {
             registry
-                .wait_for_decision(request, "model-a".to_string(), timeout, cancel)
+                .wait_for_decision(request, "model-a".to_string(), crate::tools::ToolApprovalSpec::ASK, timeout, cancel)
                 .await
         })
     }
@@ -279,6 +298,7 @@ mod tests {
             .wait_for_decision(
                 sample_request("req-1", "call-1"),
                 "model-a".to_string(),
+                crate::tools::ToolApprovalSpec::ASK,
                 Duration::from_millis(10),
                 CancellationToken::new(),
             )

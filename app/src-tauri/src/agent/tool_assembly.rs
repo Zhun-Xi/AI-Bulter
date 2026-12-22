@@ -1,16 +1,19 @@
-//! 工具注册表组装：已启用的 MCP 服务器 + 内置工具。
+//! 工具注册表组装：把「数据库里启用了什么」翻译成「本轮有哪些工具定义」。
+//!
+//! 组装是纯函数式的：每轮重建，不做缓存，因此不需要任何失效机制
+//! （抄 Codex 每步 `build_tool_router` 的思路，粒度放宽到每轮用户消息）。
 //!
 //! 单个服务器失败只记日志并跳过，聊天不被阻塞。
 
 use crate::AppState;
-use crate::mcp::config::{McpToolInfo, loose_tool_parameters_schema};
+use crate::mcp::config::{ToolLoading, parse_transport_json};
 use crate::store::mcp_store::{self, McpServerRow};
-use crate::tools::definitions::{ToolDefinition, ToolSource, build_builtin_echo_definition};
-use crate::tools::{naming, registry::ToolRegistry};
+use crate::tools::ToolRegistry;
+use crate::tools::builtin;
+use crate::tools::definition::{BuiltinProvider, ToolDefinition, ToolExposure, ToolOrigin};
+use crate::tools::external;
 
-/// 内置 Echo 的服务器 id，与迁移预置条目保持一致。
-const BUILTIN_ECHO_SERVER_ID: &str = "builtin-echo";
-
+/// 组装本轮的工具注册表。
 pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
     let rows = match state
         .db
@@ -23,28 +26,33 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
         }
     };
 
-    let mut definitions = Vec::new();
-    let mut builtin_echo_enabled = false;
+    let mut definitions: Vec<ToolDefinition> = Vec::new();
+    let mut enabled_builtin: Vec<BuiltinProvider> = Vec::new();
+
     for row in rows.iter().filter(|row| row.enabled) {
-        if row.id == crate::memory::BUILTIN_MEMORY_SERVER_ID {
-            // 内置记忆库使用进程内定义（含精确参数 Schema），不连接 MCP。
-            definitions.extend(crate::memory::builtin_mcp::tool_definitions());
-            continue;
-        }
-        if row.id == crate::schedule::BUILTIN_SCHEDULE_SERVER_ID {
-            // 内置日程使用进程内定义（含精确参数 Schema），不连接 MCP。
-            definitions.extend(crate::schedule::builtin_mcp::tool_definitions());
-            continue;
-        }
-        if row.id == BUILTIN_ECHO_SERVER_ID {
-            // 内置 Echo 使用进程内定义（含精确参数 Schema），不走 MCP 目录。
-            builtin_echo_enabled = true;
-            continue;
-        }
-        match state.mcp.list_tools(row).await {
-            Ok(tools) => {
-                definitions.extend(tools.iter().map(|tool| definition_from_tool(row, tool)))
+        let transport = match parse_transport_json(&row.transport_json) {
+            Ok(transport) => transport,
+            Err(err) => {
+                tracing::warn!(
+                    server_id = %row.id,
+                    error = %err,
+                    "MCP 传输配置无法解析，跳过该服务器"
+                );
+                continue;
             }
+        };
+
+        // 内置条目：按 provider 取进程内定义，不建立连接。
+        if let Some(provider) = transport.builtin_provider() {
+            if provider.is_toggleable() && !enabled_builtin.contains(&provider) {
+                enabled_builtin.push(provider);
+            }
+            continue;
+        }
+
+        // 外部服务器：拉目录并桥接成定义；单点失败只跳过。
+        match state.mcp.list_tools(row).await {
+            Ok(tools) => definitions.extend(external::definitions_for_server(row, &tools)),
             Err(err) => {
                 tracing::warn!(
                     server_id = %row.id,
@@ -54,40 +62,44 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
             }
         }
     }
-    if builtin_echo_enabled {
-        definitions.push(build_builtin_echo_definition());
+
+    for provider in enabled_builtin {
+        definitions.extend(definitions_of(provider));
     }
 
-    naming::assign_unique_model_names(&mut definitions);
-    ToolRegistry::new(definitions)
+    // UI 与工具检索是产品形态本身，无条件暴露：
+    // - ui 工具让回复能分条、能出卡片；
+    // - tool_search 只在存在按需工具时才有意义，但定义恒在（其曝光由下面的步骤决定）。
+    definitions.extend(builtin::ui::tool_definitions());
+    definitions.extend(builtin::tool_search::tool_definitions());
+
+    let mut registry = ToolRegistry::new(definitions);
+
+    // 没有任何按需工具时，tool_search 自己没有存在的意义，直接隐藏。
+    if !registry.has_deferred() {
+        registry.set_exposure_of_origin(
+            ToolOrigin::Builtin(BuiltinProvider::ToolSearch),
+            ToolExposure::Hidden,
+        );
+    }
+
+    registry
 }
 
-/// 在已启用的 MCP/内置工具基础上追加内置 UI 交互工具（`show_cards` / `send_bubble`）。
-pub async fn build_agent_tool_registry(state: &AppState) -> ToolRegistry {
-    let base = build_tool_registry(state).await;
-    let mut definitions = base.all_definitions().to_vec();
-    definitions.extend(crate::agent::ui_tools::tool_definitions());
-    naming::assign_unique_model_names(&mut definitions);
-    ToolRegistry::new(definitions)
-}
-
-fn definition_from_tool(row: &McpServerRow, tool: &McpToolInfo) -> ToolDefinition {
-    ToolDefinition {
-        server_id: row.id.clone(),
-        tool_name: tool.name.clone(),
-        model_name: naming::build_model_name(&row.id, &tool.name),
-        description: tool.description.clone(),
-        parameters: tool_parameters(tool),
-        source: ToolSource::Mcp,
+/// 某个内置 provider 的全部工具定义。
+fn definitions_of(provider: BuiltinProvider) -> Vec<ToolDefinition> {
+    match provider {
+        BuiltinProvider::Memory => builtin::memory::tool_definitions(),
+        BuiltinProvider::Schedule => builtin::schedule::tool_definitions(),
+        BuiltinProvider::Ui => builtin::ui::tool_definitions(),
+        BuiltinProvider::Echo => builtin::echo::tool_definitions(),
+        BuiltinProvider::ToolSearch => builtin::tool_search::tool_definitions(),
     }
 }
 
-/// 使用服务器上报的参数 Schema；空对象或缺失时回退宽松 Schema。
-fn tool_parameters(tool: &McpToolInfo) -> serde_json::Value {
-    match tool.parameters.as_object() {
-        Some(map) if !map.is_empty() => tool.parameters.clone(),
-        _ => loose_tool_parameters_schema(),
-    }
+/// 一个外部服务器的工具是否应按需加载。
+pub fn server_tool_loading(row: &McpServerRow) -> ToolLoading {
+    row.tool_loading_value()
 }
 
 #[cfg(test)]
@@ -121,148 +133,102 @@ mod tests {
         }
     }
 
-    fn disable_builtin_memory(state: &AppState) {
+    fn set_enabled(state: &AppState, server_id: &str, enabled: bool) {
         state
             .db
-            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-memory", false))
-            .expect("停用内置记忆库失败");
-    }
-
-    fn disable_builtin_schedule(state: &AppState) {
-        state
-            .db
-            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-schedule", false))
-            .expect("停用内置日程失败");
+            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, server_id, enabled))
+            .expect("切换启用状态失败");
     }
 
     #[tokio::test]
-    async fn disabled_builtin_echo_is_not_exposed() {
+    async fn default_registry_has_memory_schedule_and_ui_but_not_echo() {
         let state = test_state();
-        disable_builtin_memory(&state);
-        disable_builtin_schedule(&state);
         let registry = build_tool_registry(&state).await;
-        assert!(registry.is_empty());
-    }
-
-    #[tokio::test]
-    async fn enabled_builtin_echo_uses_process_definition() {
-        let state = test_state();
-        disable_builtin_memory(&state);
-        disable_builtin_schedule(&state);
-        state
-            .db
-            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
-            .expect("启用内置 Echo 失败");
-
-        let registry = build_tool_registry(&state).await;
-        assert_eq!(registry.all_definitions().len(), 1);
-        let definition = registry
-            .find_by_model_name("builtin-echo__echo")
-            .expect("应暴露内置 Echo");
-        assert_eq!(definition.source, ToolSource::Builtin);
-        assert_eq!(
-            definition.parameters["properties"]["text"]["type"],
-            "string"
+        // 记忆 6 + 日程 6 + UI 2 可见；echo 默认停用；tool_search 注册但无按需工具时隐藏。
+        assert_eq!(registry.visible().len(), 14);
+        assert_eq!(registry.len(), 15);
+        assert!(registry.resolve("builtin-memory__search_memory").is_some());
+        assert!(registry.resolve("builtin-schedule__add_schedule").is_some());
+        assert!(registry.resolve("builtin-ui__send_bubble").is_some());
+        assert!(registry.resolve("builtin-echo__echo").is_none());
+        assert!(
+            registry
+                .resolve("builtin-tool-search__tool_search")
+                .expect("定义仍应注册")
+                .exposure
+                .is_direct()
+                == false,
+            "无按需工具时 tool_search 不应暴露"
         );
-        assert_eq!(registry.specs()[0].name, "builtin-echo__echo");
     }
 
     #[tokio::test]
-    async fn builtin_memory_tools_are_registered_by_default() {
+    async fn disabled_memory_removes_its_tools() {
         let state = test_state();
+        set_enabled(&state, "builtin-memory", false);
         let registry = build_tool_registry(&state).await;
-
-        // 内置记忆库 6 个 + 内置日程 6 个，均默认启用。
-        assert_eq!(registry.all_definitions().len(), 12);
-        for tool in [
-            "search_memory",
-            "list_memories",
-            "search_evidence",
-            "add_memory",
-            "update_memory",
-            "delete_memory",
-        ] {
-            let model_name = format!("builtin-memory__{tool}");
-            let definition = registry
-                .find_by_model_name(&model_name)
-                .unwrap_or_else(|| panic!("应暴露 {model_name}"));
-            assert_eq!(definition.source, ToolSource::Builtin);
-            assert_eq!(definition.server_id, "builtin-memory");
-        }
-        for tool in [
-            "search_schedules",
-            "list_schedule_occurrences",
-            "add_schedule",
-            "update_schedule",
-            "set_schedule_status",
-            "delete_schedule",
-        ] {
-            let model_name = format!("builtin-schedule__{tool}");
-            let definition = registry
-                .find_by_model_name(&model_name)
-                .unwrap_or_else(|| panic!("应暴露 {model_name}"));
-            assert_eq!(definition.source, ToolSource::Builtin);
-            assert_eq!(definition.server_id, "builtin-schedule");
-        }
-        assert!(registry
-            .all_definitions()
-            .iter()
-            .all(|definition| definition.parameters["additionalProperties"] == false));
+        assert!(registry.resolve("builtin-memory__search_memory").is_none());
+        assert!(registry.resolve("builtin-schedule__add_schedule").is_some());
     }
 
     #[tokio::test]
-    async fn disabled_builtin_memory_is_not_registered() {
+    async fn enabled_echo_appears() {
         let state = test_state();
-        disable_builtin_memory(&state);
-
+        set_enabled(&state, "builtin-echo", true);
         let registry = build_tool_registry(&state).await;
-        assert!(registry
-            .all_definitions()
-            .iter()
-            .all(|definition| definition.server_id != "builtin-memory"));
-        assert!(registry
-            .find_by_model_name("builtin-memory__search_memory")
-            .is_none());
+        let echo = registry.resolve("builtin-echo__echo").expect("应暴露 echo");
+        assert_eq!(echo.origin, ToolOrigin::Builtin(BuiltinProvider::Echo));
     }
 
-    fn server_row() -> McpServerRow {
-        McpServerRow {
-            id: "srv-remote".into(),
-            name: "远程服务器".into(),
-            transport_json: "{\"kind\":\"http\",\"url\":\"https://example.com/mcp\"}".into(),
-            enabled: true,
-            is_builtin: false,
-            created_at: 1,
-            updated_at: 1,
-        }
+    #[tokio::test]
+    async fn tools_are_ordered_builtin_first() {
+        let state = test_state();
+        set_enabled(&state, "builtin-echo", true);
+        let registry = build_tool_registry(&state).await;
+        let names: Vec<String> = registry
+            .visible()
+            .into_iter()
+            .map(|definition| definition.model_name.clone())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "内置工具应按模型可见名升序");
+        assert!(names.iter().all(|name| name.starts_with("builtin-")));
     }
 
-    fn tool_info(parameters: serde_json::Value) -> McpToolInfo {
-        McpToolInfo {
-            name: "search".into(),
-            description: "搜索".into(),
-            parameters,
-        }
-    }
-
-    #[test]
-    fn external_tool_parameters_are_passed_through() {
-        let parameters = serde_json::json!({
-            "type": "object",
-            "properties": { "query": { "type": "string" } },
-            "required": ["query"],
-            "additionalProperties": false
-        });
-        let definition = definition_from_tool(&server_row(), &tool_info(parameters.clone()));
-
-        assert_eq!(definition.parameters, parameters);
-        assert_eq!(definition.source, ToolSource::Mcp);
-        assert_eq!(definition.tool_name, "search");
-    }
-
-    #[test]
-    fn empty_tool_parameters_fall_back_to_loose_schema() {
-        let definition = definition_from_tool(&server_row(), &tool_info(serde_json::json!({})));
-        assert_eq!(definition.parameters, loose_tool_parameters_schema());
+    #[tokio::test]
+    async fn external_server_without_connection_is_skipped() {
+        // 预置一条指向不可达地址的外部服务器：组装不应失败，只是没有它的工具。
+        let state = test_state();
+        state
+            .db
+            .with_conn(|conn| {
+                mcp_store::insert_mcp_server_row(
+                    conn,
+                    &McpServerRow {
+                        id: "srv-dead".into(),
+                        name: "不可达".into(),
+                        transport_json:
+                            "{\"kind\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\"}".into(),
+                        enabled: true,
+                        is_builtin: false,
+                        created_at: 1,
+                        updated_at: 1,
+                        server_name: Some("dead".into()),
+                        tool_loading: "eager".into(),
+                        tool_timeout_ms: None,
+                        startup_timeout_ms: Some(200),
+                    },
+                )
+            })
+            .expect("插入失败");
+        let registry = build_tool_registry(&state).await;
+        assert!(registry.resolve("builtin-memory__search_memory").is_some());
+        assert!(
+            registry
+                .all_definitions()
+                .into_iter()
+                .all(|definition| definition.origin != ToolOrigin::Mcp)
+        );
     }
 }

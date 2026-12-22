@@ -10,11 +10,9 @@ use crate::mcp::config::McpToolInfo;
 use crate::schedule::service;
 use crate::schedule::{
     format_local_datetime_string, parse_local_datetime_string, today_local_date, ScheduleInput,
-    ScheduleKind, TodoStatus, BUILTIN_SCHEDULE_SERVER_ID,
+    ScheduleKind, TodoStatus,
 };
 use crate::store::db::Database;
-use crate::tools::definitions::{ToolDefinition, ToolSource};
-use crate::tools::naming;
 
 pub const PROVIDER: &str = "schedule";
 
@@ -329,21 +327,6 @@ fn schedule_input_schema(for_create: bool) -> Value {
         "required": required,
         "additionalProperties": false
     })
-}
-
-/// 供工具注册表使用的进程内定义，模型可见名统一加 `builtin-schedule__` 前缀。
-pub fn tool_definitions() -> Vec<ToolDefinition> {
-    tool_infos()
-        .into_iter()
-        .map(|info| ToolDefinition {
-            server_id: BUILTIN_SCHEDULE_SERVER_ID.to_string(),
-            model_name: naming::build_model_name(BUILTIN_SCHEDULE_SERVER_ID, &info.name),
-            tool_name: info.name,
-            description: info.description,
-            parameters: info.parameters,
-            source: ToolSource::Builtin,
-        })
-        .collect()
 }
 
 /// 执行日程工具。参数与业务错误都转成可读字符串，不 panic。
@@ -686,11 +669,8 @@ mod tests {
                 TOOL_DELETE_SCHEDULE,
             ]
         );
-        let definitions = tool_definitions();
+        let definitions = crate::tools::builtin::schedule::tool_definitions();
         assert_eq!(definitions.len(), 6);
-        assert!(definitions
-            .iter()
-            .all(|definition| definition.source == ToolSource::Builtin));
         assert!(definitions
             .iter()
             .any(|definition| definition.model_name == "builtin-schedule__delete_schedule"));

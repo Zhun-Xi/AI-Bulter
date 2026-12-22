@@ -28,35 +28,6 @@ pub const MAX_DETAIL_CHARS: usize = 20_000;
 pub const MAX_SUBTASKS: usize = 50;
 
 // ---------------------------------------------------------------------------
-// 工具分类：供 Agent 循环复用内置记忆库的旁路 / 检索 / 强制审批模式。
-// ---------------------------------------------------------------------------
-
-/// 旁路工具：执行完即可结束本轮，不需要把结果再交给模型。
-pub fn is_side_effect_tool(server_id: &str, tool_name: &str) -> bool {
-    server_id == BUILTIN_SCHEDULE_SERVER_ID
-        && matches!(
-            tool_name,
-            "add_schedule" | "update_schedule" | "set_schedule_status" | "delete_schedule"
-        )
-}
-
-/// 检索工具：模型需要结果才能继续回答，走正常工具循环。
-pub fn is_retrieval_tool(server_id: &str, tool_name: &str) -> bool {
-    server_id == BUILTIN_SCHEDULE_SERVER_ID
-        && matches!(tool_name, "search_schedules" | "list_schedule_occurrences")
-}
-
-/// 强制逐次审批：忽略长期 `allow` 规则。
-pub fn is_force_approval_tool(server_id: &str, tool_name: &str) -> bool {
-    server_id == BUILTIN_SCHEDULE_SERVER_ID && tool_name == "delete_schedule"
-}
-
-/// 模型可见名是否指向删除日程工具（命令层据此跳过长期规则写入）。
-pub fn is_delete_schedule_model_name(model_name: &str) -> bool {
-    model_name == crate::tools::naming::build_model_name(BUILTIN_SCHEDULE_SERVER_ID, "delete_schedule")
-}
-
-// ---------------------------------------------------------------------------
 // 枚举
 // ---------------------------------------------------------------------------
 

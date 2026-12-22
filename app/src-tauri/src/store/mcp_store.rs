@@ -13,10 +13,18 @@ pub struct McpServerRow {
     pub is_builtin: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 模型可见工具名的命名空间；`None` 时回退到 `id`（内置行保持 `None`）。
+    pub server_name: Option<String>,
+    /// `eager` 直接进本轮 tools 段；`on-demand` 只登记为 Deferred。
+    pub tool_loading: String,
+    /// 单次工具调用超时；`None` 沿用代码默认值。
+    pub tool_timeout_ms: Option<i64>,
+    /// 建立连接与首次拉目录的总超时；`None` 沿用代码默认值。
+    pub startup_timeout_ms: Option<i64>,
 }
 
-const SERVER_COLUMNS: &str =
-    "id, name, transport_json, enabled, is_builtin, created_at, updated_at";
+const SERVER_COLUMNS: &str = "id, name, transport_json, enabled, is_builtin, created_at, updated_at, \
+     server_name, tool_loading, tool_timeout_ms, startup_timeout_ms";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<McpServerRow> {
     Ok(McpServerRow {
@@ -27,6 +35,10 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<McpServerRow> {
         is_builtin: row.get::<_, i64>(4)? != 0,
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
+        server_name: row.get(7)?,
+        tool_loading: row.get(8)?,
+        tool_timeout_ms: row.get(9)?,
+        startup_timeout_ms: row.get(10)?,
     })
 }
 
@@ -51,8 +63,9 @@ pub fn find_mcp_server_row(conn: &Connection, server_id: &str) -> AppResult<Opti
 pub fn insert_mcp_server_row(conn: &Connection, row: &McpServerRow) -> AppResult<()> {
     conn.execute(
         "INSERT INTO mcp_servers \
-         (id, name, transport_json, enabled, is_builtin, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         (id, name, transport_json, enabled, is_builtin, created_at, updated_at, \
+          server_name, tool_loading, tool_timeout_ms, startup_timeout_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             row.id,
             row.name,
@@ -60,7 +73,11 @@ pub fn insert_mcp_server_row(conn: &Connection, row: &McpServerRow) -> AppResult
             if row.enabled { 1_i64 } else { 0_i64 },
             if row.is_builtin { 1_i64 } else { 0_i64 },
             row.created_at,
-            row.updated_at
+            row.updated_at,
+            row.server_name,
+            row.tool_loading,
+            row.tool_timeout_ms,
+            row.startup_timeout_ms
         ],
     )?;
     Ok(())
@@ -70,14 +87,19 @@ pub fn insert_mcp_server_row(conn: &Connection, row: &McpServerRow) -> AppResult
 pub fn update_mcp_server_row(conn: &Connection, row: &McpServerRow) -> AppResult<()> {
     let affected = conn.execute(
         "UPDATE mcp_servers \
-         SET name = ?2, transport_json = ?3, enabled = ?4, updated_at = ?5 \
+         SET name = ?2, transport_json = ?3, enabled = ?4, updated_at = ?5, \
+             server_name = ?6, tool_loading = ?7, tool_timeout_ms = ?8, startup_timeout_ms = ?9 \
          WHERE id = ?1",
         params![
             row.id,
             row.name,
             row.transport_json,
             if row.enabled { 1_i64 } else { 0_i64 },
-            row.updated_at
+            row.updated_at,
+            row.server_name,
+            row.tool_loading,
+            row.tool_timeout_ms,
+            row.startup_timeout_ms
         ],
     )?;
     if affected == 0 {
@@ -135,6 +157,10 @@ mod tests {
             is_builtin,
             created_at: 1,
             updated_at,
+            server_name: Some(format!("name-{id}")),
+            tool_loading: "eager".into(),
+            tool_timeout_ms: None,
+            startup_timeout_ms: None,
         }
     }
 

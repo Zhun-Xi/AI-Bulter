@@ -5,10 +5,12 @@
 
 use std::collections::HashSet;
 
-use crate::tools::definitions::ToolDefinition;
+use crate::tools::definition::ToolDefinition;
 
 const MAX_MODEL_NAME_LENGTH: usize = 64;
 const MODEL_NAME_DELIMITER: &str = "__";
+/// 外部 MCP 工具名前缀；抄 ZCode `MCP_TOOL_NAME_PREFIX` 与 DSH 的命名契约。
+const MCP_TOOL_PREFIX: &str = "mcp__";
 const HASH_LENGTH: usize = 8;
 const FNV1A_OFFSET_BASIS: u32 = 0x811c_9dc5;
 const FNV1A_PRIME: u32 = 0x0100_0193;
@@ -31,11 +33,26 @@ pub fn sanitize_tool_name(name: &str) -> String {
     }
 }
 
-/// 拼接模型可见名：`sanitize(server_id)__sanitize(tool_name)`，超长时截断并追加短哈希。
+/// 拼接内置工具的模型可见名：`sanitize(server_id)__sanitize(tool_name)`。
+///
+/// 内置条目的 `server_id` 是手写常量（`builtin-memory` 等），因此产物恰好是
+/// `builtin-memory__search_memory`——与既有审批规则键、历史协议消息完全一致。
 pub fn build_model_name(server_id: &str, tool_name: &str) -> String {
+    join_and_fit(server_id, tool_name)
+}
+
+/// 拼接外部 MCP 工具的模型可见名：`mcp__sanitize(server_name)__sanitize(tool_name)`。
+///
+/// 前缀 `mcp__` 与三家的约定一致，让模型与检索都能一眼区分外部工具；
+/// 命名基准是用户填写的短名而不是服务器 uuid。
+pub fn build_mcp_model_name(server_name: &str, tool_name: &str) -> String {
+    join_and_fit(&format!("{MCP_TOOL_PREFIX}{server_name}"), tool_name)
+}
+
+fn join_and_fit(server_part: &str, tool_name: &str) -> String {
     let base_name = format!(
         "{}{}{}",
-        sanitize_tool_name(server_id),
+        sanitize_tool_name(server_part),
         MODEL_NAME_DELIMITER,
         sanitize_tool_name(tool_name)
     );
@@ -47,11 +64,19 @@ pub fn build_model_name(server_id: &str, tool_name: &str) -> String {
 }
 
 /// 为整批定义重新分配唯一的模型可见名，冲突时追加短哈希，仍冲突则追加递增序号。
+///
+/// 只在 `ToolRegistry::new` 里调用一次；保留定义自身已有的前缀（外部工具的 `mcp__`），
+/// 不做二次拼接。
 pub fn assign_unique_model_names(definitions: &mut [ToolDefinition]) {
     let mut used_names: HashSet<String> = HashSet::new();
 
     for definition in definitions.iter_mut() {
-        let base_name = build_model_name(&definition.server_id, &definition.tool_name);
+        // 定义自带名字（外部工具的 `mcp__` 前缀就是这样产出的）；没有则按内置规则补。
+        if definition.model_name.is_empty() {
+            definition.model_name =
+                build_model_name(&definition.server_id, &definition.tool_name);
+        }
+        let base_name = definition.model_name.clone();
         let raw_identity = format!("{}\0{}", definition.server_id, definition.tool_name);
         let mut candidate_name = base_name.clone();
 
@@ -103,7 +128,7 @@ fn fnv1a_hash_hex(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::definitions::ToolSource;
+    use crate::tools::definition::ToolOrigin;
 
     fn build_test_definition(server_id: &str, tool_name: &str) -> ToolDefinition {
         ToolDefinition {
@@ -112,7 +137,11 @@ mod tests {
             model_name: String::new(),
             description: String::new(),
             parameters: serde_json::json!({"type": "object"}),
-            source: ToolSource::Mcp,
+            origin: ToolOrigin::Mcp,
+            exposure: crate::tools::ToolExposure::Direct,
+            approval: crate::tools::ToolApprovalSpec::ASK,
+            stop_turn_on_success: false,
+            search_hint: None,
         }
     }
 

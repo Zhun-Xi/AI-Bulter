@@ -5,7 +5,8 @@ use tauri::State;
 use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::mcp::config::{
-    McpServerInput, McpServerTestResult, McpServerView, transport_to_json, validate_server_input,
+    McpServerInput, McpServerTestResult, McpServerView, ToolLoading, transport_to_json,
+    validate_server_input,
 };
 use crate::session::now_millis;
 use crate::store::mcp_store::{self, McpServerRow};
@@ -45,6 +46,13 @@ pub fn save_mcp_server(
     validate_server_input(&input, existing.as_ref(), &all_rows)?;
 
     let now = now_millis();
+    let is_builtin = existing.as_ref().map(|row| row.is_builtin).unwrap_or(false);
+    let server_name = if is_builtin {
+        // 内置条目的命名空间由 server_id 固定给出，不写短名。
+        None
+    } else {
+        Some(input.server_name.as_deref().map(str::trim).unwrap_or_default().to_string())
+    };
     let row = McpServerRow {
         id: existing
             .as_ref()
@@ -55,9 +63,38 @@ pub fn save_mcp_server(
         enabled: input
             .enabled
             .unwrap_or_else(|| existing.as_ref().map(|row| row.enabled).unwrap_or(false)),
-        is_builtin: existing.as_ref().map(|row| row.is_builtin).unwrap_or(false),
+        is_builtin,
         created_at: existing.as_ref().map(|row| row.created_at).unwrap_or(now),
         updated_at: now,
+        server_name,
+        tool_loading: if is_builtin {
+            "eager".to_string()
+        } else {
+            input
+                .tool_loading
+                .unwrap_or_else(|| {
+                    existing
+                        .as_ref()
+                        .map(|row| row.tool_loading_value())
+                        .unwrap_or(ToolLoading::Eager)
+                })
+                .as_str()
+                .to_string()
+        },
+        tool_timeout_ms: if is_builtin {
+            None
+        } else {
+            input
+                .tool_timeout_ms
+                .or_else(|| existing.as_ref().and_then(|row| row.tool_timeout_ms))
+        },
+        startup_timeout_ms: if is_builtin {
+            None
+        } else {
+            input
+                .startup_timeout_ms
+                .or_else(|| existing.as_ref().and_then(|row| row.startup_timeout_ms))
+        },
     };
     let server_id = row.id.clone();
     if existing.is_some() {

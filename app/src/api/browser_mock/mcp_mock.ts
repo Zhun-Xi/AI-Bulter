@@ -101,6 +101,27 @@ function saveMcpServer(input: McpServerInput): McpServerView {
   }
   validateTransport(input.transport);
 
+  const is_builtin = existing?.isBuiltin ?? false;
+  // 短名就是模型看到的工具名前缀，外部服务器必填且唯一。
+  const server_name = is_builtin ? null : (input.serverName ?? "").trim();
+  if (!is_builtin) {
+    if (!server_name) {
+      throw createMockError("invalidInput", "MCP 服务器短名不能为空");
+    }
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(server_name)) {
+      throw createMockError(
+        "invalidInput",
+        "MCP 服务器短名只能包含字母、数字、下划线与连字符，且不超过 32 个字符",
+      );
+    }
+    const duplicated_name = database.mcp_servers.some(
+      (server) => server.id !== existing?.id && server.serverName === server_name,
+    );
+    if (duplicated_name) {
+      throw createMockError("invalidInput", `MCP 服务器短名「${server_name}」已存在`);
+    }
+  }
+
   const duplicated = database.mcp_servers.some(
     (server) => server.id !== existing?.id && server.name.trim() === name,
   );
@@ -123,9 +144,15 @@ function saveMcpServer(input: McpServerInput): McpServerView {
     name,
     transport: input.transport,
     enabled: input.enabled ?? existing?.enabled ?? false,
-    isBuiltin: existing?.isBuiltin ?? false,
+    isBuiltin: is_builtin,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
+    serverName: server_name,
+    toolLoading: is_builtin ? "eager" : (input.toolLoading ?? existing?.toolLoading ?? "eager"),
+    toolTimeoutMs: is_builtin ? null : (input.toolTimeoutMs ?? existing?.toolTimeoutMs ?? null),
+    startupTimeoutMs: is_builtin
+      ? null
+      : (input.startupTimeoutMs ?? existing?.startupTimeoutMs ?? null),
   };
 
   const index = database.mcp_servers.findIndex((server) => server.id === view.id);

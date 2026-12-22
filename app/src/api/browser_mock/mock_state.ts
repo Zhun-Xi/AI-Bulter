@@ -146,6 +146,10 @@ export function createBuiltinEchoServer(now = Date.now()): McpServerView {
     isBuiltin: true,
     createdAt: now,
     updatedAt: now,
+    serverName: null,
+    toolLoading: "eager",
+    toolTimeoutMs: null,
+    startupTimeoutMs: null,
   };
 }
 
@@ -159,6 +163,10 @@ export function createBuiltinMemoryServer(now = Date.now()): McpServerView {
     isBuiltin: true,
     createdAt: now,
     updatedAt: now,
+    serverName: null,
+    toolLoading: "eager",
+    toolTimeoutMs: null,
+    startupTimeoutMs: null,
   };
 }
 
@@ -172,6 +180,10 @@ export function createBuiltinScheduleServer(now = Date.now()): McpServerView {
     isBuiltin: true,
     createdAt: now,
     updatedAt: now,
+    serverName: null,
+    toolLoading: "eager",
+    toolTimeoutMs: null,
+    startupTimeoutMs: null,
   };
 }
 

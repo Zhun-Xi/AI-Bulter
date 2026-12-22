@@ -14,8 +14,6 @@ use crate::memory::service::{
 };
 use crate::memory::evidence::{EvidenceFileInput, EvidenceInput};
 use crate::store::db::Database;
-use crate::tools::definitions::{ToolDefinition, ToolSource};
-use crate::tools::naming;
 
 pub const PROVIDER: &str = "memory";
 
@@ -222,22 +220,8 @@ saveEvidence 与 evidenceFiles 仅在记忆页策略为「交给 AI 判断」时
     ]
 }
 
-/// 供工具注册表使用的进程内定义，模型可见名统一加 `builtin-memory__` 前缀。
-pub fn tool_definitions() -> Vec<ToolDefinition> {
-    tool_infos()
-        .into_iter()
-        .map(|info| ToolDefinition {
-            server_id: crate::memory::BUILTIN_MEMORY_SERVER_ID.to_string(),
-            model_name: naming::build_model_name(crate::memory::BUILTIN_MEMORY_SERVER_ID, &info.name),
-            tool_name: info.name,
-            description: info.description,
-            parameters: info.parameters,
-            source: ToolSource::Builtin,
-        })
-        .collect()
-}
-
 /// 执行记忆工具。参数与业务错误都转成可读字符串，不 panic。
+/// 工具定义（含审批策略与曝光）由 `tools::builtin::memory` 提供。
 pub async fn execute(
     service: &MemoryService,
     db: &Database,
@@ -799,11 +783,8 @@ mod tests {
         let delete = &infos[5].parameters;
         assert_eq!(delete["required"], json!(["id"]));
 
-        let definitions = tool_definitions();
+        let definitions = crate::tools::builtin::memory::tool_definitions();
         assert_eq!(definitions.len(), 6);
-        assert!(definitions
-            .iter()
-            .all(|definition| definition.source == ToolSource::Builtin));
         assert!(definitions.iter().any(
             |definition| definition.model_name == "builtin-memory__search_memory"
         ));

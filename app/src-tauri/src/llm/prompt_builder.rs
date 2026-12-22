@@ -3,63 +3,51 @@
 //! 会话树是唯一权威：这里只从活跃路径派生请求消息，不写入任何状态。
 //! 助手节点的工具轨迹存在 `generation_meta.protocol_messages`，装配时先按顺序展开，
 //! 再追加该节点的最终文本，从而完整回放协议。
+//!
+//! 系统提示词的**内容**与段落顺序由 `crate::prompt` 负责；本模块只负责把它作为
+//! 第一条 system 消息放进请求，以及回放历史协议消息。
 
 use chrono::Local;
 
-use crate::memory::prompt::{MEMORY_PROMPT_VERSION, MEMORY_USAGE_PROMPT};
+use crate::memory::prompt::MEMORY_PROMPT_VERSION;
+use crate::prompt::assembly::{PromptInputs, render_system_prompt};
 use crate::store::models::{ChatRole, ConversationAttachment, ConversationNode};
+use crate::tools::VisibleTools;
 
 use super::provider::{ChatMessage, ChatMessageMedia};
 
 /// 系统提示词版本；与记忆规则版本保持一致，避免两处常量漂移。
 pub const DEFAULT_PROMPT_VERSION: &str = MEMORY_PROMPT_VERSION;
 
-/// 内置记忆库停用时的替代提示：不得承诺记忆能力，并给出启用入口。
-pub const MEMORY_DISABLED_PROMPT: &str = "内置记忆库已停用：当前没有记忆检索或写入工具。\
-不要承诺「查一下记忆」或「我记住了」，也不要假装调用记忆工具；\
-用户要求记住或忘记某些内容时，告知需要在 设置 → MCP 中启用内置记忆库。";
+/// 身份与工具约定的权威定义在 `crate::prompt::persona`；这里重新导出以兼容既有引用。
+pub use crate::prompt::persona::{DEFAULT_SYSTEM_PROMPT, MEMORY_DISABLED_PROMPT, TOOL_USAGE_PROMPT};
 
-/// 固定的身份与表达约束；日期与工具约定由 [`build_system_prompt`] 动态拼接。
-pub const DEFAULT_SYSTEM_PROMPT: &str = "你是 AI-Bulter，一个服务于单用户的个人记忆型助手。\
-回答保持简洁、直接，先给结论再补充必要说明。\
-不要编造任何记忆或事实；信息不足时明确说明，并询问用户。\
-除非用户要求，不要输出与当前问题无关的客套话。";
-
-/// 工具使用约定：只在展开工具后才有意义，但恒常出现不改变纯文本对话的行为。
-const TOOL_USAGE_PROMPT: &str = "工具使用约定：\
-先判断当前问题是否真的需要调用工具，能直接回答就不要调用；\
-调用工具时参数必须是合法 JSON，字段名与类型要符合工具定义；\
-每次调用工具时务必填写简短自然的中文 intent 字段（说明正在做什么，如「正在查看今天的待办事项」）；\
-向用户发送消息时也必须提供简短自然的中文 intent：\
-直接输出回复正文时，请在回复最开头先输出一行 <intent>简短自然的中文进度说明</intent>（如 <intent>正在整理回复并解答你的问题</intent>，界面会自动隐藏该标签并用于进度摘要）；\
-调用 send_bubble 发送独立气泡时务必填写 intent 字段；\
-不要臆造工具结果，也不要假装已经调用过工具；\
-工具返回错误时据实说明，不要编造成功的输出；\
-单轮回答支持自然分成多条简短正文气泡：在调用工具前可先发一句简短过渡话语（可用 send_bubble），查到需要展示给用户的待办/日程或记忆条目时可调用 show_cards 传入真实 itemIds 渲染功能卡片，然后再给出后续建议；\
-正文里声称要操作 N 个对象（删除、修改、完成等）时，必须实际产生 N 个对应工具调用；\
-无法或没有产生某个调用时，不要把它写进「准备执行」的清单，改在结果说明里讲清未执行的原因；\
-如果部分工具调用被拒绝或失败，必须逐个说明哪些已完成、哪些没有，不能让用户以为全部成功。";
-
-/// 拼接本次请求的系统提示词：身份约束 + 当前本地日期 + 工具使用约定 + 记忆规则。
+/// 拼接本次请求的系统提示词。
 ///
-/// 日期只精确到天：system 前缀逐分钟变化会击穿厂商的 prompt 前缀缓存，
-/// 而「把召回移出 system」的初衷正是保持前缀稳定。日期仍保留，供相对时间换算。
-/// 星期必须用中文：`chrono` 的 `%A` 输出英文（Thursday），模型需要额外做中英转换
-/// 与日期推算，实测会把它标成错误的星期（2026-12-04 被写成「周四」）。
-/// 直接给出中文星期可消除这一层转换。
-/// `memory_enabled` 决定追加记忆使用规则还是停用说明。
+/// 段落顺序与门控由 `crate::prompt::assembly` 决定；这里只提供日期并转交。
+/// `memory_enabled` 保留为参数是为了让调用方不必构造 `VisibleTools`，
+/// 内部按「记忆工具是否可见」等价映射。
+///
+/// 日期只精确到天：system 前缀逐分钟变化会击穿厂商的 prompt 前缀缓存。
 pub fn build_system_prompt(memory_enabled: bool) -> String {
+    let mut visible = VisibleTools::default();
+    if memory_enabled {
+        visible = visible.with_memory_tools();
+    }
+    render_system_prompt_for(&visible)
+}
+
+/// 按可见工具集渲染；供 `agent` 层在真实注册表下调用。
+pub fn render_system_prompt_for(visible: &VisibleTools) -> String {
     let now = Local::now();
-    let memory_prompt = if memory_enabled {
-        MEMORY_USAGE_PROMPT
-    } else {
-        MEMORY_DISABLED_PROMPT
-    };
-    format!(
-        "{DEFAULT_SYSTEM_PROMPT}\n\n当前本地日期：{} {}。\n\n{TOOL_USAGE_PROMPT}\n\n{memory_prompt}",
-        now.format("%Y-%m-%d"),
-        weekday_zh(now.format("%A").to_string().as_str())
-    )
+    let date = now.format("%Y-%m-%d").to_string();
+    let weekday = weekday_zh(now.format("%A").to_string().as_str());
+    render_system_prompt(&PromptInputs {
+        visible,
+        date: &date,
+        weekday,
+        mcp_instructions: &[],
+    })
 }
 
 /// 英文星期名转中文；无法识别时原样返回，避免日期信息丢失。
@@ -629,6 +617,46 @@ mod tests {
         assert!(system.contains("delete_memory"));
         assert!(!system.contains("用户对花生过敏"), "系统提示词不得包含具体记忆");
         assert!(!system.contains("【相关长期记忆"));
+    }
+
+    /// 提示词「只拆不改」的可执行判据：记忆全开时的输出必须与改造前的拼接逐字一致。
+    ///
+    /// 改造前是 `DEFAULT\n\n日期\n\nTOOL_USAGE\n\nMEMORY_USAGE`，
+    /// 其中 `MEMORY_USAGE` 由 8 个章节段按序拼成。这里重建同一字符串做逐字比较，
+    /// 任何增句、删句、改写、标点变化都会让本测试失败。
+    #[test]
+    fn enabled_prompt_equals_the_pre_refactor_concatenation() {
+        let system = build_system_prompt(true);
+        let date_line = system
+            .lines()
+            .find(|line| line.starts_with("当前本地日期："))
+            .expect("应含日期行")
+            .to_string();
+        let expected = format!(
+            "{}\n\n{}\n\n{}\n\n{}",
+            DEFAULT_SYSTEM_PROMPT,
+            date_line,
+            TOOL_USAGE_PROMPT,
+            crate::memory::prompt::build_memory_usage_prompt()
+        );
+        assert_eq!(system, expected);
+    }
+
+    /// 记忆停用时的输出同样必须与改造前一致：身份 + 日期 + 工具约定 + 停用说明。
+    #[test]
+    fn disabled_prompt_equals_the_pre_refactor_concatenation() {
+        let system = build_system_prompt(false);
+        let date_line = system
+            .lines()
+            .find(|line| line.starts_with("当前本地日期："))
+            .expect("应含日期行")
+            .to_string();
+        let expected = format!(
+            "{}\n\n{}\n\n{}\n\n{}",
+            DEFAULT_SYSTEM_PROMPT, date_line, TOOL_USAGE_PROMPT, MEMORY_DISABLED_PROMPT
+        );
+        assert_eq!(system, expected);
+        assert!(!system.contains("【一、该记什么】"));
     }
 
     #[test]
