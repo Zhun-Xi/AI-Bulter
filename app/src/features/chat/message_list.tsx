@@ -13,6 +13,8 @@ import { useSummaryQueue } from "./summary_queue";
 
 export interface MessageListProps {
   model_selection: ChatModelSelection;
+  /** 是否在顶部预留悬浮标题栏偏移（默认 true；有顶部状态横幅时由横幅承接）。 */
+  top_offset?: boolean;
 }
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
@@ -24,7 +26,7 @@ const NEAR_BOTTOM_THRESHOLD_PX = 96;
  * - 点击常驻摘要行或消息菜单「查看过程」打开只读过程抽屉，不在主对话流重绘高度展开过程；
  * - 消息列表不做任何 layout / FLIP 动画，避免和 `scrollHeight` 贴底抢时序。
  */
-export function MessageList({ model_selection }: MessageListProps) {
+export function MessageList({ model_selection, top_offset = true }: MessageListProps) {
   const nodes = useChatStore((state) => state.nodes);
   const active_node_id = useChatStore((state) => state.active_node_id);
   const assistant_node_id = useChatStore((state) => state.assistant_node_id);
@@ -325,7 +327,11 @@ export function MessageList({ model_selection }: MessageListProps) {
       <ChatColumnWidthProvider store={column_store}>
         <div
           ref={content_ref}
-          className="mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-6 pt-4 md:px-6 md:pb-8 md:pt-6"
+          className={
+            top_offset
+              ? "mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-[calc(var(--chat-composer-clearance,84px)+12px)] pt-[calc(16px+var(--page-header-offset))] md:px-6 md:pb-[calc(var(--chat-composer-clearance,96px)+24px)] md:pt-[calc(24px+var(--page-header-offset))]"
+              : "mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-[calc(var(--chat-composer-clearance,84px)+12px)] pt-4 md:px-6 md:pb-[calc(var(--chat-composer-clearance,96px)+24px)] md:pt-6"
+          }
         >
         {is_initial_loading ? (
           <MessageSkeleton />

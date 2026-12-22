@@ -27,6 +27,7 @@ import {
 import { useAppStore } from "@/stores/app_store";
 import { Button } from "@/ui/primitives/button";
 import { TextArea } from "@/ui/primitives/input";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -214,6 +215,8 @@ function SavedItemDialog({ item, on_close }: { item: SavedItem; on_close: () => 
   const [is_editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [is_saving, setSaving] = useState(false);
+  const [is_delete_open, setDeleteOpen] = useState(false);
+  const [is_deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let is_cancelled = false;
@@ -313,19 +316,23 @@ function SavedItemDialog({ item, on_close }: { item: SavedItem; on_close: () => 
   }
 
   async function handleDelete(): Promise<void> {
-    if (!window.confirm(`永久删除这条${item.kind === "memory" ? "记忆" : "日程"}？此操作不可恢复。`)) {
+    if (is_deleting) {
       return;
     }
+    setDeleting(true);
     try {
       if (item.kind === "memory") {
         await deleteMemory(item.id);
       } else {
         await deleteSchedule(item.id);
       }
+      setDeleteOpen(false);
       pushToast("已删除");
       on_close();
     } catch (cause) {
       pushToast(cause instanceof Error ? cause.message : "删除失败", "error");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -334,6 +341,7 @@ function SavedItemDialog({ item, on_close }: { item: SavedItem; on_close: () => 
     item.kind === "memory" ? "AI 在本次对话中写入的记忆" : "AI 在本次对话中创建的日程";
 
   return (
+    <>
     <Dialog open onOpenChange={(open) => !open && on_close()}>
       <DialogContent size="md">
         <DialogHeader title={title} description={description} />
@@ -415,7 +423,7 @@ function SavedItemDialog({ item, on_close }: { item: SavedItem; on_close: () => 
             </>
           ) : (
             <>
-              <Button variant="danger" className="mr-auto" onClick={() => void handleDelete()}>
+              <Button variant="danger" className="mr-auto" onClick={() => setDeleteOpen(true)}>
                 <Trash2 size={14} />
                 删除
               </Button>
@@ -444,6 +452,27 @@ function SavedItemDialog({ item, on_close }: { item: SavedItem; on_close: () => 
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <Alert
+      open={is_delete_open}
+      onOpenChange={(open) => !open && !is_deleting && setDeleteOpen(false)}
+      title={`删除${item.kind === "memory" ? "记忆" : "日程"}`}
+      description={`永久删除这条${item.kind === "memory" ? "记忆" : "日程"}？此操作不可恢复。`}
+      actions={[
+        {
+          label: "取消",
+          variant: "cancel",
+          disabled: is_deleting,
+          onClick: () => setDeleteOpen(false),
+        },
+        {
+          label: is_deleting ? "删除中…" : "删除",
+          variant: "destructive",
+          disabled: is_deleting,
+          onClick: () => void handleDelete(),
+        },
+      ]}
+    />
+    </>
   );
 }
 

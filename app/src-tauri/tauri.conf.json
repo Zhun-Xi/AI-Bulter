@@ -16,8 +16,8 @@
         "title": "AI-Bulter",
         "width": 1200,
         "height": 800,
-        "minWidth": 960,
-        "minHeight": 640,
+        "minWidth": 360,
+        "minHeight": 600,
         "decorations": false
       }
     ],

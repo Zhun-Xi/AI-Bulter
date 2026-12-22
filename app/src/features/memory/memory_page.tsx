@@ -26,16 +26,10 @@ import {
   type CreateMemoryResult,
 } from "@/api/memory_api";
 import { useAppStore } from "@/stores/app_store";
-import { Button, CircleButton } from "@/ui/primitives/button";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-} from "@/ui/primitives/dialog";
+import { Button } from "@/ui/primitives/button";
+import { Alert } from "@/ui/primitives/alert";
 import { EmptyState } from "@/ui/primitives/feedback";
-import { MobileTopBar } from "@/app/shell/mobile_shell";
+import { usePageChrome } from "@/app/shell/page_chrome";
 import { FLIP_ITEM_ATTRIBUTE, useFlipList } from "@/ui/motion/use_flip_list";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import {
@@ -445,58 +439,32 @@ export function MemoryPage() {
         ? `共 ${total} 条，当前显示 ${records.length} 条`
         : `共 ${total} 条`;
 
-  const new_button = is_narrow ? (
-    <CircleButton
-      label="新建记忆"
-      onClick={() => {
-        setEditing(null);
-        setEditorOpen(true);
-      }}
-    >
-      <Plus size={19} />
-    </CircleButton>
-  ) : (
-    <Button
-      variant="primary"
-      size="sm"
-      onClick={() => {
-        setEditing(null);
-        setEditorOpen(true);
-      }}
-    >
-      <Plus size={14} />
-      新建记忆
-    </Button>
-  );
+  usePageChrome({
+    header: {
+      title: "记忆",
+      subtitle: is_narrow ? undefined : "AI 长期记住的关于你的事实与偏好",
+      titleAlign: is_narrow ? "center" : "left",
+      rightActions: [
+        {
+          id: "new-memory",
+          label: "新建记忆",
+          icon: <Plus size={is_narrow ? 19 : 14} />,
+          variant: is_narrow ? "circle" : "primary",
+          onClick: () => {
+            setEditing(null);
+            setEditorOpen(true);
+          },
+        },
+      ],
+    },
+    tabBar: { visible: true, scrim: records.length > 0 },
+  });
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {is_narrow ? (
-        <MobileTopBar
-          title={
-            <h1 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-fg">
-              记忆
-            </h1>
-          }
-          right={new_button}
-        />
-      ) : (
-        <header className="flex h-14 shrink-0 items-center gap-2 px-6">
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-fg">
-              记忆
-            </h1>
-            <p className="truncate text-[12px] text-muted">
-              AI 长期记住的关于你的事实与偏好
-            </p>
-          </div>
-          {new_button}
-        </header>
-      )}
-
       <div
         data-page-content=""
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4 md:px-6 md:pb-8"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pb-8"
       >
         <div className="mx-auto flex w-full max-w-[880px] flex-col gap-3">
           <MemorySettingsPanel
@@ -630,54 +598,36 @@ export function MemoryPage() {
         />
       ) : null}
 
-      {deleting ? (
-        <DeleteMemoryDialog
-          memory={deleting}
-          is_deleting={is_deleting}
-          on_close={() => setDeleting(null)}
-          on_confirm={() => void handleDelete()}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function DeleteMemoryDialog({
-  memory,
-  is_deleting,
-  on_close,
-  on_confirm,
-}: {
-  memory: MemoryRecord;
-  is_deleting: boolean;
-  on_close: () => void;
-  on_confirm: () => void;
-}) {
-  return (
-    <Dialog open onOpenChange={(open) => !open && !is_deleting && on_close()}>
-      <DialogContent size="sm">
-        <DialogHeader
-          title="删除记忆"
-          description={
-            memory.evidence.length > 0
-              ? "永久删除这条记忆。若没有其他记忆引用它的原始依据，会再询问是否删除原始依据。"
-              : "永久删除这条记忆，无法恢复。"
-          }
-        />
-        <DialogBody>
-          <p className="line-clamp-3 whitespace-pre-wrap break-words rounded-control bg-hover px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
-            {memory.content}
+      <Alert
+        open={deleting !== null}
+        onOpenChange={(open) => !open && !is_deleting && setDeleting(null)}
+        title="删除记忆"
+        description={
+          deleting && deleting.evidence.length > 0
+            ? "永久删除这条记忆。若没有其他记忆引用它的原始依据，会再询问是否删除原始依据。"
+            : "永久删除这条记忆，无法恢复。"
+        }
+        actions={[
+          {
+            label: "取消",
+            variant: "cancel",
+            disabled: is_deleting,
+            onClick: () => setDeleting(null),
+          },
+          {
+            label: is_deleting ? "删除中…" : "永久删除",
+            variant: "destructive",
+            disabled: is_deleting,
+            onClick: () => void handleDelete(),
+          },
+        ]}
+      >
+        {deleting ? (
+          <p className="line-clamp-3 whitespace-pre-wrap break-words rounded-control bg-fg/[0.06] px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
+            {deleting.content}
           </p>
-        </DialogBody>
-        <DialogFooter>
-          <Button variant="ghost" disabled={is_deleting} onClick={on_close}>
-            取消
-          </Button>
-          <Button variant="danger" disabled={is_deleting} onClick={on_confirm}>
-            {is_deleting ? "删除中…" : "永久删除"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        ) : null}
+      </Alert>
+    </div>
   );
 }

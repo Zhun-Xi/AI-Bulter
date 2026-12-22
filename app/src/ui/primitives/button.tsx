@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/shared/lib/cn";
+import { LiquidGlassSurface } from "./liquid_glass";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "lg";
@@ -100,9 +101,10 @@ export function IconButton({
 }
 
 /**
- * 顶栏与底栏上的白色圆形按钮（图1 那种）。
+ * 顶栏悬浮圆形液态玻璃按钮。
  *
- * 尺寸比普通图标钮大一圈，浮在渐变背景上要靠白底与轻阴影「立住」。
+ * 采用 Apple HIG Regular 级液态玻璃材质：透出背景光影，同时在深色消息气泡
+ * 滚动经过时维持高对比度图标可读性。
  */
 export function CircleButton({
   label,
@@ -117,17 +119,25 @@ export function CircleButton({
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex size-11 shrink-0 items-center justify-center rounded-full",
-        "bg-surface text-fg shadow-[0_1px_2px_rgba(16,24,40,.06),0_6px_18px_-8px_rgba(16,24,40,.22)]",
-        "transition-[transform,box-shadow,background-color] duration-[var(--duration-instant)]",
-        "fine:hover:shadow-[0_2px_4px_rgba(16,24,40,.08),0_10px_24px_-10px_rgba(16,24,40,.28)]",
+        "relative inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg",
+        "transition-[transform,box-shadow] duration-[var(--duration-instant)]",
+        "fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]",
         "fine:active:scale-[0.95] motion-reduce:transition-none",
         "disabled:cursor-not-allowed disabled:opacity-45",
         className,
       )}
       {...props}
     >
-      {children}
+      <LiquidGlassSurface
+        asBackground
+        variant="capsule"
+        requireRefractionInLight={false}
+        tintMode="subtle"
+        tintAlpha={0.52}
+      />
+      <span className="relative z-10 inline-flex items-center justify-center">
+        {children}
+      </span>
     </button>
   );
 }

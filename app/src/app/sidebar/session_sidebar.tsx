@@ -20,6 +20,7 @@ import { useSessionStore } from "@/stores/session_store";
 import { Button, IconButton } from "@/ui/primitives/button";
 import { Collapse } from "@/ui/primitives/collapse";
 import { TextInput } from "@/ui/primitives/input";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -398,22 +399,16 @@ function SessionSidebarImpl({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={deleting_folder !== null} onOpenChange={(open) => !open && setDeletingFolder(null)}>
-        <DialogContent size="sm">
-          <DialogHeader
-            title="删除文件夹"
-            description={`「${deleting_folder?.name ?? ""}」内的会话会移到「最近」，不会被删除。`}
-          />
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setDeletingFolder(null)}>
-              取消
-            </Button>
-            <Button variant="danger" onClick={() => void handleDeleteFolder()}>
-              删除
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <Alert
+        open={deleting_folder !== null}
+        onOpenChange={(open) => !open && setDeletingFolder(null)}
+        title="删除文件夹"
+        description={`「${deleting_folder?.name ?? ""}」内的会话会移到「最近」，不会被删除。`}
+        actions={[
+          { label: "取消", variant: "cancel", onClick: () => setDeletingFolder(null) },
+          { label: "删除", variant: "destructive", onClick: () => void handleDeleteFolder() },
+        ]}
+      />
     </div>
   );
 }

@@ -22,7 +22,7 @@ const EXCLUDED_SELECTOR = [
 ].join(",");
 
 /** 打开中的浮层：有浮层时用户是在操作弹窗，不是想拉抽屉。 */
-const OVERLAY_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"]';
+const OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 export interface SessionDrawerProps {
   controller: SessionDrawerController;

@@ -21,6 +21,7 @@ import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { Field, TextArea, TextInput } from "@/ui/primitives/input";
 import { Switch } from "@/ui/primitives/switch";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -213,24 +214,26 @@ export function McpPage() {
         />
       ) : null}
 
-      {deleting ? (
-        <Dialog open onOpenChange={(open) => !open && !is_deleting && setDeleting(null)}>
-          <DialogContent size="sm">
-            <DialogHeader
-              title="删除 MCP 服务器"
-              description={`「${deleting.name}」的配置会被删除，后续发送不再加载它的工具。`}
-            />
-            <DialogFooter>
-              <Button variant="ghost" disabled={is_deleting} onClick={() => setDeleting(null)}>
-                取消
-              </Button>
-              <Button variant="danger" disabled={is_deleting} onClick={() => void handleDelete()}>
-                {is_deleting ? "删除中…" : "删除"}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      ) : null}
+      <Alert
+        open={deleting !== null}
+        onOpenChange={(open) => !open && !is_deleting && setDeleting(null)}
+        title="删除 MCP 服务器"
+        description={`「${deleting?.name ?? ""}」的配置会被删除，后续发送不再加载它的工具。`}
+        actions={[
+          {
+            label: "取消",
+            variant: "cancel",
+            disabled: is_deleting,
+            onClick: () => setDeleting(null),
+          },
+          {
+            label: is_deleting ? "删除中…" : "删除",
+            variant: "destructive",
+            disabled: is_deleting,
+            onClick: () => void handleDelete(),
+          },
+        ]}
+      />
     </SettingsDetailLayout>
   );
 }

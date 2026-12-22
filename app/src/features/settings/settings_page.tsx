@@ -1,12 +1,12 @@
 import { useNavigate } from "react-router-dom";
 import { ChevronLeft } from "lucide-react";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
-import { CircleButton } from "@/ui/primitives/button";
 import { GroupCard, GroupLabel, SettingRow } from "@/ui/primitives/surface";
 import {
   CONNECTOR_SETTINGS_ENTRIES,
   GENERAL_SETTINGS_ENTRIES,
 } from "@/app/shell/nav_entries";
+import { usePageChrome } from "@/app/shell/page_chrome";
 
 /**
  * 设置首页（仿图2）：浅底、白色大圆角分组卡、卡内「图标 + 标签 + 右箭头」。
@@ -22,23 +22,30 @@ export function SettingsPage() {
     void navigate(to);
   }
 
+  usePageChrome({
+    header: is_narrow
+      ? {
+          title: "设置",
+          titleAlign: "center",
+          leftActions: [
+            {
+              id: "back",
+              label: "返回",
+              icon: <ChevronLeft size={20} />,
+              variant: "circle",
+              onClick: () => navigate(-1),
+            },
+          ],
+        }
+      : null,
+    tabBar: false,
+  });
+
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {is_narrow ? (
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <CircleButton label="返回" onClick={() => navigate(-1)}>
-            <ChevronLeft size={20} />
-          </CircleButton>
-          <h1 className="min-w-0 flex-1 truncate text-center text-[16px] font-semibold tracking-[-0.01em] text-fg">
-            设置
-          </h1>
-          <span className="w-11 shrink-0" />
-        </header>
-      ) : null}
-
       <div
         data-page-content=""
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 md:px-6 md:py-6"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:py-6"
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5">
           <section className="flex flex-col gap-2">
@@ -91,28 +98,31 @@ export function SettingsDetailLayout({
   const is_narrow = useIsNarrow();
   const navigate = useNavigate();
 
+  usePageChrome({
+    header: {
+      title,
+      subtitle: is_narrow ? undefined : description,
+      titleAlign: is_narrow ? "center" : "left",
+      leftActions: is_narrow
+        ? [
+            {
+              id: "back",
+              label: "返回",
+              icon: <ChevronLeft size={20} />,
+              variant: "circle",
+              onClick: () => navigate(-1),
+            },
+          ]
+        : [],
+    },
+    tabBar: false,
+  });
+
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {is_narrow ? (
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <CircleButton label="返回" onClick={() => navigate(-1)}>
-            <ChevronLeft size={20} />
-          </CircleButton>
-          <h1 className="min-w-0 flex-1 truncate text-center text-[16px] font-semibold tracking-[-0.01em] text-fg">
-            {title}
-          </h1>
-          <span className="w-11 shrink-0" />
-        </header>
-      ) : (
-        <header className="flex shrink-0 flex-col gap-0.5 px-6 pb-2 pt-5">
-          <h1 className="text-[17px] font-semibold tracking-[-0.01em] text-fg">{title}</h1>
-          {description ? <p className="text-[12.5px] text-muted">{description}</p> : null}
-        </header>
-      )}
-
       <div
         data-page-content=""
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 md:px-6"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]"
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
           {is_narrow && description ? (

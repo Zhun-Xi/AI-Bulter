@@ -7,14 +7,14 @@ import { DURATION_INSTANT, DURATION_QUICK, EASE_IN, EASE_OUT } from "@/ui/motion
 
 const TOAST_MOTION: PresenceMotion = {
   enter: {
-    from: { opacity: "0", transform: "translate3d(0, -8px, 0) scale(0.98)" },
+    from: { opacity: "0", transform: "translate3d(0, 8px, 0) scale(0.98)" },
     to: { opacity: "1", transform: "translate3d(0, 0, 0) scale(1)" },
     duration: DURATION_QUICK,
     easing: EASE_OUT,
   },
   exit: {
     from: { opacity: "1", transform: "translate3d(0, 0, 0) scale(1)" },
-    to: { opacity: "0", transform: "translate3d(0, -6px, 0) scale(0.98)" },
+    to: { opacity: "0", transform: "translate3d(0, 6px, 0) scale(0.98)" },
     duration: DURATION_INSTANT,
     easing: EASE_IN,
   },
@@ -26,14 +26,17 @@ const TOAST_MOTION: PresenceMotion = {
  * 退场由 `Presence` 播完后才把条目从 store 里删掉，所以 store 的自动消失定时器
  * 不会被动画拖住：到点只是把 `open` 置假，动画播完才真正卸载。
  *
- * 宽屏贴右下角；窄屏移到页头下方——手机上右下角正是输入框和发送键的位置，
- * 盖住会挡住操作。
+ * 居中浮在距底部 80px 处（叠加安全区与软键盘遮挡高度），避免挤占内容布局，
+ * 同时避开窄屏底栏与桌面端单行输入条。
  */
 export function ToastViewport() {
   const toasts = useAppStore((state) => state.toasts);
 
   return (
-    <div className="pointer-events-none fixed z-[60] flex w-[calc(100vw-32px)] max-w-sm flex-col gap-2 bottom-4 right-4 max-md:bottom-auto max-md:right-auto max-md:left-1/2 max-md:top-[calc(var(--safe-top)+60px)] max-md:w-[calc(100vw-24px)] max-md:-translate-x-1/2">
+    <div
+      className="pointer-events-none fixed inset-x-4 z-[60] mx-auto flex w-fit max-w-[448px] flex-col items-center gap-2"
+      style={{ bottom: "calc(var(--safe-bottom) + var(--keyboard-inset) + 80px)" }}
+    >
       {toasts.map((toast) => (
         <ToastRow key={toast.id} toast={toast} />
       ))}
@@ -59,17 +62,17 @@ function ToastRow({ toast }: { toast: ToastItem }) {
       role="status"
       on_exit_complete={() => dismissToast(toast.id)}
       className={cn(
-        "pointer-events-none flex items-start gap-2 rounded-card p-3 text-[13.5px] shadow-float",
+        "pointer-events-none flex min-h-[36px] max-w-full items-start gap-1.5 rounded-pill py-2 pl-4 pr-2.5 text-[13.5px] leading-[20px] shadow-float",
         toast.tone === "error" ? "bg-danger text-white" : "bg-bubble-user text-bubble-user-fg",
       )}
     >
-      <span className="min-w-0 flex-1 break-words">{toast.message}</span>
+      <span className="min-w-0 break-words">{toast.message}</span>
       <button
         type="button"
         aria-label="关闭提示"
         onClick={() => setOpen(false)}
-        // touch-target：图标很小，触控时居中垫出 44×44 热区。
-        className="touch-target pointer-events-auto -m-2 mt-0 shrink-0 p-2 opacity-70 transition-opacity hover:opacity-100"
+        // touch-target：图标很小，触控时居中垫出 44×44 热区，同时保持单行 36px 高度。
+        className="touch-target pointer-events-auto inline-flex size-5 shrink-0 items-center justify-center rounded-full opacity-70 transition-opacity hover:opacity-100"
       >
         <X size={14} />
       </button>

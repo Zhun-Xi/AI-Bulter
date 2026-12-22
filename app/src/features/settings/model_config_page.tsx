@@ -12,12 +12,7 @@ import { useModelConfigStore } from "@/stores/model_config_store";
 import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/primitives/menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-} from "@/ui/primitives/dialog";
+import { Alert } from "@/ui/primitives/alert";
 import { SettingsDetailLayout } from "./settings_page";
 import { ProviderCard } from "./provider_card";
 import { ModelSettingsDialog } from "./model_settings_dialog";
@@ -242,24 +237,26 @@ export function ModelConfigPage() {
         />
       ) : null}
 
-      {deleting ? (
-        <Dialog open onOpenChange={(open) => !open && !is_deleting && setDeleting(null)}>
-          <DialogContent size="sm">
-            <DialogHeader
-              title="删除模型配置"
-              description={`「${deleting.name}」的 API Key 会同时从系统钥匙串中删除。`}
-            />
-            <DialogFooter>
-              <Button variant="ghost" disabled={is_deleting} onClick={() => setDeleting(null)}>
-                取消
-              </Button>
-              <Button variant="danger" disabled={is_deleting} onClick={() => void handleDeleteConfig()}>
-                {is_deleting ? "删除中…" : "删除"}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      ) : null}
+      <Alert
+        open={deleting !== null}
+        onOpenChange={(open) => !open && !is_deleting && setDeleting(null)}
+        title="删除模型配置"
+        description={`「${deleting?.name ?? ""}」的 API Key 会同时从系统钥匙串中删除。`}
+        actions={[
+          {
+            label: "取消",
+            variant: "cancel",
+            disabled: is_deleting,
+            onClick: () => setDeleting(null),
+          },
+          {
+            label: is_deleting ? "删除中…" : "删除",
+            variant: "destructive",
+            disabled: is_deleting,
+            onClick: () => void handleDeleteConfig(),
+          },
+        ]}
+      />
     </SettingsDetailLayout>
   );
 }

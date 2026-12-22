@@ -3,15 +3,12 @@ import { useNavigate, useParams } from "react-router-dom";
 import { AlertCircle, ArrowUpRight, GitBranch, PanelLeft, SquarePen } from "lucide-react";
 import type {
   ConversationAttachment,
-  MemoryEmbeddingStatus,
   ModelConfigView,
 } from "@/types/domain";
 import { getMemoryEmbeddingStatus } from "@/api/memory_api";
-import { describeEmbeddingProgress, progressPercent } from "@/shared/lib/embedding_progress";
-import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { readModelEffort, writeModelEffort } from "@/shared/lib/model_effort_preference";
-import { Button, CircleButton, IconButton } from "@/ui/primitives/button";
+import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { TextInput } from "@/ui/primitives/input";
 import {
@@ -26,7 +23,7 @@ import { useChatStore } from "@/stores/chat_store";
 import { useComposeDraftStore } from "@/stores/compose_draft_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
-import { MobileTopBar } from "@/app/shell/mobile_shell";
+import { usePageChrome, type PageHeaderAction } from "@/app/shell/page_chrome";
 import { BranchTreeDialog } from "./branch_tree_dialog";
 import { ChatComposer } from "./chat_composer";
 import { MessageList } from "./message_list";
@@ -93,7 +90,6 @@ export function ChatPage() {
   const [is_branch_tree_open, setBranchTreeOpen] = useState(false);
   const [is_rename_open, setRenameOpen] = useState(false);
   const [title_draft, setTitleDraft] = useState("");
-  const [embedding_status, setEmbeddingStatus] = useState<MemoryEmbeddingStatus | null>(null);
 
   /** 用户主动改选择：写入当前会话记录，并把强度记为跨会话偏好。 */
   function commitSelection(next: ChatModelSelection): void {
@@ -283,21 +279,38 @@ export function ChatPage() {
     return () => window.clearInterval(timer);
   }, [is_stream_connected, is_generating, has_streaming_node, refreshSnapshot]);
 
-  // 仅在生成期间关心本地记忆模型：它可能阻塞首轮记忆检索，需要给用户进度反馈。
+  // 仅在生成期间关心本地记忆模型：它可能阻塞首轮记忆检索，走全局即时反馈，不挤占输入区。
   useEffect(() => {
     if (!is_generating) {
-      setEmbeddingStatus(null);
       return;
     }
     let is_cancelled = false;
+    let notified_kind: "downloading" | "failed" | null = null;
     async function refreshEmbeddingStatus(): Promise<void> {
       try {
         const status = await getMemoryEmbeddingStatus();
-        if (!is_cancelled) {
-          setEmbeddingStatus(status);
+        if (is_cancelled) {
+          return;
+        }
+        if (status.state === "loading" && status.phase === "downloading") {
+          if (notified_kind !== "downloading") {
+            notified_kind = "downloading";
+            useAppStore
+              .getState()
+              .pushToast("正在准备本地记忆模型，可在记忆页查看进度", "info");
+          }
+        } else if (status.state === "failed") {
+          if (notified_kind !== "failed") {
+            notified_kind = "failed";
+            useAppStore
+              .getState()
+              .pushToast("本地记忆模型不可用，可在记忆页重试加载", "info");
+          }
+        } else {
+          notified_kind = null;
         }
       } catch {
-        // 查询失败不打扰聊天，静默保留上一次结果。
+        // 查询失败不打扰聊天，静默等待下次轮询。
       }
     }
     void refreshEmbeddingStatus();
@@ -409,71 +422,147 @@ export function ChatPage() {
   }
 
   const is_load_failed = !is_loading && !conversation && Boolean(last_error);
+  const convertTemp = useSessionStore((state) => state.convertTemp);
+  const [is_converting, setConverting] = useState(false);
+  const chat_body_ref = useRef<HTMLDivElement | null>(null);
+  const composer_overlay_ref = useRef<HTMLDivElement | null>(null);
 
-  const top_bar = is_narrow ? (
-    <MobileTopBar
-      left={
-        <CircleButton label="会话历史" onClick={openSessionDrawer}>
-          <PanelLeft size={19} />
-        </CircleButton>
-      }
-      title={
-        conversation ? (
-          <button
-            type="button"
-            onClick={openRename}
-            title="点击重命名"
-            className="mx-auto block max-w-full truncate rounded-pill px-2 py-1 text-[16px] font-semibold tracking-[-0.01em] text-fg"
-          >
-            {title}
-          </button>
-        ) : (
-          <h1 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-fg">
-            {title}
-          </h1>
-        )
-      }
-      right={
-        <CircleButton label="新建会话" onClick={handleNewSession}>
-          <SquarePen size={18} />
-        </CircleButton>
-      }
-    />
-  ) : (
-    <DesktopChatHeader
-      title={title}
-      conversation={conversation}
-      is_loading={is_loading}
-      has_streaming_node={has_streaming_node}
-      on_open_branch_tree={() => setBranchTreeOpen(true)}
-      is_branch_tree_available={Boolean(conversation) && !is_loading}
-    />
-  );
+  // 动态同步悬浮输入区高度到 CSS 变量，保证消息列表滚到底部时完整避让输入栏，
+  // 同时向上滚动时消息能平滑穿透液态玻璃输入栏而不被硬切割。
+  useEffect(() => {
+    const body = chat_body_ref.current;
+    const overlay = composer_overlay_ref.current;
+    if (!body || !overlay) {
+      return;
+    }
+    const sync = (): void => {
+      body.style.setProperty("--chat-composer-clearance", `${Math.ceil(overlay.offsetHeight)}px`);
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(sync);
+    observer.observe(overlay);
+    return () => observer.disconnect();
+  }, [has_messages, conversationId, is_loading]);
+
+  async function handleConvertTemp(): Promise<void> {
+    if (!conversation || !conversation.isTemp || is_converting || has_streaming_node) {
+      return;
+    }
+    setConverting(true);
+    const new_id = await convertTemp(conversation.id);
+    setConverting(false);
+    if (new_id) {
+      navigate(`/chat/${new_id}`);
+    }
+  }
+
+  const is_branch_tree_available = Boolean(conversation) && !is_loading;
+
+  const desktop_right_actions: PageHeaderAction[] = [
+    {
+      id: "branch-tree",
+      label: "分支结构",
+      title: is_branch_tree_available ? "查看分支结构" : "会话加载后可查看分支结构",
+      icon: <GitBranch size={17} />,
+      variant: "icon",
+      disabled: !is_branch_tree_available,
+      onClick: () => setBranchTreeOpen(true),
+    },
+  ];
+  if (conversation?.isTemp) {
+    desktop_right_actions.push({
+      id: "convert-temp",
+      label: is_converting ? "转换中…" : "转为正式",
+      title: has_streaming_node ? "生成结束后才能转为正式会话" : undefined,
+      icon: <ArrowUpRight size={14} />,
+      variant: "secondary",
+      disabled: is_converting || has_streaming_node,
+      onClick: () => void handleConvertTemp(),
+    });
+  }
+
+  usePageChrome({
+    header: is_narrow
+      ? {
+          titleAlign: "center",
+          leftActions: [
+            {
+              id: "session-drawer",
+              label: "会话历史",
+              icon: <PanelLeft size={19} />,
+              variant: "circle",
+              onClick: openSessionDrawer,
+            },
+          ],
+          title: conversation ? (
+            <button
+              type="button"
+              onClick={openRename}
+              title="点击重命名"
+              className="mx-auto block max-w-full truncate rounded-pill px-2 py-1 text-[16px] font-semibold tracking-[-0.01em] text-fg"
+            >
+              {title}
+            </button>
+          ) : (
+            title
+          ),
+          rightActions: [
+            {
+              id: "new-session",
+              label: "新建会话",
+              icon: <SquarePen size={18} />,
+              variant: "circle",
+              onClick: handleNewSession,
+            },
+          ],
+        }
+      : {
+          titleAlign: "left",
+          title,
+          badge: conversation?.isTemp ? (
+            <span className="shrink-0 rounded-pill bg-accent-soft px-2 text-[11px] leading-5 text-accent">
+              临时
+            </span>
+          ) : undefined,
+          rightActions: desktop_right_actions,
+        },
+    // 聊天页有消息时由底部悬浮输入区自带对比度渐变，空态无滚动内容无需渐变，避免与底栏重复叠加。
+    tabBar: { visible: true, scrim: false },
+  });
+
+  const has_temp_banner = Boolean(conversation?.isTemp && has_messages);
+  const has_not_configured_banner = Boolean(is_not_configured && has_messages);
+  const has_top_banner = has_temp_banner || has_not_configured_banner;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {top_bar}
+      {has_top_banner ? (
+        <div className="shrink-0 pt-[var(--page-header-offset)]">
+          {has_temp_banner ? (
+            <div className="flex items-center gap-2 px-4 py-1.5 text-[12px] text-fg-soft md:px-6">
+              <span className="min-w-0 flex-1 truncate">
+                临时会话不会保存，关闭应用后消失
+              </span>
+            </div>
+          ) : null}
 
-      {conversation?.isTemp && has_messages ? (
-        <div className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-[12px] text-fg-soft md:px-6">
-          <span className="min-w-0 flex-1 truncate">
-            临时会话不会保存，关闭应用后消失
-          </span>
-        </div>
-      ) : null}
-
-      {is_not_configured && has_messages ? (
-        <div className="flex shrink-0 items-center gap-2 px-4 py-2 text-[13px] text-fg md:px-6">
-          <AlertCircle size={15} className="shrink-0 text-danger" />
-          <span className="min-w-0 flex-1">{last_error ?? NO_MODEL_MESSAGE}</span>
-          <Button size="sm" variant="secondary" onClick={() => navigate("/settings/model")}>
-            去配置
-          </Button>
+          {has_not_configured_banner ? (
+            <div className="flex items-center gap-2 px-4 py-2 text-[13px] text-fg md:px-6">
+              <AlertCircle size={15} className="shrink-0 text-danger" />
+              <span className="min-w-0 flex-1">{last_error ?? NO_MODEL_MESSAGE}</span>
+              <Button size="sm" variant="secondary" onClick={() => navigate("/settings/model")}>
+                去配置
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
       {is_load_failed ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center">
+        <div className="flex min-h-0 flex-1 items-center justify-center pt-[var(--page-header-offset)]">
           <EmptyState
             icon={<AlertCircle size={22} />}
             title="加载会话失败"
@@ -497,7 +586,7 @@ export function ChatPage() {
           is_temp={draft_mode === "temp"}
         />
       ) : is_loading ? (
-        <MessageList model_selection={model_selection} />
+        <MessageList model_selection={model_selection} top_offset={!has_top_banner} />
       ) : !has_messages ? (
         <ChatHero
           on_send={handleSend}
@@ -505,25 +594,31 @@ export function ChatPage() {
           is_temp={Boolean(conversation?.isTemp)}
         />
       ) : (
-        <>
-          <MessageList model_selection={model_selection} />
-          <div className="shrink-0">
-            <div className="mx-auto w-full max-w-[780px] px-3 pb-3 pt-1 md:px-6 md:pb-5">
-              {embedding_status?.state === "loading" &&
-              embedding_status.phase === "downloading" ? (
-                <EmbeddingProgressBanner status={embedding_status} />
-              ) : embedding_status?.state === "failed" && is_generating ? (
-                <p className="mb-2 flex items-start gap-1.5 rounded-card bg-surface/80 px-3 py-2 text-[12px] leading-relaxed text-fg-soft">
-                  <AlertCircle size={13} className="mt-0.5 shrink-0" />
-                  <span className="min-w-0 break-words">
-                    本地记忆模型不可用，可在记忆页重试加载
-                  </span>
-                </p>
-              ) : null}
-              <ChatComposer {...composer_binding} on_send={handleSend} />
+        <div
+          ref={chat_body_ref}
+          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <MessageList model_selection={model_selection} top_offset={!has_top_banner} />
+          <div
+            ref={composer_overlay_ref}
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+          >
+            {/* 底部对比度增强渐变：存在消息内容时铺在主内容区与悬浮输入栏之间。 */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[calc(100%+28px)]"
+              style={{
+                background:
+                  "linear-gradient(to top, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0) 100%)",
+              }}
+            />
+            <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-6">
+              <div className="pointer-events-auto">
+                <ChatComposer {...composer_binding} on_send={handleSend} />
+              </div>
             </div>
           </div>
-        </>
+        </div>
       )}
 
       {is_branch_tree_open && conversation ? (
@@ -564,80 +659,6 @@ export function ChatPage() {
   );
 }
 
-/** 桌面端页头：标题、临时标记、分支结构与转为正式。 */
-function DesktopChatHeader({
-  title,
-  conversation,
-  is_loading,
-  has_streaming_node,
-  on_open_branch_tree,
-  is_branch_tree_available,
-}: {
-  title: string;
-  conversation: ReturnType<typeof useChatStore.getState>["conversation"];
-  is_loading: boolean;
-  has_streaming_node: boolean;
-  on_open_branch_tree: () => void;
-  is_branch_tree_available: boolean;
-}) {
-  const navigate = useNavigate();
-  const convertTemp = useSessionStore((state) => state.convertTemp);
-  const [is_converting, setConverting] = useState(false);
-
-  async function handleConvertTemp(): Promise<void> {
-    if (!conversation || !conversation.isTemp || is_converting || has_streaming_node) {
-      return;
-    }
-    setConverting(true);
-    const new_id = await convertTemp(conversation.id);
-    setConverting(false);
-    if (new_id) {
-      navigate(`/chat/${new_id}`);
-    }
-  }
-
-  return (
-    <header className="flex h-14 shrink-0 items-center gap-2 px-6">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-fg">
-          {title}
-        </h1>
-        {conversation?.isTemp ? (
-          <span className="shrink-0 rounded-pill bg-accent-soft px-2 text-[11px] leading-5 text-accent">
-            临时
-          </span>
-        ) : null}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1">
-        <IconButton
-          label="分支结构"
-          title={
-            is_branch_tree_available ? "查看分支结构" : "会话加载后可查看分支结构"
-          }
-          disabled={!is_branch_tree_available}
-          onClick={on_open_branch_tree}
-        >
-          <GitBranch size={17} />
-        </IconButton>
-        {conversation?.isTemp ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={is_converting || has_streaming_node}
-            title={has_streaming_node ? "生成结束后才能转为正式会话" : undefined}
-            onClick={() => void handleConvertTemp()}
-          >
-            <ArrowUpRight size={14} />
-            {is_converting ? "转换中…" : "转为正式"}
-          </Button>
-        ) : null}
-        {is_loading ? null : null}
-      </div>
-    </header>
-  );
-}
-
 /** 空会话主视觉：居中标题 + 贴底输入条 + 四枚快捷气泡。 */
 function ChatHero({
   on_send,
@@ -661,7 +682,7 @@ function ChatHero({
      * 手机上把输入条贴到导航栏上方：标题区吃满剩余空间（flex-1 居中），
      * 输入条固定在底部——单手拇指不挪手就能够到输入框与发送键。
      */
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-4 md:justify-center md:px-6 md:pb-16">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] pt-[calc(16px+var(--page-header-offset))] md:justify-center md:px-6 md:pb-16">
       <div className="flex w-full max-w-[780px] flex-col max-md:min-h-0 max-md:flex-1 md:mx-auto">
         {/* 只给主内容打标记：下面的输入条属于「底部输入区」，换页时原地不动。 */}
         <div
@@ -691,40 +712,6 @@ function ChatHero({
           />
         </div>
       </div>
-    </div>
-  );
-}
-
-/** 聊天生成期间展示本地记忆模型的下载进度，不打断对话流。 */
-function EmbeddingProgressBanner({ status }: { status: MemoryEmbeddingStatus }) {
-  const percent = progressPercent(status);
-  const description = describeEmbeddingProgress(status);
-
-  return (
-    <div className="mb-2 min-w-0 rounded-card bg-surface/80 px-3 py-2">
-      <p className="min-w-0 break-words text-[12px] text-fg">
-        {status.phase === "loading"
-          ? "正在加载本地记忆模型…"
-          : `正在准备本地记忆模型 · ${percent}%`}
-      </p>
-      {status.phase === "loading" ? null : (
-        <>
-          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-pill bg-hover">
-            <div
-              // 当前文件名变化时重新挂载，避免跨文件重置产生过渡滞后。
-              key={status.currentFile ?? "idle"}
-              className={cn(
-                "h-full rounded-pill bg-accent",
-                percent > 0 ? "transition-[width] duration-200" : "transition-none",
-              )}
-              style={{ width: `${percent}%` }}
-            />
-          </div>
-          <p className="mt-1 min-w-0 truncate text-[11px] text-muted">
-            {description ?? "正在准备模型文件"}
-          </p>
-        </>
-      )}
     </div>
   );
 }

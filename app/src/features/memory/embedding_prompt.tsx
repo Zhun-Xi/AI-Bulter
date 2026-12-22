@@ -4,6 +4,7 @@ import type { MemoryEmbeddingStatus } from "@/types/domain";
 import { setMcpServerEnabled } from "@/api/mcp_api";
 import { useAppStore } from "@/stores/app_store";
 import { Button } from "@/ui/primitives/button";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -303,31 +304,31 @@ export function EmbeddingEnablePrompt({
   on_later,
 }: EmbeddingEnablePromptProps) {
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && on_later()}>
-      <DialogContent size="sm">
-        <DialogHeader
-          title="向量模型已就绪"
-          description={
-            is_already_enabled
-              ? "记忆功能当前已开启，接下来 AI 就能在对话中检索、新增、更新记忆。"
-              : "启用后 AI 可以在对话中检索、新增、更新记忆。不启用也不影响正常对话，随时可在「设置 → MCP」或底部提示里开启。"
-          }
-        />
-        <DialogFooter>
-          <Button variant="ghost" onClick={on_later}>
-            稍后
-          </Button>
-          {is_already_enabled ? (
-            <Button variant="primary" onClick={on_later}>
-              知道了
-            </Button>
-          ) : (
-            <Button variant="primary" disabled={is_enabling} onClick={on_enable}>
-              {is_enabling ? "启用中…" : "启用记忆"}
-            </Button>
-          )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <Alert
+      open={open}
+      onOpenChange={(next) => !next && on_later()}
+      title="向量模型已就绪"
+      description={
+        is_already_enabled
+          ? "记忆功能当前已开启，接下来 AI 就能在对话中检索、新增、更新记忆。"
+          : "启用后 AI 可以在对话中检索、新增、更新记忆。不启用也不影响正常对话，随时可在「设置 → MCP」或底部提示里开启。"
+      }
+      actions={
+        is_already_enabled
+          ? [
+              { label: "稍后", variant: "cancel", onClick: on_later },
+              { label: "知道了", variant: "default", onClick: on_later },
+            ]
+          : [
+              { label: "稍后", variant: "cancel", disabled: is_enabling, onClick: on_later },
+              {
+                label: is_enabling ? "启用中…" : "启用记忆",
+                variant: "default",
+                disabled: is_enabling,
+                onClick: on_enable,
+              },
+            ]
+      }
+    />
   );
 }

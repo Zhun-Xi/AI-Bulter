@@ -1,17 +1,23 @@
-import { useState } from "react";
-import { Check, ChevronDown, Cpu, Settings } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Brain,
+  Check,
+  ChevronRight,
+  Eye,
+  Settings,
+} from "lucide-react";
 import type { ModelConfigView, ModelReasoningEffort, ModelSetting } from "@/types/domain";
+import { inferModelDefaults } from "@/api/model_config_api";
 import { cn } from "@/shared/lib/cn";
 import { readModelEffort } from "@/shared/lib/model_effort_preference";
 import {
-  createDefaultModelSetting,
   findHighestLevel,
   findReasoningLevelLabel,
   formatContextWindowLabel,
+  normalizeModelSetting,
 } from "@/shared/lib/model_setting";
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/ui/primitives/menu";
-
-const DEFAULT_MODEL_SETTING: ModelSetting = createDefaultModelSetting();
+import { Sheet } from "@/ui/primitives/sheet";
+import { ModelBrandIcon, ProviderBrandIcon } from "./model_brand_icons";
 
 /** 对话页当前的模型选择；按会话记在内存里，不写回配置。 */
 export interface ChatModelSelection {
@@ -27,26 +33,40 @@ export interface ModelSelectorProps {
   on_selection_change: (selection: ChatModelSelection) => void;
   /** 打开模型配置页；未配置模型时也能从这里直达。 */
   on_manage_configs: () => void;
-  /**
-   * 紧凑形态：常驻输入胶囊内，未聚焦时只留一个图标。
-   *
-   * 手机上胶囊宽度就是屏幕宽度，完整文字会吃掉文本域的空间；
-   * 收成图标后，用户想换模型时点一下输入框就展开，不需要先腾出地方。
-   */
+  /** 紧凑形态（手机输入胶囊内）。 */
   compact?: boolean;
   /** 紧凑形态下是否已展开文字；非紧凑形态忽略。 */
   is_expanded?: boolean;
-  /** 追加到触发按钮上的类名；用于让调用方决定它在父级布局里的位置。 */
+  /** 面板开合变化通知；供父容器在浮层挂载于 Portal 时保持展开态。 */
+  on_open_change?: (open: boolean) => void;
+  /** 追加到触发按钮外层容器的类名。 */
   className?: string;
 }
 
+/** 触发按钮文本自适应层级：1 = 全量（厂商+模型+思考），2 = 中等（模型+思考），3 = 紧凑（模型省略）。 */
+type TriggerDisplayTier = 1 | 2 | 3;
+
 function findModelSetting(config: ModelConfigView, model: string): ModelSetting {
-  return config.modelSettings?.[model] ?? DEFAULT_MODEL_SETTING;
+  return normalizeModelSetting(config.modelSettings?.[model]);
 }
 
-/** 模型是否参与思考档位：开关打开且方言不是「不发送」。 */
+/** 模型是否参与思考档位：开关打开，且配置了方言或思考档位。 */
 function isReasoningEnabled(setting: ModelSetting): boolean {
-  return setting.supportsReasoning && setting.reasoningDialect !== "none";
+  return (
+    setting.supportsReasoning &&
+    (setting.reasoningDialect !== "none" || setting.reasoningLevels.length > 0)
+  );
+}
+
+/** 模型是否支持视觉输入：优先读已保存的 inputTypes，未显式配置时按模型名推断。 */
+function hasVisionSupport(config: ModelConfigView, model: string, setting: ModelSetting): boolean {
+  if (setting.inputTypes.includes("image") || setting.inputTypes.includes("video")) {
+    return true;
+  }
+  if (!config.modelSettings?.[model]) {
+    return inferModelDefaults(model).inputTypes.includes("image");
+  }
+  return false;
 }
 
 /** 「不发送」类档位写法；会话覆盖里的 off/none 一律视作跟随默认。 */
@@ -78,7 +98,23 @@ function findEffectiveEffort(
   return null;
 }
 
-/** 输入条上的模型选择器：单面板三段式——顶部厂商、中间模型、底部思考档位。 */
+/**
+ * 把上下文窗口长度映射成胶囊档位标签：
+ * 支持 `≥2M` / `≥1M` / `≥512K` / `≥256K` / `≥128K`，更小窗口回退紧凑数字（如 64K）。
+ */
+function formatContextTierPill(context_window: number | null): string {
+  if (context_window === null || !Number.isFinite(context_window) || context_window <= 0) {
+    return "";
+  }
+  if (context_window >= 2_000_000) return "≥2M";
+  if (context_window >= 1_000_000) return "≥1M";
+  if (context_window >= 512_000) return "≥512K";
+  if (context_window >= 256_000) return "≥256K";
+  if (context_window >= 128_000) return "≥128K";
+  return formatContextWindowLabel(context_window);
+}
+
+/** 输入条上的模型选择器：无默认底色触发钮 + Apple HIG 底部工作表（含堆叠二级供应商列表）。 */
 export function ModelSelector({
   configs,
   selection,
@@ -86,10 +122,12 @@ export function ModelSelector({
   on_manage_configs,
   compact = false,
   is_expanded = true,
+  on_open_change,
   className,
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
-  /** 正在浏览的厂商；档位区跟随这个厂商里已提交选中的模型。 */
+  const [is_provider_sheet_open, setProviderSheetOpen] = useState(false);
+  /** 正在浏览的厂商；模型列表与思考深度区跟随这个厂商。 */
   const [browsing_config_id, setBrowsingConfigId] = useState<string | null>(null);
 
   const selected_config =
@@ -100,11 +138,9 @@ export function ModelSelector({
   const selected_model =
     selected_config && selection.model && selected_config.models.includes(selection.model)
       ? selection.model
-      : // 主模型列为空的配置（新建后还没拉到模型）视作未选择。
-        (selected_config?.model || null);
+      : (selected_config?.model || null);
   const browsing_config =
     configs.find((config) => config.id === browsing_config_id) ?? selected_config;
-  // 浏览厂商内已提交选中的模型；浏览到未提交过选择的厂商时为 null，档位区给出引导。
   const browsing_model =
     browsing_config != null &&
     selection.config_id === browsing_config.id &&
@@ -117,177 +153,524 @@ export function ModelSelector({
     selected_model,
     selection.reasoning_effort,
   );
+  const effort_label = effective_effort ? findReasoningLevelLabel(effective_effort) : null;
 
-  function handleOpenChange(next_open: boolean): void {
-    setOpen(next_open);
-    if (next_open) {
-      setBrowsingConfigId(selected_config?.id ?? null);
-    }
-  }
-
-  const label = !selected_config
+  const provider_name = selected_config?.name ?? "";
+  const model_display_name = !selected_config
     ? configs.length === 0
       ? "未配置模型"
       : "选择模型"
-    : selected_model
-      ? `${selected_config.name} · ${selected_model}`
-      : selected_config.name;
+    : selected_model ?? selected_config.name;
+  const full_label = selected_config && selected_model
+    ? `${selected_config.name} · ${selected_model}`
+    : model_display_name;
 
-  // 紧凑形态收起时只剩图标：做一次无障碍名称兜底，读屏用户仍能听到当前模型。
+  // ── 触发按钮三级自适应宽度测量 ─────────────────────────────────────────
+  const slot_ref = useRef<HTMLDivElement | null>(null);
+  const tier1_measure_ref = useRef<HTMLSpanElement | null>(null);
+  const tier2_measure_ref = useRef<HTMLSpanElement | null>(null);
+  const [display_tier, setDisplayTier] = useState<TriggerDisplayTier>(1);
+
   const is_icon_only = compact && !is_expanded;
+
+  useLayoutEffect(() => {
+    if (is_icon_only) {
+      return;
+    }
+    const slot = slot_ref.current;
+    if (!slot) {
+      return;
+    }
+
+    const measure = (): void => {
+      const available = slot.clientWidth;
+      if (available <= 0) {
+        return;
+      }
+      const tier1_width = tier1_measure_ref.current?.offsetWidth ?? 0;
+      const tier2_width = tier2_measure_ref.current?.offsetWidth ?? 0;
+      if (tier1_width > 0 && available >= tier1_width) {
+        setDisplayTier(1);
+      } else if (tier2_width > 0 && available >= tier2_width) {
+        setDisplayTier(2);
+      } else {
+        setDisplayTier(3);
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(slot);
+    return () => observer.disconnect();
+  }, [is_icon_only, provider_name, model_display_name, effort_label, compact]);
+
+  // ── 列表滚动定位到当前选中模型 ───────────────────────────────────────────
+  const model_card_refs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (!open || !browsing_model) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const card = model_card_refs.current[browsing_model];
+      card?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, browsing_config?.id, browsing_model]);
+
+  function handleOpenChange(next_open: boolean): void {
+    setOpen(next_open);
+    if (!next_open) {
+      setProviderSheetOpen(false);
+    } else {
+      setBrowsingConfigId(selected_config?.id ?? null);
+    }
+    on_open_change?.(next_open);
+  }
+
+  function handleSelectModel(config: ModelConfigView, model: string): void {
+    const setting = findModelSetting(config, model);
+    const remembered = readModelEffort(config.id, model);
+    const keeps =
+      isReasoningEnabled(setting) &&
+      remembered !== null &&
+      setting.reasoningLevels.includes(remembered);
+    on_selection_change({
+      config_id: config.id,
+      model,
+      reasoning_effort: keeps ? remembered : null,
+    });
+    requestAnimationFrame(() => {
+      model_card_refs.current[model]?.scrollIntoView({
+        block: "nearest",
+        behavior: "smooth",
+      });
+    });
+  }
+
+  function handleSelectProvider(config_id: string): void {
+    setBrowsingConfigId(config_id);
+    setProviderSheetOpen(false);
+  }
+
+  function handleManageConfigs(): void {
+    setProviderSheetOpen(false);
+    handleOpenChange(false);
+    on_manage_configs();
+  }
+
   const accessible_label = is_icon_only
-    ? `选择本次对话使用的厂商与模型，当前：${label}`
+    ? `选择本次对话使用的厂商与模型，当前：${full_label}`
     : "选择本次对话使用的厂商与模型";
 
+  const trigger_icon_size = compact ? 17 : 15;
+  const trigger_icon = selected_model ? (
+    <ModelBrandIcon
+      model={selected_model}
+      size={trigger_icon_size}
+      className="inline-flex shrink-0 items-center justify-center"
+    />
+  ) : (
+    <ProviderBrandIcon
+      config={selected_config}
+      size={trigger_icon_size}
+      className="inline-flex shrink-0 items-center justify-center"
+    />
+  );
+
+  const show_provider_in_trigger =
+    display_tier === 1 && Boolean(selected_config && selected_model);
+  const show_effort_in_trigger = display_tier <= 2 && Boolean(effort_label);
+
   return (
-    <Menu open={open} onOpenChange={handleOpenChange}>
-      <MenuTrigger
+    <div ref={slot_ref} className={cn("relative flex min-w-0 max-w-full items-center", className)}>
+      {/* 隐藏测量层：精确测量第 1 档与第 2 档的自然宽度，决定当前展示层级。 */}
+      {!is_icon_only ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute left-0 top-0 -z-10 flex whitespace-nowrap"
+        >
+          <span
+            ref={tier1_measure_ref}
+            className={cn(
+              "inline-flex items-center gap-1.5 text-[13px] font-medium",
+              compact ? "px-3" : "px-2.5",
+            )}
+          >
+            <span style={{ width: trigger_icon_size, height: trigger_icon_size }} />
+            {selected_config && selected_model ? (
+              <span>{selected_config.name} · {selected_model}</span>
+            ) : (
+              <span>{model_display_name}</span>
+            )}
+            {effort_label ? (
+              <span className="rounded-pill px-1.5 text-[10.5px]">{effort_label}</span>
+            ) : null}
+          </span>
+          <span
+            ref={tier2_measure_ref}
+            className={cn(
+              "inline-flex items-center gap-1.5 text-[13px] font-medium",
+              compact ? "px-3" : "px-2.5",
+            )}
+          >
+            <span style={{ width: trigger_icon_size, height: trigger_icon_size }} />
+            <span>{model_display_name}</span>
+            {effort_label ? (
+              <span className="rounded-pill px-1.5 text-[10.5px]">{effort_label}</span>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
+
+      {/*
+       * 触发按钮：默认无背景色，减少输入框视觉负担；
+       * hover / active 交互与左侧「＋」附件按钮保持一致（hover:bg-fg/10 active:bg-fg/15）。
+       */}
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         aria-label={accessible_label}
-        title={effective_effort ? `${label} · ${findReasoningLevelLabel(effective_effort)}` : label}
+        title={effort_label ? `${full_label} · ${effort_label}` : full_label}
+        onClick={() => handleOpenChange(!open)}
         className={cn(
-          // 非紧凑形态（桌面）保持原样：胶囊底 + 完整文字。
-          !compact &&
-            "inline-flex max-w-[260px] touch:min-h-11 items-center gap-1.5 rounded-pill bg-surface/80 px-2.5 py-1 text-[12.5px] text-fg-soft",
-          "transition-colors hover:bg-surface hover:text-fg",
-          compact &&
-            cn(
-              // 紧凑形态：高度锁 44px（与「＋」等高、满足触控下限），
-              // 宽度随内容走——收起时是 44px 正圆，展开时随文字变宽。
-              "inline-flex h-11 max-w-[220px] shrink-0 items-center gap-1 rounded-full text-[12.5px] text-fg-soft",
-              "transition-[max-width,padding,background-color] duration-[var(--duration-quick)]",
-              is_expanded ? "justify-start px-1.5" : "w-11 justify-center hover:bg-hover",
-            ),
-          className,
+          "inline-flex max-w-full shrink items-center gap-1.5 rounded-full text-[13px] font-medium text-fg-soft",
+          "bg-transparent transition-colors duration-[var(--duration-instant)]",
+          "hover:bg-fg/10 hover:text-fg active:bg-fg/15",
+          open && "bg-fg/10 text-fg",
+          compact
+            ? is_icon_only
+              ? "size-11 justify-center"
+              : "h-11 justify-start px-3"
+            : "h-9 touch:min-h-11 justify-start px-2.5",
         )}
       >
-        {/* 桌面端保留原来的小图标；手机上图标不再是装饰，而是唯一的收起态外观。 */}
-        <Cpu size={compact ? 17 : 13} className={cn("shrink-0", !compact && "max-md:hidden")} />
+        {trigger_icon}
         {is_icon_only ? null : (
           <>
-            <span className="min-w-0 truncate">{label}</span>
-            {effective_effort ? (
-              <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 text-[10.5px] text-accent">
-                {findReasoningLevelLabel(effective_effort)}
+            {show_provider_in_trigger ? (
+              <span className="shrink-0 whitespace-nowrap text-fg-soft">
+                {provider_name}
+                <span className="mx-1 text-muted">·</span>
               </span>
             ) : null}
-            <ChevronDown size={13} className="shrink-0 text-muted" />
+            <span className="min-w-0 truncate text-fg">{model_display_name}</span>
+            {show_effort_in_trigger ? (
+              <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-accent">
+                {effort_label}
+              </span>
+            ) : null}
           </>
         )}
-      </MenuTrigger>
-      <MenuContent align="end" min_width={280} className="max-w-[calc(100vw-24px)]">
-        {configs.length === 0 ? (
-          <div className="px-2.5 py-3 text-center text-[13px] text-muted">
-            还没有模型配置
-          </div>
-        ) : (
-          <>
-            <MenuLabel>厂商</MenuLabel>
-            <div
-              className="flex gap-1.5 overflow-x-auto px-1 pb-1.5 [scrollbar-width:none]"
-              // 横向滚动容器：声明后横滑归它，不触发「任意处右滑开抽屉」。
-              data-swipe-exempt
-            >
-              {configs.map((config) => (
+      </button>
+
+      {/* 一级 Sheet：模型选择器主面板 */}
+      <Sheet
+        open={open}
+        onOpenChange={handleOpenChange}
+        title="选择模型"
+        desktop_width_class="max-w-[520px]"
+      >
+        <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pb-[calc(var(--safe-bottom)+14px)] pt-1">
+          {configs.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
+              <p className="text-[14px] text-fg-soft">还没有可用的模型配置</p>
+              <p className="text-[12.5px] text-muted">请先添加供应商与 API Key</p>
+            </div>
+          ) : (
+            <>
+              {/* 1. 供应商 */}
+              <section className="shrink-0">
+                <div className="mb-1.5 text-[12px] font-medium text-muted">供应商</div>
                 <button
-                  key={config.id}
                   type="button"
-                  aria-label={`切换到厂商 ${config.name}`}
-                  aria-pressed={browsing_config?.id === config.id}
-                  onClick={() => setBrowsingConfigId(config.id)}
+                  onClick={() => setProviderSheetOpen(true)}
                   className={cn(
-                    "inline-flex max-w-[112px] shrink-0 touch:min-h-11 items-center rounded-pill px-3 py-1 text-[13px]",
-                    "transition-colors duration-[var(--duration-instant)]",
-                    browsing_config?.id === config.id
-                      ? "bg-accent text-accent-fg"
-                      : "bg-hover text-fg-soft hover:text-fg",
+                    "flex min-h-[46px] w-full items-center gap-2.5 rounded-[11px] bg-fg/[0.045] px-3.5 py-2.5 text-left",
+                    "transition-colors duration-[var(--duration-instant)] hover:bg-fg/[0.075] active:bg-fg/[0.11]",
                   )}
                 >
-                  <span className="truncate">{config.name}</span>
+                  <ProviderBrandIcon
+                    config={browsing_config}
+                    size={20}
+                    className="inline-flex shrink-0 items-center justify-center"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[14.5px] font-medium text-fg">
+                    {browsing_config?.name ?? "选择供应商"}
+                  </span>
+                  <ChevronRight size={16} className="shrink-0 text-muted" />
                 </button>
-              ))}
-            </div>
+              </section>
 
-            <MenuLabel>模型</MenuLabel>
-            <div className="max-h-[224px] overflow-y-auto">
-              {browsing_config && browsing_config.models.length > 0 ? (
-                browsing_config.models.map((model) => {
-                  const is_committed =
-                    selection.config_id === browsing_config.id && selection.model === model;
-                  const setting = findModelSetting(browsing_config, model);
-                  return (
-                    <button
-                      key={model}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={is_committed}
-                      onClick={() => {
-                        // 换模型时读「那个模型自己的」上次档位，不把上一个模型的档位带过来。
-                        const remembered = readModelEffort(browsing_config.id, model);
-                        const keeps =
-                          isReasoningEnabled(setting) &&
-                          remembered !== null &&
-                          setting.reasoningLevels.includes(remembered);
-                        on_selection_change({
-                          config_id: browsing_config.id,
-                          model,
-                          reasoning_effort: keeps ? remembered : null,
-                        });
-                      }}
+              {/* 2. 模型 Grid（限高可滚动，不把底部思考深度挤出去） */}
+              <section className="flex min-h-0 flex-col">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[12px] font-medium text-muted">模型</span>
+                  {browsing_config && browsing_config.models.length > 0 ? (
+                    <span className="text-[11.5px] tabular-nums text-muted">
+                      {browsing_config.models.length} 个
+                    </span>
+                  ) : null}
+                </div>
+
+                {browsing_config && browsing_config.models.length > 0 ? (
+                  <div className="max-h-[min(36vh,268px)] overflow-y-auto overscroll-contain pr-0.5">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {browsing_config.models.map((model) => {
+                        const is_committed =
+                          selection.config_id === browsing_config.id &&
+                          selection.model === model;
+                        const setting = findModelSetting(browsing_config, model);
+                        const has_vision = hasVisionSupport(browsing_config, model, setting);
+                        const has_reasoning = setting.supportsReasoning;
+                        const context_pill = formatContextTierPill(
+                          setting.contextWindow ?? browsing_config.contextWindow,
+                        );
+
+                        return (
+                          <button
+                            key={model}
+                            ref={(el) => {
+                              model_card_refs.current[model] = el;
+                            }}
+                            type="button"
+                            role="radio"
+                            aria-checked={is_committed}
+                            onClick={() => handleSelectModel(browsing_config, model)}
+                            className={cn(
+                              "group flex min-w-0 flex-col justify-between gap-2.5 rounded-[12px] p-2.5 text-left",
+                              "transition-[background-color,color,scale,box-shadow] duration-[var(--duration-quick)] ease-[var(--ease-out)]",
+                              "active:scale-[0.97] motion-reduce:transition-none",
+                              is_committed
+                                ? "bg-accent text-accent-fg shadow-[0_2px_10px_-3px_color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
+                                : "bg-fg/[0.045] text-fg hover:bg-fg/[0.075] active:bg-fg/[0.11]",
+                              !setting.enabled && !is_committed && "opacity-55",
+                            )}
+                          >
+                            {/* 顶部：模型 icon + 模型名 + 勾选框 */}
+                            <div className="flex w-full min-w-0 items-center gap-1.5">
+                              <ModelBrandIcon
+                                model={model}
+                                size={16}
+                                mono={is_committed}
+                                className="inline-flex shrink-0 items-center justify-center"
+                              />
+                              <span
+                                className={cn(
+                                  "min-w-0 flex-1 truncate text-[13px] font-medium leading-tight",
+                                  is_committed ? "text-accent-fg" : "text-fg",
+                                )}
+                                title={model}
+                              >
+                                {model}
+                              </span>
+                              <span
+                                aria-hidden="true"
+                                className={cn(
+                                  "inline-flex size-[17px] shrink-0 items-center justify-center rounded-[5px] transition-colors",
+                                  is_committed
+                                    ? "bg-white/25 text-accent-fg"
+                                    : "border border-fg/18 bg-transparent",
+                                )}
+                              >
+                                {is_committed ? <Check size={11} strokeWidth={3} /> : null}
+                              </span>
+                            </div>
+
+                            {/* 底部：模型功能 icon（视觉、思考、上下文 pill） */}
+                            <div className="flex min-h-[20px] flex-wrap items-center gap-1.5">
+                              {has_vision ? (
+                                <span
+                                  title="支持视觉输入"
+                                  className={cn(
+                                    "inline-flex size-5 items-center justify-center rounded-full",
+                                    is_committed
+                                      ? "bg-white/20 text-accent-fg"
+                                      : "bg-fg/[0.07] text-fg-soft",
+                                  )}
+                                >
+                                  <Eye size={12.5} strokeWidth={2.1} />
+                                </span>
+                              ) : null}
+                              {has_reasoning ? (
+                                <span
+                                  title="支持深度思考"
+                                  className={cn(
+                                    "inline-flex size-5 items-center justify-center rounded-full",
+                                    is_committed
+                                      ? "bg-white/20 text-accent-fg"
+                                      : "bg-fg/[0.07] text-fg-soft",
+                                  )}
+                                >
+                                  <Brain size={12.5} strokeWidth={2.1} />
+                                </span>
+                              ) : null}
+                              {context_pill ? (
+                                <span
+                                  title={`上下文窗口 ${formatContextWindowLabel(
+                                    setting.contextWindow ?? browsing_config.contextWindow,
+                                  )}`}
+                                  className={cn(
+                                    "inline-flex h-5 items-center justify-center rounded-full px-1.5 text-[10.5px] font-medium leading-none tabular-nums",
+                                    is_committed
+                                      ? "bg-white/20 text-accent-fg"
+                                      : "bg-fg/[0.07] text-fg-soft",
+                                  )}
+                                >
+                                  {context_pill}
+                                </span>
+                              ) : null}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="rounded-[11px] bg-fg/[0.035] px-3 py-3 text-[12.5px] text-muted">
+                    「{browsing_config?.name ?? ""}」还没有模型，可在设置 → 模型配置中添加
+                  </p>
+                )}
+              </section>
+
+              {/* 3. 思考深度（分段按钮） */}
+              <section className="shrink-0">
+                <div className="mb-1.5 text-[12px] font-medium text-muted">思考深度</div>
+                {browsing_config && browsing_model ? (
+                  <ReasoningSegmentedControl
+                    setting={findModelSetting(browsing_config, browsing_model)}
+                    current={selection.reasoning_effort}
+                    on_select={(level) =>
+                      on_selection_change({
+                        config_id: browsing_config.id,
+                        model: browsing_model,
+                        reasoning_effort: level,
+                      })
+                    }
+                  />
+                ) : (
+                  <p className="rounded-[11px] bg-fg/[0.035] px-3 py-2 text-[12.5px] text-muted">
+                    先在上方选择「{browsing_config?.name ?? ""}」的模型
+                  </p>
+                )}
+              </section>
+            </>
+          )}
+
+          {/* 4. 底部居中 active 色操作按钮 */}
+          <div className="flex shrink-0 justify-center pt-0.5">
+            <button
+              type="button"
+              onClick={handleManageConfigs}
+              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium text-accent transition-opacity hover:opacity-80 active:opacity-65"
+            >
+              <Settings size={15} />
+              <span>{configs.length === 0 ? "添加模型配置" : "管理模型配置"}</span>
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        </div>
+      </Sheet>
+
+      {/* 二级堆叠 Sheet：供应商列表 */}
+      <Sheet
+        open={is_provider_sheet_open}
+        onOpenChange={setProviderSheetOpen}
+        title="选择供应商"
+        desktop_width_class="max-w-[440px]"
+      >
+        <div className="flex min-h-0 flex-1 flex-col px-4 pb-[calc(var(--safe-bottom)+14px)] pt-1">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div className="flex flex-col gap-2">
+              {configs.map((config) => {
+                const is_active = browsing_config?.id === config.id;
+                return (
+                  <button
+                    key={config.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={is_active}
+                    onClick={() => handleSelectProvider(config.id)}
+                    className={cn(
+                      "flex min-h-[50px] w-full items-center gap-3 rounded-[11px] px-3.5 py-2.5 text-left",
+                      "transition-[background-color,color,scale,box-shadow] duration-[var(--duration-quick)] ease-[var(--ease-out)] active:scale-[0.98]",
+                      is_active
+                        ? "bg-accent text-accent-fg shadow-[0_2px_10px_-3px_color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
+                        : "bg-fg/[0.045] text-fg hover:bg-fg/[0.075] active:bg-fg/[0.11]",
+                    )}
+                  >
+                    <ProviderBrandIcon
+                      config={config}
+                      size={20}
+                      mono={is_active}
+                      className="inline-flex shrink-0 items-center justify-center"
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[14.5px] font-medium">{config.name}</span>
+                        {config.isDefault ? (
+                          <span
+                            className={cn(
+                              "shrink-0 rounded-pill px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                              is_active
+                                ? "bg-white/20 text-accent-fg"
+                                : "bg-accent-soft text-accent",
+                            )}
+                          >
+                            默认
+                          </span>
+                        ) : null}
+                      </span>
+                      <span
+                        className={cn(
+                          "truncate text-[12px]",
+                          is_active ? "text-accent-fg/80" : "text-muted",
+                        )}
+                      >
+                        {config.models.length > 0
+                          ? `${config.models.length} 个模型`
+                          : "尚未添加模型"}
+                      </span>
+                    </span>
+                    <span
+                      aria-hidden="true"
                       className={cn(
-                        "flex w-full touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-1.5 text-left",
-                        "transition-colors hover:bg-hover",
-                        !setting.enabled && "opacity-50",
+                        "inline-flex size-5 shrink-0 items-center justify-center rounded-full",
+                        is_active ? "bg-white/25 text-accent-fg" : "text-transparent",
                       )}
                     >
-                      <span className="inline-flex size-4 shrink-0 items-center justify-center">
-                        {is_committed ? <Check size={13} className="text-accent" /> : null}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[13.5px] text-fg">{model}</span>
-                      {formatContextWindowLabel(setting.contextWindow) ? (
-                        <span className="shrink-0 text-[11px] text-muted">
-                          {formatContextWindowLabel(setting.contextWindow)}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })
-              ) : (
-                <p className="px-2.5 py-2 text-[12.5px] text-muted">
-                  「{browsing_config?.name ?? ""}」还没有模型，可在设置 → 模型配置中添加
-                </p>
-              )}
+                      <Check size={12} strokeWidth={3} />
+                    </span>
+                  </button>
+                );
+              })}
             </div>
+          </div>
 
-            {browsing_config && browsing_model ? (
-              <ReasoningSection
-                setting={findModelSetting(browsing_config, browsing_model)}
-                current={selection.reasoning_effort}
-                on_select={(level) =>
-                  on_selection_change({
-                    config_id: browsing_config.id,
-                    model: browsing_model,
-                    reasoning_effort: level,
-                  })
-                }
-              />
-            ) : (
-              <p className="px-2.5 py-2 text-[12px] text-muted">
-                先在上方选择「{browsing_config?.name ?? ""}」的模型
-              </p>
-            )}
-          </>
-        )}
-        <MenuSeparator />
-        <MenuItem onSelect={on_manage_configs}>
-          <Settings size={15} />
-          {configs.length === 0 ? "添加模型配置" : "管理模型配置"}
-        </MenuItem>
-      </MenuContent>
-    </Menu>
+          {/* 底部驻留：管理供应商 > */}
+          <div className="mt-3 flex shrink-0 justify-center pt-1">
+            <button
+              type="button"
+              onClick={handleManageConfigs}
+              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium text-accent transition-opacity hover:opacity-80 active:opacity-65"
+            >
+              <Settings size={15} />
+              <span>管理供应商</span>
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        </div>
+      </Sheet>
+    </div>
   );
 }
 
-function ReasoningSection({
+/** 思考深度分段按钮（Apple Segmented Control 风格）。 */
+function ReasoningSegmentedControl({
   setting,
   current,
   on_select,
@@ -297,49 +680,96 @@ function ReasoningSection({
   on_select: (level: ModelReasoningEffort | null) => void;
 }) {
   if (!isReasoningEnabled(setting)) {
-    return null;
+    return (
+      <p className="rounded-[11px] bg-fg/[0.035] px-3 py-2 text-[12.5px] text-muted">
+        当前模型未开启思考深度调节
+      </p>
+    );
   }
   if (setting.reasoningLevels.length === 0) {
     return (
-      <p className="px-2.5 py-2 text-[12px] text-muted">
+      <p className="rounded-[11px] bg-fg/[0.035] px-3 py-2 text-[12.5px] text-muted">
         未配置思考档位，可在设置 → 模型配置中勾选
       </p>
     );
   }
+
+  const options: { value: ModelReasoningEffort | null; label: string }[] = [
+    { value: null, label: "默认" },
+    ...setting.reasoningLevels.map((level) => ({
+      value: level,
+      label: findReasoningLevelLabel(level),
+    })),
+  ];
+
+  const active_index = Math.max(
+    0,
+    options.findIndex((option) =>
+      option.value === null ? isOffLevel(current) : current === option.value,
+    ),
+  );
+  const track_ref = useRef<HTMLDivElement | null>(null);
+  const item_refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const syncThumb = (): void => {
+      const target = item_refs.current[active_index];
+      if (!target) {
+        return;
+      }
+      setThumb({ left: target.offsetLeft, width: target.offsetWidth });
+    };
+    syncThumb();
+    const track = track_ref.current;
+    if (!track || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(syncThumb);
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [active_index, options.length]);
+
   return (
-    <>
-      <MenuLabel>思考强度</MenuLabel>
-      <div className="flex flex-wrap gap-1.5 px-1.5 pb-1.5">
-        <button
-          type="button"
-          aria-pressed={isOffLevel(current)}
-          onClick={() => on_select(null)}
-          className={cn(
-            "inline-flex touch:min-h-11 items-center rounded-pill px-3 py-1 text-[12.5px] transition-colors",
-            isOffLevel(current)
-              ? "bg-accent text-accent-fg"
-              : "bg-hover text-fg-soft hover:text-fg",
-          )}
-        >
-          默认
-        </button>
-        {setting.reasoningLevels.map((level) => (
+    <div
+      ref={track_ref}
+      role="radiogroup"
+      aria-label="思考深度"
+      className="relative flex w-full items-center gap-0.5 overflow-x-auto rounded-[11px] bg-fg/[0.055] p-1 [scrollbar-width:none]"
+      data-swipe-exempt=""
+    >
+      {thumb ? (
+        <span
+          aria-hidden="true"
+          style={{
+            width: thumb.width,
+            transform: `translate3d(${thumb.left - 4}px, 0, 0)`,
+          }}
+          className="pointer-events-none absolute bottom-1 left-1 top-1 rounded-[8px] bg-surface shadow-[0_1px_3px_rgba(16,24,40,0.12),0_0_0_0.5px_rgba(16,24,40,0.05)] transition-[transform,width] duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+        />
+      ) : null}
+      {options.map((option, index) => {
+        const is_selected = index === active_index;
+        return (
           <button
-            key={level}
+            key={option.value ?? "__default__"}
+            ref={(el) => {
+              item_refs.current[index] = el;
+            }}
             type="button"
-            aria-pressed={current === level}
-            onClick={() => on_select(level)}
+            role="radio"
+            aria-checked={is_selected}
+            onClick={() => on_select(option.value)}
             className={cn(
-              "inline-flex touch:min-h-11 items-center rounded-pill px-3 py-1 text-[12.5px] transition-colors",
-              current === level
-                ? "bg-accent text-accent-fg"
-                : "bg-hover text-fg-soft hover:text-fg",
+              "relative z-10 min-h-8 min-w-[40px] flex-1 whitespace-nowrap truncate rounded-[8px] px-1.5 py-1 text-center text-[12px] font-medium",
+              "transition-colors duration-[var(--duration-quick)]",
+              is_selected ? "text-fg" : "text-fg-soft hover:text-fg",
             )}
           >
-            {findReasoningLevelLabel(level)}
+            {option.label}
           </button>
-        ))}
-      </div>
-    </>
+        );
+      })}
+    </div>
   );
 }

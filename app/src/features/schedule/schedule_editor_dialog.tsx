@@ -14,6 +14,7 @@ import { fromLocalInputValue, toLocalInputValue } from "@/shared/lib/format_date
 import { useScheduleStore } from "@/stores/schedule_store";
 import { Button } from "@/ui/primitives/button";
 import { Field, TextArea, TextInput } from "@/ui/primitives/input";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -107,6 +108,7 @@ export function ScheduleEditorDialog({
   const [state, setState] = useState<EditorState>(() =>
     initial ? stateFromRecord(initial) : createInitialState(default_kind),
   );
+  const [pending_save_input, setPendingSaveInput] = useState<ScheduleInput | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -206,19 +208,25 @@ export function ScheduleEditorDialog({
       state.kind !== "reminder" &&
       start_at !== null &&
       start_at !== initial.startAt &&
-      Object.keys(initial.occurrenceOverrides).length > 0 &&
-      !window.confirm("修改开始时间会清空这条重复日程已完成的按次勾选状态，继续保存吗？")
+      Object.keys(initial.occurrenceOverrides).length > 0
     ) {
+      setPendingSaveInput(input);
       return;
     }
 
+    await commitSave(input);
+  }
+
+  async function commitSave(input: ScheduleInput): Promise<void> {
     const result = initial ? await saveExisting(initial.id, input) : await save(input);
     if (result) {
+      setPendingSaveInput(null);
       on_close();
     }
   }
 
   return (
+    <>
     <Dialog open={open} onOpenChange={(next) => !next && on_close()}>
       <DialogContent size="lg">
         <DialogHeader
@@ -384,5 +392,30 @@ export function ScheduleEditorDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <Alert
+      open={pending_save_input !== null}
+      onOpenChange={(next) => !next && !is_saving && setPendingSaveInput(null)}
+      title="确认修改开始时间"
+      description="修改开始时间会清空这条重复日程已完成的按次勾选状态，继续保存吗？"
+      actions={[
+        {
+          label: "取消",
+          variant: "cancel",
+          disabled: is_saving,
+          onClick: () => setPendingSaveInput(null),
+        },
+        {
+          label: is_saving ? "保存中…" : "继续保存",
+          variant: "default",
+          disabled: is_saving,
+          onClick: () => {
+            if (pending_save_input) {
+              void commitSave(pending_save_input);
+            }
+          },
+        },
+      ]}
+    />
+    </>
   );
 }

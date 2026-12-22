@@ -6,6 +6,7 @@ import { cn } from "@/shared/lib/cn";
 import { useAppStore } from "@/stores/app_store";
 import { useScheduleStore } from "@/stores/schedule_store";
 import { Button } from "@/ui/primitives/button";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -63,16 +64,13 @@ export function ScheduleDetailDialog({
 
   if (!record) {
     return (
-      <Dialog open onOpenChange={(next) => !next && on_close()}>
-        <DialogContent size="sm">
-          <DialogHeader title="日程不存在" description="这条日程可能已被删除。" />
-          <DialogFooter>
-            <Button variant="ghost" onClick={on_close}>
-              知道了
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <Alert
+        open
+        onOpenChange={(next) => !next && on_close()}
+        title="日程不存在"
+        description="这条日程可能已被删除。"
+        actions={[{ label: "知道了", variant: "default", onClick: on_close }]}
+      />
     );
   }
 

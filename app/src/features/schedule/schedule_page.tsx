@@ -4,9 +4,9 @@ import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import type { ScheduleKind, ScheduleOccurrence, ScheduleRecord } from "@/types/domain";
 import { OCCURRENCE_WINDOW_DAYS, useScheduleStore } from "@/stores/schedule_store";
-import { Button, CircleButton } from "@/ui/primitives/button";
+import { Button } from "@/ui/primitives/button";
 import { SelectDropdown } from "@/ui/primitives/select";
-import { MobileTopBar } from "@/app/shell/mobile_shell";
+import { usePageChrome } from "@/app/shell/page_chrome";
 import { ScheduleDetailDialog } from "./schedule_detail_dialog";
 import { ScheduleEditorDialog } from "./schedule_editor_dialog";
 import { ScheduleListView } from "./schedule_list_view";
@@ -107,40 +107,26 @@ export function SchedulePage() {
     });
   };
 
-  const new_button = is_narrow ? (
-    <CircleButton label="新建日程" onClick={open_new}>
-      <Plus size={19} />
-    </CircleButton>
-  ) : (
-    <Button variant="primary" size="sm" onClick={open_new}>
-      <Plus size={14} />
-      新建日程
-    </Button>
-  );
+  usePageChrome({
+    header: {
+      title: "日程",
+      subtitle: is_narrow ? undefined : "待办 · 提醒 · 事件",
+      titleAlign: is_narrow ? "center" : "left",
+      rightActions: [
+        {
+          id: "new-schedule",
+          label: "新建日程",
+          icon: <Plus size={is_narrow ? 19 : 14} />,
+          variant: is_narrow ? "circle" : "primary",
+          onClick: open_new,
+        },
+      ],
+    },
+    tabBar: { visible: true, scrim: records.length > 0 },
+  });
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {is_narrow ? (
-        <MobileTopBar
-          title={
-            <h1 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-fg">
-              日程
-            </h1>
-          }
-          right={new_button}
-        />
-      ) : (
-        <header className="flex h-14 shrink-0 items-center gap-2 px-6">
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-fg">
-              日程
-            </h1>
-            <p className="truncate text-[12px] text-muted">待办 · 提醒 · 事件</p>
-          </div>
-          {new_button}
-        </header>
-      )}
-
       {/*
        * 时间线视图在手机上由时间线自己滚动（工具栏与日期留在上方），
        * 页面不再整体滚动；列表视图与桌面端仍由页面整体滚动。
@@ -149,7 +135,7 @@ export function SchedulePage() {
         // 换页动效只作用于这一块：标题区原地不动。
         data-page-content=""
         className={cn(
-          "flex min-h-0 flex-1 flex-col px-3 pb-3 md:px-6 md:pb-8",
+          "flex min-h-0 flex-1 flex-col px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pb-8",
           view === "timeline" ? "max-md:overflow-hidden md:overflow-y-auto" : "overflow-y-auto",
         )}
       >

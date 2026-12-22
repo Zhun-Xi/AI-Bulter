@@ -18,6 +18,7 @@ import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
 import { Button } from "@/ui/primitives/button";
 import { TextInput } from "@/ui/primitives/input";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -83,7 +84,7 @@ export function ConversationItem({
     // portal 只改变 DOM 位置，React 事件仍按组件树冒泡到这里的 onClick。
     if (
       (event.target as HTMLElement | null)?.closest?.(
-        '[role="menu"], [role="dialog"], [data-row-action]',
+        '[role="menu"], [role="dialog"], [role="alertdialog"], [data-row-action]',
       )
     ) {
       return;
@@ -272,22 +273,16 @@ export function ConversationItem({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={is_delete_open} onOpenChange={setDeleteOpen}>
-        <DialogContent size="sm">
-          <DialogHeader
-            title="删除会话"
-            description={`「${conversation.title}」及其全部消息将被删除，无法恢复。`}
-          />
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
-              取消
-            </Button>
-            <Button variant="danger" onClick={() => void handleDelete()}>
-              删除
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <Alert
+        open={is_delete_open}
+        onOpenChange={setDeleteOpen}
+        title="删除会话"
+        description={`「${conversation.title}」及其全部消息将被删除，无法恢复。`}
+        actions={[
+          { label: "取消", variant: "cancel", onClick: () => setDeleteOpen(false) },
+          { label: "删除", variant: "destructive", onClick: () => void handleDelete() },
+        ]}
+      />
 
       <Dialog open={is_move_open} onOpenChange={setMoveOpen}>
         <DialogContent size="sm">

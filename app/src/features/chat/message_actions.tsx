@@ -7,6 +7,7 @@ import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
 import { Button } from "@/ui/primitives/button";
 import { TextArea } from "@/ui/primitives/input";
+import { Alert } from "@/ui/primitives/alert";
 import {
   Dialog,
   DialogBody,
@@ -214,26 +215,30 @@ export function MessageActions({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={is_delete_open} onOpenChange={setDeleteOpen}>
-        <DialogContent size="sm">
-          <DialogHeader
-            title="删除消息"
-            description={
-              descendant_count > 0
-                ? `该消息及其之后 ${descendant_count} 条消息将被删除，无法恢复。若当前活跃消息在其中，将自动回退到父节点。`
-                : "该消息将被删除，无法恢复。若它是当前活跃消息，将回退到父节点。"
-            }
-          />
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
-              取消
-            </Button>
-            <Button variant="danger" disabled={is_deleting} onClick={() => void handleDelete()}>
-              {is_deleting ? "删除中…" : "删除"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <Alert
+        open={is_delete_open}
+        onOpenChange={setDeleteOpen}
+        title="删除消息"
+        description={
+          descendant_count > 0
+            ? `该消息及其之后 ${descendant_count} 条消息将被删除，无法恢复。若当前活跃消息在其中，将自动回退到父节点。`
+            : "该消息将被删除，无法恢复。若它是当前活跃消息，将回退到父节点。"
+        }
+        actions={[
+          {
+            label: "取消",
+            variant: "cancel",
+            disabled: is_deleting,
+            onClick: () => setDeleteOpen(false),
+          },
+          {
+            label: is_deleting ? "删除中…" : "删除",
+            variant: "destructive",
+            disabled: is_deleting,
+            onClick: () => void handleDelete(),
+          },
+        ]}
+      />
     </>
   );
 }

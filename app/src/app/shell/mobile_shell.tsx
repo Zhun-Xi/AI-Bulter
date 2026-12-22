@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { useAppStore } from "@/stores/app_store";
 import { SessionSidebar } from "@/app/sidebar/session_sidebar";
-import { MobileTabBar } from "./mobile_tab_bar";
+import { PageTabBarHost } from "./mobile_tab_bar";
+import { usePageChromeStore } from "./page_chrome";
+import { PageHeaderHost } from "./page_header";
 import { SessionDrawer } from "./session_drawer";
 import { useSessionDrawer } from "./use_session_drawer";
 
@@ -25,19 +27,20 @@ function resolveDrawerWidth(): number {
 }
 
 /**
- * 窄屏形态：顶栏 + 内容区 + 底栏。
+ * 窄屏形态：统一注册标题栏 + 主内容区 + 可注册底栏。
  *
- * 顶栏由各页面自己渲染（聊天页要放会话历史钮与会话标题，记忆/日程页只放标题）。
- * 设置页整页推入、隐藏底栏——它不是底栏的三个页签之一。
+ * 标题栏与底栏均由当前页面通过 `usePageChrome` 注册，壳层统一挂载宿主。
  */
 export function MobileShell() {
   const location = useLocation();
   const is_keyboard_open = useAppStore((state) => state.is_keyboard_open);
   const closeSessionDrawer = useAppStore((state) => state.closeSessionDrawer);
+  const has_header = usePageChromeStore((state) => Boolean(state.header));
+  const is_tab_bar_registered = usePageChromeStore((state) => state.tab_bar.visible);
   const drawer_width = resolveDrawerWidth();
   const drawer = useSessionDrawer(drawer_width);
   const is_chat = location.pathname.startsWith("/chat");
-  const is_settings = location.pathname.startsWith("/settings");
+  const show_tab_bar = is_tab_bar_registered && !is_keyboard_open;
   // 稳定引用：memo 过的会话列表靠它判断 props 有没有变，
   // 每次渲染都新建一个箭头函数会让 memo 完全失效。
   const drawer_content = useMemo(
@@ -67,42 +70,33 @@ export function MobileShell() {
   }, [location.pathname]);
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">
+    <div
+      className="relative flex h-full min-h-0 w-full flex-col overflow-hidden"
+      style={
+        {
+          "--page-header-offset": has_header ? "var(--page-header-height)" : "0px",
+          "--mobile-tab-bar-offset": show_tab_bar
+            ? "var(--mobile-tab-bar-clearance)"
+            : "0px",
+        } as React.CSSProperties
+      }
+    >
       {/* 内容区：抽屉拉开时整体右移一点（对齐 DSH Go 的 _SideParallax，14%）。
           只做 translate，不做 scale——缩放会让下层内容重新栅格化，反而更卡。 */}
-      <div ref={drawer.content_ref} className="flex min-h-0 flex-1 flex-col will-change-transform">
+      <div
+        ref={drawer.content_ref}
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden will-change-transform"
+      >
+        <PageHeaderHost />
         <Outlet />
       </div>
 
-      {/* 设置页整页推入时不显示底栏；键盘弹出时让位给输入区。 */}
-      {is_settings || is_keyboard_open ? null : <MobileTabBar />}
+      {/* 由页面注册控制显隐；键盘弹出时自动让位给输入区。 */}
+      {show_tab_bar ? <PageTabBarHost /> : null}
 
       <SessionDrawer controller={drawer} width={drawer_width} gesture_enabled={is_chat}>
         {drawer_content}
       </SessionDrawer>
     </div>
-  );
-}
-
-/**
- * 窄屏顶栏：左侧圆形按钮、中间标题、右侧操作。
- *
- * 两侧各占固定宽度，标题永远居中，不会因为左右操作多少而偏移。
- */
-export function MobileTopBar({
-  left,
-  title,
-  right,
-}: {
-  left?: React.ReactNode;
-  title: React.ReactNode;
-  right?: React.ReactNode;
-}) {
-  return (
-    <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-      <div className="flex w-11 shrink-0 items-center justify-start">{left}</div>
-      <div className="min-w-0 flex-1 text-center">{title}</div>
-      <div className="flex w-11 shrink-0 items-center justify-end">{right}</div>
-    </header>
   );
 }

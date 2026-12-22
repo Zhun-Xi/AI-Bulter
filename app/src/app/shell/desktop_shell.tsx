@@ -8,12 +8,15 @@ import { useBreakpoint } from "@/shared/lib/use_breakpoint";
 import { SessionSidebar } from "@/app/sidebar/session_sidebar";
 import { Presence, type PresenceMotion } from "@/ui/motion/presence";
 import { DURATION_QUICK, DURATION_SMOOTH, EASE_IN, EASE_OUT } from "@/ui/motion/curves";
+import { PageTabBarHost } from "./mobile_tab_bar";
 import {
   PRIMARY_NAV_ENTRIES,
   SETTINGS_NAV_ENTRIES,
   type NavEntry,
   type SettingsNavEntry,
 } from "./nav_entries";
+import { usePageChromeStore } from "./page_chrome";
+import { PageHeaderHost } from "./page_header";
 import { TitleBar } from "./title_bar";
 
 /** 侧栏宽度可调范围与默认值。 */
@@ -61,6 +64,10 @@ export function DesktopShell() {
   const toggleSidebarCollapsed = useAppStore((state) => state.toggleSidebarCollapsed);
   const openSidebarOverlay = useAppStore((state) => state.openSidebarOverlay);
   const closeSidebarOverlay = useAppStore((state) => state.closeSidebarOverlay);
+  const has_header = usePageChromeStore((state) => Boolean(state.header));
+  const show_desktop_tab_bar = usePageChromeStore(
+    (state) => state.tab_bar.visible && state.tab_bar.showOnDesktop,
+  );
   const [is_resizing, setResizing] = useState(false);
 
   const is_settings = location.pathname.startsWith("/settings");
@@ -237,8 +244,20 @@ export function DesktopShell() {
           </div>
         </Presence>
 
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div
+          className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
+          style={
+            {
+              "--page-header-offset": has_header ? "var(--page-header-height)" : "0px",
+              "--mobile-tab-bar-offset": show_desktop_tab_bar
+                ? "var(--mobile-tab-bar-clearance)"
+                : "0px",
+            } as React.CSSProperties
+          }
+        >
+          <PageHeaderHost />
           <Outlet />
+          {show_desktop_tab_bar ? <PageTabBarHost /> : null}
         </div>
       </div>
     </div>
