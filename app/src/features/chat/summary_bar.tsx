@@ -11,6 +11,8 @@ export interface SummaryBarProps {
   transition_key: number;
   /** 为 false 时播放 opacity: 1 -> 0（0.3s，不循环）后回调 `on_exit_complete`。 */
   visible?: boolean;
+  /** 轮次结束后常驻展示：关闭高光扫过动画并以静态高可读文本呈现。 */
+  is_completed?: boolean;
   on_exit_complete?: () => void;
   on_open_drawer: () => void;
 }
@@ -35,6 +37,7 @@ export function SummaryBar({
   previous,
   transition_key,
   visible = true,
+  is_completed = false,
   on_exit_complete,
   on_open_drawer,
 }: SummaryBarProps) {
@@ -182,16 +185,25 @@ export function SummaryBar({
                   : undefined,
               )}
             >
-              <span className="summary-text-base">{current.text}</span>
               <span
-                aria-hidden="true"
                 className={cn(
-                  "summary-text-shimmer",
-                  reduced_motion && "summary-text-shimmer-static",
+                  "summary-text-base",
+                  is_completed && "summary-text-completed",
                 )}
               >
                 {current.text}
               </span>
+              {!is_completed ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "summary-text-shimmer",
+                    reduced_motion && "summary-text-shimmer-static",
+                  )}
+                >
+                  {current.text}
+                </span>
+              ) : null}
             </span>
           </div>
 

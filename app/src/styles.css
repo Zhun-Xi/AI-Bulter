@@ -654,6 +654,10 @@ html[data-theme="pure-white"] .theme-background__glow {
   animation: summary-shimmer-sweep 2.2s linear infinite;
 }
 
+.summary-text-completed {
+  color: var(--color-fg-soft);
+}
+
 .summary-text-shimmer-static {
   animation: none;
   display: none;

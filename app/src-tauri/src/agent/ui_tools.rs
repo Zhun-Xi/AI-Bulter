@@ -1,7 +1,7 @@
 //! 聊天交互内置工具与工具意图（intent）/行为分类辅助。
 //!
 //! - `builtin-ui__show_cards`：由 AI 指定要展示的待办/日程或记忆 `itemIds`，前端渲染为功能卡片块；
-//! - `builtin-ui__send_bubble`：由 AI 主动分条发送正文气泡，并附带 `intent` 进入过程摘要体系；
+//! - `builtin-ui__send_message_to_user`：由 AI 向用户发送正文消息气泡，并附带本轮整体行动意图 `intent`；
 //! - 通用工具 `intent` 注入与剥离：向模型暴露可选 `intent` 字段，执行前剥离，避免影响外部 MCP 或严格 Schema 校验。
 
 use serde_json::{Value, json};
@@ -12,7 +12,13 @@ use crate::tools::naming;
 
 pub const BUILTIN_UI_SERVER_ID: &str = "builtin-ui";
 pub const TOOL_SHOW_CARDS: &str = "show_cards";
+pub const TOOL_SEND_MESSAGE_TO_USER: &str = "send_message_to_user";
+/// 历史工具名兼容常量；新请求仅暴露 [`TOOL_SEND_MESSAGE_TO_USER`]。
 pub const TOOL_SEND_BUBBLE: &str = "send_bubble";
+
+pub fn is_send_message_tool(tool_name: &str) -> bool {
+    tool_name == TOOL_SEND_MESSAGE_TO_USER || tool_name == TOOL_SEND_BUBBLE
+}
 
 /// 内置交互工具定义：始终自动放行，不触发审批弹窗。
 pub fn tool_definitions() -> Vec<ToolDefinition> {
@@ -55,20 +61,20 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             server_id: BUILTIN_UI_SERVER_ID.to_string(),
-            tool_name: TOOL_SEND_BUBBLE.to_string(),
-            model_name: naming::build_model_name(BUILTIN_UI_SERVER_ID, TOOL_SEND_BUBBLE),
-            description: "向用户发送一条独立正文气泡；需要把长回复拆成更轻松的多条气泡，或在调用工具前后自然过渡时使用。"
+            tool_name: TOOL_SEND_MESSAGE_TO_USER.to_string(),
+            model_name: naming::build_model_name(BUILTIN_UI_SERVER_ID, TOOL_SEND_MESSAGE_TO_USER),
+            description: "发送消息给用户（向对话流发送一条正文气泡）。每次回复用户时请调用本工具发送正文；若需拆成多条气泡，可多次调用。intent 必须填写本轮聊天的整体行动意图。"
                 .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "content": {
                         "type": "string",
-                        "description": "发送给用户的正文气泡内容（支持 Markdown）"
+                        "description": "正文内容（支持 Markdown）"
                     },
                     "intent": {
                         "type": "string",
-                        "description": "用简短自然的中文一句话说明你在给用户发什么消息，如「正在先给你回个招呼」「正在为你整理建议」"
+                        "description": "意图文本：本轮聊天的整体行动意图，用简短自然的中文动宾短语概括，不要加「正在」等进行时前缀，如「回复用户的测试消息」「整理今天的待办并给出建议」「回答问题并询问后续需求」"
                     }
                 },
                 "required": ["content", "intent"],
@@ -145,7 +151,8 @@ pub fn execute_ui_tool(
             .to_string();
             Ok((reply, block))
         }
-        TOOL_SEND_BUBBLE => {
+        name if is_send_message_tool(name) => {
+            // `intent` 已由 `run_tool_stage` 通过 `extract_and_strip_intent` 提前提取并剥离。
             let content = object
                 .get("content")
                 .and_then(Value::as_str)
@@ -158,7 +165,11 @@ pub fn execute_ui_tool(
                 content,
                 created_at: now_ms,
             };
-            let reply = json!({ "ok": true }).to_string();
+            let reply = json!({
+                "ok": true,
+                "note": "消息已展示给用户，无需确认或重复。"
+            })
+            .to_string();
             Ok((reply, block))
         }
         other => Err(format!("未知的交互工具: {other}")),
@@ -222,7 +233,7 @@ pub fn extract_intent(arguments_json: &str) -> Option<String> {
 /// 按工具归属映射行为类型与自定义图标。
 pub fn classify_tool_behavior(server_id: &str, tool_name: &str) -> (BehaviorType, Option<String>) {
     if server_id == BUILTIN_UI_SERVER_ID {
-        if tool_name == TOOL_SEND_BUBBLE {
+        if is_send_message_tool(tool_name) {
             return (BehaviorType::OutputText, Some("message-circle".to_string()));
         }
         return (BehaviorType::OtherTool, Some("layout-grid".to_string()));
@@ -248,7 +259,7 @@ pub fn classify_tool_behavior(server_id: &str, tool_name: &str) -> (BehaviorType
 pub fn fallback_tool_intent(server_id: &str, tool_name: &str) -> String {
     if server_id == BUILTIN_UI_SERVER_ID {
         return match tool_name {
-            TOOL_SEND_BUBBLE => "正在向你写入发送消息".to_string(),
+            name if is_send_message_tool(name) => "正在向你写入发送消息".to_string(),
             TOOL_SHOW_CARDS => "正在为你整理展示卡片".to_string(),
             _ => "正在准备界面内容".to_string(),
         };
@@ -272,8 +283,7 @@ pub fn fallback_tool_intent(server_id: &str, tool_name: &str) -> String {
     }
 }
 
-const INTENT_OPEN_TAG: &str = "<intent>";
-const INTENT_CLOSE_TAG: &str = "</intent>";
+const INTENT_TAG_PAIRS: [(&str, &str); 2] = [("<intent>", "</intent>"), ("<意图>", "</意图>")];
 const MAX_INTENT_TAG_BYTES: usize = 256;
 const MAX_INTENT_CHARS: usize = 48;
 
@@ -291,14 +301,14 @@ enum IntentParseState {
     Done,
 }
 
-/// 流式解析并剥离直接回复正文开头的可选 `<intent>...</intent>` 发送意图标签。
+/// 流式防御性剥离直接回复正文开头意外出现的 `<intent>...</intent>` 或 `<意图>...</意图>` 标签。
 ///
-/// - 正常不以 `<intent>` 开头的文本会在首个分歧字符到达时立刻原样透传（零额外延迟）；
-/// - 标签被拆分到多个 chunk 时自动缓冲直至闭合；
-/// - 未闭合或超长异常标签在收口时原样吐出，避免吞掉正文。
+/// 系统提示词已改为通过结构化工具 `send_message_to_user` 传递意图；此解析器仅作兜底清洗，
+/// 防止历史上下文诱导或模型幻觉将意图标签泄漏进正文气泡。
 pub struct IntentPrefixParser {
     state: IntentParseState,
     buffer: String,
+    active_tags: Option<(&'static str, &'static str)>,
 }
 
 impl Default for IntentPrefixParser {
@@ -312,6 +322,7 @@ impl IntentPrefixParser {
         Self {
             state: IntentParseState::Detecting,
             buffer: String::new(),
+            active_tags: None,
         }
     }
 
@@ -340,12 +351,21 @@ impl IntentPrefixParser {
                         }
                         break;
                     }
-                    if let Some(rest) = trimmed.strip_prefix(INTENT_OPEN_TAG) {
-                        self.buffer = rest.to_string();
+                    if let Some((open_tag, close_tag)) = INTENT_TAG_PAIRS
+                        .iter()
+                        .copied()
+                        .find(|(open, _)| trimmed.starts_with(open))
+                    {
+                        let rest = trimmed[open_tag.len()..].to_string();
+                        self.buffer = rest;
+                        self.active_tags = Some((open_tag, close_tag));
                         self.state = IntentParseState::BufferingBody;
                         continue;
                     }
-                    if INTENT_OPEN_TAG.starts_with(trimmed) {
+                    if INTENT_TAG_PAIRS
+                        .iter()
+                        .any(|(open, _)| open.starts_with(trimmed))
+                    {
                         break;
                     }
                     out.text.push_str(&self.buffer);
@@ -354,20 +374,22 @@ impl IntentPrefixParser {
                     break;
                 }
                 IntentParseState::BufferingBody => {
-                    if let Some(close_idx) = self.buffer.find(INTENT_CLOSE_TAG) {
+                    let (open_tag, close_tag) = self.active_tags.unwrap_or(INTENT_TAG_PAIRS[0]);
+                    if let Some(close_idx) = self.buffer.find(close_tag) {
                         let raw_intent = self.buffer[..close_idx].trim();
                         if !raw_intent.is_empty() {
                             out.intent = Some(raw_intent.chars().take(MAX_INTENT_CHARS).collect());
                         }
-                        let after = &self.buffer[close_idx + INTENT_CLOSE_TAG.len()..];
+                        let after = &self.buffer[close_idx + close_tag.len()..];
                         self.buffer = after.to_string();
                         self.state = IntentParseState::TrimmingAfterClose;
                         continue;
                     }
                     if self.buffer.len() > MAX_INTENT_TAG_BYTES {
-                        out.text.push_str(INTENT_OPEN_TAG);
+                        out.text.push_str(open_tag);
                         out.text.push_str(&self.buffer);
                         self.buffer.clear();
+                        self.active_tags = None;
                         self.state = IntentParseState::Done;
                     }
                     break;
@@ -380,6 +402,7 @@ impl IntentPrefixParser {
                     }
                     out.text.push_str(after);
                     self.buffer.clear();
+                    self.active_tags = None;
                     self.state = IntentParseState::Done;
                     break;
                 }
@@ -394,13 +417,15 @@ impl IntentPrefixParser {
         let flushed = match self.state {
             IntentParseState::Detecting => std::mem::take(&mut self.buffer),
             IntentParseState::BufferingBody => {
-                format!("{INTENT_OPEN_TAG}{}", std::mem::take(&mut self.buffer))
+                let open_tag = self.active_tags.map(|(open, _)| open).unwrap_or(INTENT_TAG_PAIRS[0].0);
+                format!("{open_tag}{}", std::mem::take(&mut self.buffer))
             }
             IntentParseState::TrimmingAfterClose | IntentParseState::Done => {
                 self.buffer.clear();
                 String::new()
             }
         };
+        self.active_tags = None;
         self.state = IntentParseState::Done;
         flushed
     }
@@ -499,17 +524,32 @@ mod tests {
         let mut unclosed = IntentPrefixParser::new();
         assert_eq!(unclosed.push("<intent>未闭合内容"), IntentParseOutput::default());
         assert_eq!(unclosed.finish(), "<intent>未闭合内容");
+
+        // 兼容防御性剥离被模型中文化后的 <意图>...</意图> 标签（含分块到达）
+        let mut zh_parser = IntentPrefixParser::new();
+        assert_eq!(zh_parser.push("<意"), IntentParseOutput::default());
+        assert_eq!(zh_parser.push("图>正在询问你接下来"), IntentParseOutput::default());
+        assert_eq!(
+            zh_parser.push("想聊什么</意图>\n今天想聊点什么？"),
+            IntentParseOutput {
+                intent: Some("正在询问你接下来想聊什么".to_string()),
+                text: "今天想聊点什么？".to_string(),
+            }
+        );
+        assert_eq!(zh_parser.finish(), "");
     }
 
     #[test]
-    fn send_bubble_requires_intent_in_schema() {
+    fn send_message_to_user_requires_content_and_intent_in_schema() {
         let defs = tool_definitions();
-        let send_bubble = defs
+        let send_message = defs
             .iter()
-            .find(|def| def.tool_name == TOOL_SEND_BUBBLE)
-            .expect("应包含 send_bubble 工具");
-        let required = send_bubble.parameters["required"].as_array().unwrap();
+            .find(|def| def.tool_name == TOOL_SEND_MESSAGE_TO_USER)
+            .expect("应包含 send_message_to_user 工具");
+        let required = send_message.parameters["required"].as_array().unwrap();
         assert!(required.iter().any(|v| v == "content"));
         assert!(required.iter().any(|v| v == "intent"));
+        assert!(is_send_message_tool(TOOL_SEND_MESSAGE_TO_USER));
+        assert!(is_send_message_tool(TOOL_SEND_BUBBLE));
     }
 }

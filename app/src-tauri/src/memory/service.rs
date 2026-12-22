@@ -3,12 +3,14 @@
 //! 本模块是记忆数据的唯一写入口，命令层与内置 MCP 工具都通过它落库。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Instant;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+use crate::llm::secret_store::SecretStore;
 use crate::memory::embedder::{
     EmbedKind, Embedder, LocalEmbedder, EMBEDDING_MODEL_ID,
 };
@@ -17,10 +19,14 @@ use crate::memory::evidence::{
 };
 use crate::memory::hash::{normalize_content, sanitize_memory_content, sha256_hex};
 use crate::memory::models::{
-    EvidenceCleanupItem, MemoryCategory, MemoryDetail, MemoryEmbeddingStatus, MemoryEvidenceDetail,
-    MemoryEvidencePolicy, MemoryEvidenceRef, MemoryHistoryEntry, MemoryHistoryEvent, MemoryListResult,
-    MemoryRecord, MemorySearchHit, MemorySettings, MemorySource, MemoryStats, MemoryStatus,
+    EvidenceCleanupItem, MemoryCategory, MemoryDetail, MemoryEmbeddingConfig,
+    MemoryEmbeddingRebuildState, MemoryEmbeddingRebuildStatus, MemoryEmbeddingSource,
+    MemoryEmbeddingState, MemoryEmbeddingStatus, MemoryEvidenceDetail, MemoryEvidencePolicy,
+    MemoryEvidenceRef, MemoryHistoryEntry, MemoryHistoryEvent, MemoryListResult, MemoryRecord,
+    MemorySearchHit, MemorySettings, MemorySource, MemoryStats, MemoryStatus,
+    TestMemoryEmbeddingResult,
 };
+use crate::memory::remote_embedder::{self, RemoteEmbeddingTarget};
 use crate::memory::retrieval;
 use crate::memory::store::{
     self, MemoryCleanupRow, MemoryEvidenceLinkRow, MemoryEvidenceRow, MemoryHistoryRow, MemoryRow,
@@ -28,6 +34,7 @@ use crate::memory::store::{
 use crate::memory::vector::{decode_embedding, encode_embedding};
 use crate::session::now_millis;
 use crate::store::db::Database;
+use crate::store::model_config_store;
 
 /// 记忆内容与来源摘要的长度上限。
 const CONTENT_MAX_CHARS: usize = 2000;
@@ -36,7 +43,36 @@ const PROMPT_EXCERPT_MAX_CHARS: usize = 200;
 const APPROVAL_SUMMARY_MAX_CHARS: usize = 120;
 const AUTO_RECALL_SETTING_KEY: &str = "memory.auto_recall_enabled";
 const EVIDENCE_POLICY_SETTING_KEY: &str = "memory.evidence_policy";
+const EMBEDDING_CONFIG_SETTING_KEY: &str = "memory.embedding_config";
+const REBUILD_BATCH_SIZE: usize = 16;
 const WEEK_MILLIS: i64 = 7 * 24 * 3600 * 1000;
+
+/// 远程词嵌入运行态缓存：记录最近一次成功获取的维度与错误信息（不落库）。
+#[derive(Debug, Clone, Default)]
+struct RemoteEmbeddingRuntime {
+    key: Option<String>,
+    dim: usize,
+    last_error: Option<String>,
+}
+
+/// 根据记忆模型配置生成落库用的 `embedding_model` 标识。
+pub fn embedding_model_id_for_config(config: &MemoryEmbeddingConfig) -> String {
+    match config.source {
+        MemoryEmbeddingSource::Local => EMBEDDING_MODEL_ID.to_string(),
+        MemoryEmbeddingSource::Remote => {
+            let model = config.model.as_deref().map(str::trim).unwrap_or("");
+            if model.is_empty() {
+                "remote:".to_string()
+            } else {
+                format!("remote:{model}")
+            }
+        }
+    }
+}
+
+fn remote_runtime_key(config_id: &str, model: &str) -> String {
+    format!("{config_id}::{model}")
+}
 
 #[derive(Debug, Clone)]
 pub struct CreateMemoryInput {
@@ -117,6 +153,10 @@ struct PreparedEvidenceLink {
 pub struct MemoryService {
     data_dir: PathBuf,
     embedder: Arc<dyn Embedder>,
+    embedding_config: StdMutex<MemoryEmbeddingConfig>,
+    remote_runtime: StdMutex<RemoteEmbeddingRuntime>,
+    rebuild_status: StdMutex<MemoryEmbeddingRebuildStatus>,
+    rebuild_lock: tokio::sync::Mutex<()>,
     write_lock: tokio::sync::Mutex<()>,
 }
 
@@ -126,6 +166,10 @@ impl MemoryService {
         Self {
             data_dir,
             embedder,
+            embedding_config: StdMutex::new(MemoryEmbeddingConfig::default()),
+            remote_runtime: StdMutex::new(RemoteEmbeddingRuntime::default()),
+            rebuild_status: StdMutex::new(MemoryEmbeddingRebuildStatus::default()),
+            rebuild_lock: tokio::sync::Mutex::new(()),
             write_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -138,8 +182,50 @@ impl MemoryService {
         Self {
             data_dir,
             embedder,
+            embedding_config: StdMutex::new(MemoryEmbeddingConfig::default()),
+            remote_runtime: StdMutex::new(RemoteEmbeddingRuntime::default()),
+            rebuild_status: StdMutex::new(MemoryEmbeddingRebuildStatus::default()),
+            rebuild_lock: tokio::sync::Mutex::new(()),
             write_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// 启动时从 `app_settings` 恢复持久化的词嵌入模型配置；缺失或损坏时保持本地默认。
+    pub fn sync_embedding_config_from_db(&self, db: &Database) {
+        if let Ok(config) = self.read_embedding_config_from_db(db) {
+            *self.lock_embedding_config() = config;
+        }
+    }
+
+    fn lock_embedding_config(&self) -> std::sync::MutexGuard<'_, MemoryEmbeddingConfig> {
+        self.embedding_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_remote_runtime(&self) -> std::sync::MutexGuard<'_, RemoteEmbeddingRuntime> {
+        self.remote_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_rebuild_status(&self) -> std::sync::MutexGuard<'_, MemoryEmbeddingRebuildStatus> {
+        self.rebuild_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn current_embedding_config(&self) -> MemoryEmbeddingConfig {
+        self.lock_embedding_config().clone()
+    }
+
+    fn read_embedding_config_from_db(&self, db: &Database) -> AppResult<MemoryEmbeddingConfig> {
+        let raw = db.with_conn(|conn| store::get_app_setting(conn, EMBEDDING_CONFIG_SETTING_KEY))?;
+        let Some(text) = raw else {
+            return Ok(MemoryEmbeddingConfig::default());
+        };
+        let parsed = serde_json::from_str::<MemoryEmbeddingConfig>(&text).unwrap_or_default();
+        Ok(normalize_embedding_config(parsed))
     }
 
     pub async fn create(&self, db: &Database, input: CreateMemoryInput) -> AppResult<MemoryRecord> {
@@ -242,7 +328,8 @@ impl MemoryService {
             ));
         }
 
-        let embedding = self.embed_one(&content, EmbedKind::Passage).await?;
+        let (embedding, embedding_model_id, _) =
+            self.embed_one(db, &content, EmbedKind::Passage).await?;
         let embedding_bytes = encode_embedding(&embedding);
         let embedding_dim = embedding.len() as i64;
         let prepared_link = self.prepare_evidence_link(db, evidence).await?;
@@ -261,7 +348,7 @@ impl MemoryService {
             status: MemoryStatus::Active.as_str().to_string(),
             hash: hash.clone(),
             embedding: embedding_bytes,
-            embedding_model: EMBEDDING_MODEL_ID.to_string(),
+            embedding_model: embedding_model_id,
             embedding_dim,
             metadata_json: "{}".to_string(),
             created_at: now,
@@ -355,9 +442,16 @@ impl MemoryService {
                         }
                     }
                 }
-                let embedding = self.embed_one(&normalized, EmbedKind::Passage).await?;
+                let (embedding, embedding_model_id, _) =
+                    self.embed_one(db, &normalized, EmbedKind::Passage).await?;
                 let dim = embedding.len() as i64;
-                Some((normalized, hash, encode_embedding(&embedding), dim))
+                Some((
+                    normalized,
+                    hash,
+                    encode_embedding(&embedding),
+                    embedding_model_id,
+                    dim,
+                ))
             }
             None => None,
         };
@@ -384,14 +478,14 @@ impl MemoryService {
         let write_result = db.with_conn(|conn| {
             let tx = conn.transaction()?;
             match &content_update {
-                Some((content, hash, embedding, dim)) => {
+                Some((content, hash, embedding, embedding_model_id, dim)) => {
                     store::update_memory_content_row(
                         &tx,
                         id,
                         content,
                         hash,
                         embedding,
-                        EMBEDDING_MODEL_ID,
+                        embedding_model_id,
                         *dim,
                         category_value.map(MemoryCategory::as_str),
                         now,
@@ -531,15 +625,15 @@ impl MemoryService {
         if query.is_empty() {
             return Err(AppError::InvalidInput("搜索关键词不能为空".into()));
         }
-        let query_vector = self.embed_one(query, EmbedKind::Query).await?;
+        let (query_vector, active_model_id, has_anisotropic_baseline) =
+            self.embed_one(db, query, EmbedKind::Query).await?;
         let limit = limit.clamp(1, 50);
 
         // 只取行，不在持有连接锁的情况下做向量计算。
         let rows = db.with_conn(|conn| store::list_memory_rows_for_search(conn, !only_active))?;
-        // 基线扣减只对带各向异性的真实模型启用：测试替身的向量没有公共分量，
-        // 套用真实基线会把正确命中一起扣掉。
-        let mut config = retrieval::RetrievalConfig::for_model(EMBEDDING_MODEL_ID);
-        if !self.embedder.has_anisotropic_baseline() {
+        // 基线扣减只对带各向异性的真实本地 e5 模型启用：远程模型与测试替身没有该公共分量。
+        let mut config = retrieval::RetrievalConfig::for_model(&active_model_id);
+        if !has_anisotropic_baseline {
             config.small_corpus_cosine_baseline = 0.0;
         }
 
@@ -547,7 +641,7 @@ impl MemoryService {
             .iter()
             .enumerate()
             .filter(|(_, row)| !only_active || row.status == MemoryStatus::Active.as_str())
-            .filter(|(_, row)| row.embedding_model == EMBEDDING_MODEL_ID)
+            .filter(|(_, row)| row.embedding_model == active_model_id)
             .filter(|(_, row)| category.map(|value| row.category == value.as_str()).unwrap_or(true))
             .filter(|(_, row)| source.map(|value| row.source == value.as_str()).unwrap_or(true))
             .filter(|(_, row)| status.map(|value| row.status == value.as_str()).unwrap_or(true))
@@ -754,34 +848,360 @@ impl MemoryService {
         Ok(settings)
     }
 
-    pub fn embedding_status(&self) -> MemoryEmbeddingStatus {
+    pub fn local_embedding_status(&self) -> MemoryEmbeddingStatus {
         self.embedder.status()
+    }
+
+    pub fn embedding_status(&self, db: &Database) -> MemoryEmbeddingStatus {
+        let mut status = self.embedder.status();
+        let config = self.current_embedding_config();
+        let active_model_id = embedding_model_id_for_config(&config);
+        let (total_memory_count, mismatched_memory_count) = db
+            .with_conn(|conn| store::count_memories_embedding_mismatch(conn, &active_model_id))
+            .unwrap_or((0, 0));
+
+        status.source = config.source;
+        status.total_memory_count = total_memory_count;
+        status.mismatched_memory_count = mismatched_memory_count;
+        status.rebuild = self.lock_rebuild_status().clone();
+
+        if config.source == MemoryEmbeddingSource::Remote {
+            let config_id = config.model_config_id.clone();
+            let model = config.model.clone().unwrap_or_default();
+            status.provider_config_id = config_id.clone();
+            status.model = model.clone();
+
+            let provider_row = config_id.as_deref().and_then(|id| {
+                db.with_conn(|conn| model_config_store::find_model_config_row(conn, id))
+                    .ok()
+                    .flatten()
+            });
+            status.provider_name = provider_row.as_ref().map(|row| row.name.clone());
+
+            let runtime = self.lock_remote_runtime().clone();
+            let runtime_matches = config_id
+                .as_deref()
+                .map(|id| runtime.key.as_deref() == Some(remote_runtime_key(id, &model).as_str()))
+                .unwrap_or(false);
+
+            let observed_dim = if runtime_matches && runtime.dim > 0 {
+                runtime.dim
+            } else {
+                0
+            };
+            status.dim = observed_dim;
+
+            if config_id.is_none() || model.is_empty() {
+                status.state = MemoryEmbeddingState::NotLoaded;
+                status.error = None;
+            } else if provider_row.is_none() {
+                status.state = MemoryEmbeddingState::Failed;
+                status.error = Some(
+                    "所选服务商已删除，请重新选择记忆模型或切回本地内置模型".to_string(),
+                );
+            } else if runtime_matches && runtime.last_error.is_some() {
+                status.state = MemoryEmbeddingState::Failed;
+                status.error = runtime.last_error;
+            } else {
+                status.state = MemoryEmbeddingState::Ready;
+                status.error = None;
+            }
+        }
+
+        status
+    }
+
+    pub fn save_embedding_config(
+        &self,
+        db: &Database,
+        input: MemoryEmbeddingConfig,
+    ) -> AppResult<MemoryEmbeddingStatus> {
+        let normalized = normalize_embedding_config(input);
+        if normalized.source == MemoryEmbeddingSource::Remote {
+            let config_id = normalized
+                .model_config_id
+                .as_deref()
+                .ok_or_else(|| AppError::InvalidInput("请选择提供词嵌入的服务商".into()))?;
+            let model = normalized
+                .model
+                .as_deref()
+                .ok_or_else(|| AppError::InvalidInput("请选择或填写词嵌入模型 ID".into()))?;
+            if model.is_empty() {
+                return Err(AppError::InvalidInput("词嵌入模型 ID 不能为空".into()));
+            }
+            let exists = db
+                .with_conn(|conn| model_config_store::find_model_config_row(conn, config_id))?
+                .is_some();
+            if !exists {
+                return Err(AppError::NotFound(format!("模型服务商 {config_id} 不存在")));
+            }
+        }
+
+        let encoded = serde_json::to_string(&normalized)
+            .map_err(|err| AppError::Internal(format!("序列化记忆模型配置失败：{err}")))?;
+        let now = now_millis();
+        db.with_conn(|conn| {
+            store::set_app_setting(conn, EMBEDDING_CONFIG_SETTING_KEY, &encoded, now)
+        })?;
+
+        *self.lock_embedding_config() = normalized.clone();
+        // 切换配置后重置上次重建提示（运行中不覆盖）。
+        {
+            let mut rebuild = self.lock_rebuild_status();
+            if rebuild.state != MemoryEmbeddingRebuildState::Running {
+                *rebuild = MemoryEmbeddingRebuildStatus::default();
+            }
+        }
+        if normalized.source == MemoryEmbeddingSource::Remote {
+            let mut runtime = self.lock_remote_runtime();
+            let next_key = normalized
+                .model_config_id
+                .as_deref()
+                .zip(normalized.model.as_deref())
+                .map(|(id, model)| remote_runtime_key(id, model));
+            if runtime.key != next_key {
+                *runtime = RemoteEmbeddingRuntime {
+                    key: next_key,
+                    dim: 0,
+                    last_error: None,
+                };
+            } else {
+                runtime.last_error = None;
+            }
+        }
+
+        Ok(self.embedding_status(db))
+    }
+
+    /// 测试指定（或当前生效）的词嵌入模型连通性，并返回向量维度与延迟。
+    pub async fn test_embedding(
+        &self,
+        db: &Database,
+        secrets: &SecretStore,
+        source: MemoryEmbeddingSource,
+        model_config_id: Option<String>,
+        model: Option<String>,
+    ) -> AppResult<TestMemoryEmbeddingResult> {
+        let started = Instant::now();
+        match source {
+            MemoryEmbeddingSource::Local => {
+                let outcome = self
+                    .embedder
+                    .embed(vec!["hello".to_string()], EmbedKind::Query)
+                    .await;
+                let latency_ms = started.elapsed().as_millis() as u64;
+                match outcome {
+                    Ok(vectors) => {
+                        let dim = vectors.first().map(Vec::len);
+                        Ok(TestMemoryEmbeddingResult {
+                            ok: true,
+                            message: "本地向量模型可用".to_string(),
+                            latency_ms,
+                            dim,
+                        })
+                    }
+                    Err(err) => Ok(TestMemoryEmbeddingResult {
+                        ok: false,
+                        message: err.to_string(),
+                        latency_ms,
+                        dim: None,
+                    }),
+                }
+            }
+            MemoryEmbeddingSource::Remote => {
+                let current = self.current_embedding_config();
+                let config_id = model_config_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or(current.model_config_id.clone())
+                    .ok_or_else(|| AppError::InvalidInput("请先选择服务商".into()))?;
+                let model_id = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or(current.model.clone())
+                    .ok_or_else(|| AppError::InvalidInput("请先选择或填写词嵌入模型 ID".into()))?;
+
+                let target = match self.resolve_remote_target(db, secrets, &config_id, &model_id) {
+                    Ok(target) => target,
+                    Err(err) => {
+                        return Ok(TestMemoryEmbeddingResult {
+                            ok: false,
+                            message: err.to_string(),
+                            latency_ms: started.elapsed().as_millis() as u64,
+                            dim: None,
+                        });
+                    }
+                };
+
+                let runtime_key = remote_runtime_key(&config_id, &model_id);
+                let is_active_remote = current.source == MemoryEmbeddingSource::Remote
+                    && current.model_config_id.as_deref() == Some(config_id.as_str())
+                    && current.model.as_deref() == Some(model_id.as_str());
+
+                match remote_embedder::request_embeddings(&target, &["hello".to_string()]).await {
+                    Ok(vectors) => {
+                        let dim = vectors.first().map(Vec::len).unwrap_or(0);
+                        if is_active_remote {
+                            let mut runtime = self.lock_remote_runtime();
+                            runtime.key = Some(runtime_key);
+                            runtime.dim = dim;
+                            runtime.last_error = None;
+                        }
+                        Ok(TestMemoryEmbeddingResult {
+                            ok: true,
+                            message: format!("词嵌入接口可用（{dim} 维）"),
+                            latency_ms: started.elapsed().as_millis() as u64,
+                            dim: Some(dim),
+                        })
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        if is_active_remote {
+                            let mut runtime = self.lock_remote_runtime();
+                            runtime.key = Some(runtime_key);
+                            runtime.last_error = Some(message.clone());
+                        }
+                        Ok(TestMemoryEmbeddingResult {
+                            ok: false,
+                            message,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                            dim: None,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// 用当前生效的词嵌入模型分批重建记忆向量（不改动记忆内容与变更历史）。
+    pub async fn rebuild_embeddings(
+        &self,
+        db: &Database,
+        force: bool,
+    ) -> AppResult<MemoryEmbeddingStatus> {
+        let _rebuild_guard = self
+            .rebuild_lock
+            .try_lock()
+            .map_err(|_| AppError::InvalidInput("向量重建正在进行中，请稍候".into()))?;
+
+        let config = self.current_embedding_config();
+        let target_model_id = embedding_model_id_for_config(&config);
+        let rows = db.with_conn(|conn| {
+            store::list_memories_for_reindex(
+                conn,
+                if force {
+                    None
+                } else {
+                    Some(target_model_id.as_str())
+                },
+            )
+        })?;
+
+        let total = rows.len();
+        *self.lock_rebuild_status() = MemoryEmbeddingRebuildStatus {
+            state: MemoryEmbeddingRebuildState::Running,
+            processed: 0,
+            total,
+            error: None,
+        };
+
+        if total == 0 {
+            *self.lock_rebuild_status() = MemoryEmbeddingRebuildStatus {
+                state: MemoryEmbeddingRebuildState::Completed,
+                processed: 0,
+                total: 0,
+                error: None,
+            };
+            return Ok(self.embedding_status(db));
+        }
+
+        let mut processed = 0usize;
+        for chunk in rows.chunks(REBUILD_BATCH_SIZE) {
+            let texts: Vec<String> = chunk.iter().map(|(_, content)| content.clone()).collect();
+            let (vectors, model_id, _) = match self
+                .embed_batch(db, texts, EmbedKind::Passage)
+                .await
+            {
+                Ok(result) => result,
+                Err(err) => {
+                    *self.lock_rebuild_status() = MemoryEmbeddingRebuildStatus {
+                        state: MemoryEmbeddingRebuildState::Failed,
+                        processed,
+                        total,
+                        error: Some(err.to_string()),
+                    };
+                    return Err(err);
+                }
+            };
+
+            let write_result = db.with_conn(|conn| {
+                let tx = conn.transaction()?;
+                for ((id, _), vector) in chunk.iter().zip(vectors.iter()) {
+                    let bytes = encode_embedding(vector);
+                    let dim = vector.len() as i64;
+                    store::update_memory_embedding_row(&tx, id, &bytes, &model_id, dim)?;
+                }
+                tx.commit()?;
+                Ok(())
+            });
+            if let Err(err) = write_result {
+                *self.lock_rebuild_status() = MemoryEmbeddingRebuildStatus {
+                    state: MemoryEmbeddingRebuildState::Failed,
+                    processed,
+                    total,
+                    error: Some(err.to_string()),
+                };
+                return Err(err);
+            }
+
+            processed += chunk.len();
+            *self.lock_rebuild_status() = MemoryEmbeddingRebuildStatus {
+                state: MemoryEmbeddingRebuildState::Running,
+                processed,
+                total,
+                error: None,
+            };
+        }
+
+        *self.lock_rebuild_status() = MemoryEmbeddingRebuildStatus {
+            state: MemoryEmbeddingRebuildState::Completed,
+            processed: total,
+            total,
+            error: None,
+        };
+        Ok(self.embedding_status(db))
     }
 
     /// 从压缩包或目录导入向量模型文件，并立即尝试加载。
     ///
     /// 离线场景（如手机从电脑拷贝）用它替代下载；返回导入后的真实状态，
     /// 让前端能直接看到是否加载成功。
-    pub async fn import_embedding_model(&self, source: std::path::PathBuf) -> AppResult<MemoryEmbeddingStatus> {
+    pub async fn import_embedding_model(
+        &self,
+        db: &Database,
+        source: std::path::PathBuf,
+    ) -> AppResult<MemoryEmbeddingStatus> {
         self.embedder.import_model(source).await?;
-        Ok(self.embedder.status())
+        Ok(self.embedding_status(db))
     }
 
-    /// 触发一次向量推理以完成首次加载；无论成功失败都返回当前状态。
-    /// 显式下载并加载向量模型；由「下载」按钮或记忆设置触发。
+    /// 显式下载并加载本地向量模型；由「下载」按钮或模型配置触发。
     ///
     /// 与对话路径的 `embed()` 区别就在这里：只有本方法会真的去下载模型文件。
-    pub async fn load_embedding(&self) -> MemoryEmbeddingStatus {
+    pub async fn load_embedding(&self, db: &Database) -> MemoryEmbeddingStatus {
         let _ = self.embedder.ensure_downloaded().await;
-        self.embedder.status()
+        self.embedding_status(db)
     }
 
-    /// 启动预热：把已缓存的向量模型提前加载进内存，**不会下载任何文件**。
-    ///
-    /// 用户已经有模型时，首轮对话就不必再等 ONNX 会话构建（冷启动实测要几百毫秒
-    /// 到数秒，正好压在「第一次发言」上）。模型未缓存时这里什么都不做，
-    /// 是否下载仍由用户在界面上决定。
+    /// 启动预热：仅在当前启用本地模型时把已缓存模型读进内存，**不会下载任何文件**。
     pub async fn warm_up_embedding(&self) {
+        if self.current_embedding_config().source != MemoryEmbeddingSource::Local {
+            return;
+        }
         self.embedder.warm_up_cached().await;
     }
 
@@ -929,8 +1349,84 @@ impl MemoryService {
         evidence::evidence_dir_usage(&self.data_dir)
     }
 
-    async fn embed_one(&self, text: &str, kind: EmbedKind) -> AppResult<Vec<f32>> {
-        let mut vectors = self.embedder.embed(vec![text.to_string()], kind).await?;
+    fn resolve_remote_target(
+        &self,
+        db: &Database,
+        secrets: &SecretStore,
+        config_id: &str,
+        model: &str,
+    ) -> AppResult<RemoteEmbeddingTarget> {
+        let row = db
+            .with_conn(|conn| model_config_store::find_model_config_row(conn, config_id))?
+            .ok_or_else(|| {
+                AppError::NotFound("所选服务商已删除，请在模型配置中重新选择记忆模型".into())
+            })?;
+        let api_key = secrets.get_api_key(config_id)?;
+        Ok(RemoteEmbeddingTarget {
+            base_url: row.base_url,
+            api_key,
+            model: model.trim().to_string(),
+            custom_headers: row.custom_headers,
+        })
+    }
+
+    async fn embed_batch(
+        &self,
+        db: &Database,
+        texts: Vec<String>,
+        kind: EmbedKind,
+    ) -> AppResult<(Vec<Vec<f32>>, String, bool)> {
+        let config = self.current_embedding_config();
+        match config.source {
+            MemoryEmbeddingSource::Local => {
+                let vectors = self.embedder.embed(texts, kind).await?;
+                Ok((
+                    vectors,
+                    EMBEDDING_MODEL_ID.to_string(),
+                    self.embedder.has_anisotropic_baseline(),
+                ))
+            }
+            MemoryEmbeddingSource::Remote => {
+                let config_id = config.model_config_id.as_deref().ok_or_else(|| {
+                    AppError::InvalidInput("未配置在线记忆模型，请前往「设置 → 模型配置」选择".into())
+                })?;
+                let model = config.model.as_deref().ok_or_else(|| {
+                    AppError::InvalidInput("未配置在线记忆模型 ID，请前往「设置 → 模型配置」选择".into())
+                })?;
+                let secrets = SecretStore::new(&self.data_dir);
+                let target = self.resolve_remote_target(db, &secrets, config_id, model)?;
+                let runtime_key = remote_runtime_key(config_id, model);
+                match remote_embedder::request_embeddings(&target, &texts).await {
+                    Ok(vectors) => {
+                        let dim = vectors.first().map(Vec::len).unwrap_or(0);
+                        let mut runtime = self.lock_remote_runtime();
+                        runtime.key = Some(runtime_key);
+                        if dim > 0 {
+                            runtime.dim = dim;
+                        }
+                        runtime.last_error = None;
+                        Ok((vectors, format!("remote:{model}"), false))
+                    }
+                    Err(err) => {
+                        let mut runtime = self.lock_remote_runtime();
+                        runtime.key = Some(runtime_key);
+                        runtime.last_error = Some(err.to_string());
+                        Err(err)
+                    }
+                }
+            }
+        }
+    }
+
+    async fn embed_one(
+        &self,
+        db: &Database,
+        text: &str,
+        kind: EmbedKind,
+    ) -> AppResult<(Vec<f32>, String, bool)> {
+        let (mut vectors, model_id, has_anisotropic_baseline) = self
+            .embed_batch(db, vec![text.to_string()], kind)
+            .await?;
         let vector = if vectors.is_empty() {
             Vec::new()
         } else {
@@ -938,10 +1434,10 @@ impl MemoryService {
         };
         if vector.is_empty() {
             return Err(AppError::Internal(
-                "向量模型返回空向量，请稍后在记忆页重试加载".into(),
+                "词嵌入模型返回空向量，请前往「模型配置」检查记忆模型".into(),
             ));
         }
-        Ok(vector)
+        Ok((vector, model_id, has_anisotropic_baseline))
     }
 
     async fn prepare_evidence_link(
@@ -961,6 +1457,18 @@ impl MemoryService {
             prepared,
         }))
     }
+}
+
+fn normalize_embedding_config(mut config: MemoryEmbeddingConfig) -> MemoryEmbeddingConfig {
+    config.model_config_id = config
+        .model_config_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    config.model = config
+        .model
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    config
 }
 
 fn validate_memory_content(content: &str) -> AppResult<()> {
@@ -2074,5 +2582,126 @@ mod tests {
 
         let detail = fx.service.get(&fx.db, &created.id).expect("详情应成功");
         assert_eq!(detail.history.len(), 1, "无实际变化不应追加 UPDATE");
+    }
+
+    fn insert_test_provider(db: &Database, id: &str, name: &str) {
+        let now = now_millis();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO model_configs \
+                 (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, extra_params, models, model_settings, api_format) \
+                 VALUES (?1, ?2, 'https://api.example.com/v1', 'text-embedding-3-small', NULL, 0.7, NULL, 1, ?3, ?3, 65536, '[]', '[\"text-embedding-3-small\"]', '{}', 'chat')",
+                rusqlite::params![id, name, now],
+            )?;
+            Ok(())
+        })
+        .expect("插入测试服务商失败");
+    }
+
+    #[tokio::test]
+    async fn save_embedding_config_persists_remote_and_counts_mismatched_memories() {
+        let fx = fixture();
+        insert_test_provider(&fx.db, "provider-1", "OpenAI");
+        fx.service
+            .create(&fx.db, manual_input("用户喜欢拿铁"))
+            .await
+            .expect("创建记忆应成功");
+
+        let status = fx
+            .service
+            .save_embedding_config(
+                &fx.db,
+                MemoryEmbeddingConfig {
+                    source: MemoryEmbeddingSource::Remote,
+                    model_config_id: Some("provider-1".to_string()),
+                    model: Some("text-embedding-3-small".to_string()),
+                },
+            )
+            .expect("切换远程模型应成功");
+
+        assert_eq!(status.source, MemoryEmbeddingSource::Remote);
+        assert_eq!(status.provider_config_id.as_deref(), Some("provider-1"));
+        assert_eq!(status.provider_name.as_deref(), Some("OpenAI"));
+        assert_eq!(status.model, "text-embedding-3-small");
+        assert_eq!(status.state, MemoryEmbeddingState::Ready);
+        assert_eq!(status.total_memory_count, 1);
+        assert_eq!(status.mismatched_memory_count, 1);
+
+        // 新建服务实例从 DB 恢复配置，应保留远程选择。
+        let reloaded = MemoryService::with_embedder(
+            fx.data_dir.clone(),
+            Arc::new(FakeEmbedder::new(FAKE_DIM)),
+        );
+        reloaded.sync_embedding_config_from_db(&fx.db);
+        let restored = reloaded.embedding_status(&fx.db);
+        assert_eq!(restored.source, MemoryEmbeddingSource::Remote);
+        assert_eq!(restored.model, "text-embedding-3-small");
+    }
+
+    #[tokio::test]
+    async fn rebuild_embeddings_updates_mismatched_rows_without_touching_history() {
+        let fx = fixture();
+        let created = fx
+            .service
+            .create(&fx.db, manual_input("用户对海鲜过敏"))
+            .await
+            .expect("创建记忆应成功");
+
+        // 模拟一条由其他模型生成的既有记忆。
+        fx.db
+            .with_conn(|conn| {
+                store::update_memory_embedding_row(
+                    conn,
+                    &created.id,
+                    &encode_embedding(&vec![0.1; 4]),
+                    "remote:old-model",
+                    4,
+                )
+            })
+            .expect("模拟旧向量失败");
+
+        let before = fx.service.embedding_status(&fx.db);
+        assert_eq!(before.mismatched_memory_count, 1);
+
+        let after = fx
+            .service
+            .rebuild_embeddings(&fx.db, false)
+            .await
+            .expect("重建向量应成功");
+        assert_eq!(after.mismatched_memory_count, 0);
+        assert_eq!(after.rebuild.state, MemoryEmbeddingRebuildState::Completed);
+        assert_eq!(after.rebuild.processed, 1);
+        assert_eq!(after.rebuild.total, 1);
+
+        let detail = fx.service.get(&fx.db, &created.id).expect("详情应成功");
+        assert_eq!(detail.history.len(), 1, "重建向量不应写入记忆变更历史");
+    }
+
+    #[tokio::test]
+    async fn embedding_status_reports_deleted_provider_as_failed() {
+        let fx = fixture();
+        insert_test_provider(&fx.db, "provider-gone", "OldProvider");
+        fx.service
+            .save_embedding_config(
+                &fx.db,
+                MemoryEmbeddingConfig {
+                    source: MemoryEmbeddingSource::Remote,
+                    model_config_id: Some("provider-gone".to_string()),
+                    model: Some("text-embedding-3-small".to_string()),
+                },
+            )
+            .expect("保存远程配置应成功");
+
+        fx.db
+            .with_conn(|conn| {
+                conn.execute("DELETE FROM model_configs WHERE id = 'provider-gone'", [])?;
+                Ok(())
+            })
+            .expect("删除测试服务商失败");
+
+        let status = fx.service.embedding_status(&fx.db);
+        assert_eq!(status.source, MemoryEmbeddingSource::Remote);
+        assert_eq!(status.state, MemoryEmbeddingState::Failed);
+        assert!(status.error.as_deref().unwrap_or("").contains("已删除"));
     }
 }

@@ -194,6 +194,7 @@ export interface ChatProcessSettings {
   thinkingSummaryWindowMs: number;
   minSummaryShowMs: number;
   hideSummaryImmediatelyOnRoundEnd: boolean;
+  keepSummaryBarAfterRoundEnd: boolean;
 }
 
 export interface ConversationNode {
@@ -497,6 +498,25 @@ export type MemoryHistoryEvent = "ADD" | "UPDATE" | "DELETE" | "ARCHIVE" | "REST
 /** 向量模型状态，与后端 `MemoryEmbeddingState` 一致。 */
 export type MemoryEmbeddingState = "notLoaded" | "loading" | "ready" | "failed";
 
+/** 记忆词嵌入模型来源：本地内置或在线服务商。 */
+export type MemoryEmbeddingSource = "local" | "remote";
+
+export type MemoryEmbeddingRebuildState = "idle" | "running" | "completed" | "failed";
+
+export interface MemoryEmbeddingRebuildStatus {
+  state: MemoryEmbeddingRebuildState;
+  processed: number;
+  total: number;
+  error: string | null;
+}
+
+export interface TestMemoryEmbeddingResult {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  dim: number | null;
+}
+
 /** 记忆摘要中的证据引用。 */
 export interface MemoryEvidenceRef {
   evidenceId: string;
@@ -601,6 +621,23 @@ export interface MemoryEmbeddingStatus {
   overallTotalBytes: number;
   /** 总进度百分比 0–100；UI 应使用它而不是 `percent`。 */
   overallPercent: number;
+  /** 当前生效的记忆模型来源：本地内置或在线服务商。 */
+  source: MemoryEmbeddingSource;
+  /** 在线来源时绑定的服务商配置 id。 */
+  providerConfigId: string | null;
+  /** 在线来源时绑定的服务商显示名。 */
+  providerName: string | null;
+  /** 本地内置模型自身状态（切到在线模型时仍保留可见）。 */
+  localState: MemoryEmbeddingState;
+  localModel: string;
+  localDim: number;
+  localError: string | null;
+  /** 与当前生效模型不匹配的既有记忆条数。 */
+  mismatchedMemoryCount: number;
+  /** 记忆总条数。 */
+  totalMemoryCount: number;
+  /** 历史记忆向量重建进度。 */
+  rebuild: MemoryEmbeddingRebuildStatus;
 }
 
 /** 无关联记忆的证据记录清理待办项。 */

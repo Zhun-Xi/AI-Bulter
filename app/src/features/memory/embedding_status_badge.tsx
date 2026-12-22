@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router-dom";
 import { Brain, Loader2, X } from "lucide-react";
 import type { MemoryEmbeddingStatus } from "@/types/domain";
 import { describeEmbeddingProgress, progressPercent } from "@/shared/lib/embedding_progress";
@@ -17,9 +18,9 @@ export interface EmbeddingStatusBadgeProps {
 }
 
 /**
- * 向量模型的状态提示。
+ * 记忆模型的状态提示。
  *
- * 只在「下载中 / 失败 / 已就绪但记忆未启用」三种情况下出现；
+ * 只在「本地下载中 / 异常 / 已就绪但记忆未启用」三种情况下出现；
  * 窄屏是一条贴在内容区底部的横条，宽屏浮在右下角。
  */
 export function EmbeddingStatusBadge({
@@ -33,6 +34,7 @@ export function EmbeddingStatusBadge({
   on_dismiss,
 }: EmbeddingStatusBadgeProps) {
   const is_narrow = useIsNarrow();
+  const navigate = useNavigate();
   if (is_dismissed || !is_state_loaded || !embedding) {
     return null;
   }
@@ -40,8 +42,9 @@ export function EmbeddingStatusBadge({
   // 只有「真在下载文件」才算下载中：启动预热的加载（phase=loading/idle）
   // 不该在每次开应用时弹一条进度条——那只是把模型读进内存，不需要用户操心。
   const is_downloading =
-    embedding.state === "loading" && embedding.phase === "downloading";
+    embedding.localState === "loading" && embedding.phase === "downloading";
   const is_failed = embedding.state === "failed";
+  const is_remote_failed = is_failed && embedding.source === "remote";
   const is_ready_but_disabled = embedding.state === "ready" && !is_memory_enabled;
   if (!is_downloading && !is_failed && !is_ready_but_disabled) {
     return null;
@@ -65,6 +68,20 @@ export function EmbeddingStatusBadge({
           <span className="min-w-0 flex-1 break-words text-fg">
             记忆模型 {percent}%
             <span className="block text-[11.5px] text-muted">{description}</span>
+          </span>
+        </>
+      ) : is_remote_failed ? (
+        <>
+          <Brain size={15} className="mt-0.5 shrink-0 text-danger" />
+          <span className="min-w-0 flex-1 break-words text-fg">
+            在线记忆模型异常
+            <button
+              type="button"
+              onClick={() => navigate("/settings/model")}
+              className="touch-target ml-2 text-accent transition-opacity hover:opacity-80"
+            >
+              前往配置
+            </button>
           </span>
         </>
       ) : is_failed ? (

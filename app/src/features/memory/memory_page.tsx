@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Brain, Plus, Search } from "lucide-react";
 import type {
   MemoryCategory,
-  MemoryEmbeddingStatus,
   MemoryEvidencePolicy,
   MemoryEvidenceUsage,
   MemoryRecord,
@@ -12,12 +11,10 @@ import type {
 import {
   createMemory,
   deleteMemory,
-  getMemoryEmbeddingStatus,
   getMemoryEvidenceUsage,
   getMemorySettings,
   getMemoryStats,
   listMemories,
-  loadMemoryEmbedding,
   listPendingEvidenceCleanups,
   saveMemorySettings,
   searchMemories,
@@ -26,6 +23,7 @@ import {
   type CreateMemoryResult,
 } from "@/api/memory_api";
 import { useAppStore } from "@/stores/app_store";
+import { useMemoryEmbeddingStore } from "@/stores/memory_embedding_store";
 import { Button } from "@/ui/primitives/button";
 import { Alert } from "@/ui/primitives/alert";
 import { EmptyState } from "@/ui/primitives/feedback";
@@ -46,7 +44,7 @@ import {
 import { MemorySettingsPanel } from "./memory_settings_panel";
 import { MemoryDetailDialog } from "./memory_detail_dialog";
 import { MemoryEditorDialog, MemoryRow } from "./memory_editor_dialog";
-import { importMemoryModelFromFile, readMemoryServerEnabled } from "./import_memory_model";
+import { readMemoryServerEnabled } from "./import_memory_model";
 
 const SEARCH_LIMIT = 50;
 const LIST_PAGE_SIZE = 50;
@@ -97,12 +95,12 @@ export function MemoryPage() {
   const [is_search_fallback, setSearchFallback] = useState(false);
 
   const [stats, setStats] = useState<MemoryStats | null>(null);
-  const [embedding, setEmbedding] = useState<MemoryEmbeddingStatus | null>(null);
+  const embedding = useMemoryEmbeddingStore((state) => state.status);
+  const refreshEmbedding = useMemoryEmbeddingStore((state) => state.refresh);
   const [settings, setSettings] = useState<MemorySettings | null>(null);
   const [evidence_usage, setEvidenceUsage] = useState<MemoryEvidenceUsage | null>(null);
   const [pending_count, setPendingCount] = useState(0);
   const [is_memory_enabled, setMemoryEnabled] = useState(false);
-  const [is_loading_embedding, setLoadingEmbedding] = useState(false);
   const [is_settings_expanded, setSettingsExpanded] = useState(readSettingsExpandedPreference);
   /** 自动展开前的用户偏好：下载完成或失败后要还原。 */
   const auto_expanded_ref = useRef(false);
@@ -218,26 +216,18 @@ export function MemoryPage() {
     };
   }, [refreshSideData, pushToast]);
 
-  // 向量模型状态：加载中时每秒轮询；就绪或失败后停。
+  // 记忆模型状态：进入页面拉一次，仅在下载中时轮询，与模型配置页共享同一份状态。
   useEffect(() => {
-    let is_cancelled = false;
-    async function read(): Promise<void> {
-      try {
-        const status = await getMemoryEmbeddingStatus();
-        if (!is_cancelled) {
-          setEmbedding(status);
-        }
-      } catch {
-        // 查询失败保留上一次结果。
-      }
+    void refreshEmbedding();
+  }, [refreshEmbedding]);
+
+  useEffect(() => {
+    if (embedding?.localState !== "loading" || embedding.phase !== "downloading") {
+      return;
     }
-    void read();
-    const timer = window.setInterval(() => void read(), 1000);
-    return () => {
-      is_cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, []);
+    const timer = window.setInterval(() => void refreshEmbedding(), 1200);
+    return () => window.clearInterval(timer);
+  }, [embedding?.localState, embedding?.phase, refreshEmbedding]);
 
   // 下载中自动展开一次设置区；结束后还原用户偏好（自动展开不写 localStorage）。
   useEffect(() => {
@@ -282,27 +272,6 @@ export function MemoryPage() {
       restore_expanded_ref.current = null;
       return next;
     });
-  }
-
-  async function handleLoadEmbedding(): Promise<void> {
-    setLoadingEmbedding(true);
-    try {
-      setEmbedding(await loadMemoryEmbedding());
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : "加载向量模型失败", "error");
-    } finally {
-      setLoadingEmbedding(false);
-    }
-  }
-
-  async function handleImport(kind: "zip" | "folder"): Promise<void> {
-    try {
-      await importMemoryModelFromFile(kind);
-      setEmbedding(await getMemoryEmbeddingStatus());
-      setMemoryEnabled(await readMemoryServerEnabled());
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : "导入失败", "error");
-    }
   }
 
   async function handleToggleAutoRecall(enabled: boolean): Promise<void> {
@@ -475,9 +444,6 @@ export function MemoryPage() {
             settings={settings}
             evidence_usage={evidence_usage}
             is_memory_enabled={is_memory_enabled}
-            is_loading_embedding={is_loading_embedding}
-            on_load_embedding={() => void handleLoadEmbedding()}
-            on_import={(kind) => void handleImport(kind)}
             on_toggle_auto_recall={(enabled) => void handleToggleAutoRecall(enabled)}
             on_change_evidence_policy={(policy) => void handleChangeEvidencePolicy(policy)}
           />

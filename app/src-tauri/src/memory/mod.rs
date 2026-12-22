@@ -7,6 +7,7 @@ pub mod hash;
 pub mod models;
 pub mod prompt;
 pub mod recall;
+pub mod remote_embedder;
 pub mod retrieval;
 pub mod service;
 pub mod store;

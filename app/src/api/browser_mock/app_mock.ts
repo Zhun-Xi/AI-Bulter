@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS: ChatProcessSettings = {
   thinkingSummaryWindowMs: 6_000,
   minSummaryShowMs: 300,
   hideSummaryImmediatelyOnRoundEnd: true,
+  keepSummaryBarAfterRoundEnd: false,
 };
 
 function normalizeStrategy(value: unknown): ThinkingSummaryStrategy {
@@ -43,6 +44,10 @@ function normalizeSettings(input: Partial<ChatProcessSettings> | null | undefine
       typeof input?.hideSummaryImmediatelyOnRoundEnd === "boolean"
         ? input.hideSummaryImmediatelyOnRoundEnd
         : true,
+    keepSummaryBarAfterRoundEnd:
+      typeof input?.keepSummaryBarAfterRoundEnd === "boolean"
+        ? input.keepSummaryBarAfterRoundEnd
+        : false,
   };
 }
 

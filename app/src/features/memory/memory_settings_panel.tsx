@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { ChevronDown, Loader2, Plug } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, Plug } from "lucide-react";
 import type {
   MemoryEmbeddingStatus,
   MemoryEvidencePolicy,
@@ -45,18 +45,12 @@ export interface MemorySettingsPanelProps {
   settings: MemorySettings | null;
   evidence_usage: MemoryEvidenceUsage | null;
   is_memory_enabled: boolean;
-  is_loading_embedding: boolean;
-  on_load_embedding: () => void;
-  on_import: (kind: "zip" | "folder") => void;
   on_toggle_auto_recall: (enabled: boolean) => void;
   on_change_evidence_policy: (policy: MemoryEvidencePolicy) => void;
 }
 
 /**
- * 记忆设置：统计、向量模型、自动召回与原始依据策略。
- *
- * 手机上默认折叠——列表才是主内容；下载中/失败会自动展开，
- * 折叠态的标题行也能看到状态。
+ * 记忆设置：统计、精简记忆模型入口（跳转模型配置）、自动召回与原始依据策略。
  */
 export function MemorySettingsPanel({
   is_expanded,
@@ -66,9 +60,6 @@ export function MemorySettingsPanel({
   settings,
   evidence_usage,
   is_memory_enabled,
-  is_loading_embedding,
-  on_load_embedding,
-  on_import,
   on_toggle_auto_recall,
   on_change_evidence_policy,
 }: MemorySettingsPanelProps) {
@@ -77,6 +68,17 @@ export function MemorySettingsPanel({
   const percent = embedding ? progressPercent(embedding) : 0;
   const description = embedding ? describeEmbeddingProgress(embedding) : null;
   const is_loading = embedding?.state === "loading";
+  const is_downloading = is_loading && embedding?.phase === "downloading";
+
+  const model_subtitle = !embedding
+    ? "正在读取记忆模型状态…"
+    : embedding.source === "remote"
+      ? embedding.model
+        ? `${embedding.providerName ? `${embedding.providerName} · ` : ""}${embedding.model}${embedding.dim > 0 ? `（${embedding.dim} 维）` : ""}`
+        : "未选择在线词嵌入模型"
+      : is_downloading && description
+        ? description
+        : `本地内置 · ${embedding.model}（${embedding.dim} 维）`;
 
   return (
     <div className="flex flex-col gap-2">
@@ -115,18 +117,22 @@ export function MemorySettingsPanel({
         />
       </button>
 
-      {/* 失败卡片放在折叠区之外：折叠态也要看得到「加载失败」。 */}
+      {/* 失败卡片放在折叠区之外：折叠态也要看得到异常并能直达模型配置。 */}
       {embedding?.state === "failed" ? (
         <div className="flex flex-col gap-2 rounded-card bg-danger-soft px-4 py-3">
-          <p className="text-[13.5px] font-medium text-danger">向量模型加载失败</p>
-          <p className="break-words text-[12.5px] text-danger/90">{embedding.error}</p>
+          <p className="text-[13.5px] font-medium text-danger">
+            {embedding.source === "remote" ? "在线记忆模型异常" : "记忆模型加载失败"}
+          </p>
+          {embedding.error ? (
+            <p className="break-words text-[12.5px] text-danger/90">{embedding.error}</p>
+          ) : null}
           <Button
             size="sm"
             variant="secondary"
             className="max-md:w-full sm:self-start"
-            onClick={on_load_embedding}
+            onClick={() => navigate("/settings/model")}
           >
-            重试加载
+            前往模型配置
           </Button>
         </div>
       ) : null}
@@ -135,125 +141,62 @@ export function MemorySettingsPanel({
         <div className="flex flex-col gap-3">
           <StatsStrip stats={stats} />
 
-          {/* 向量模型 */}
-          <div className="flex flex-col gap-2 rounded-card bg-surface p-4 shadow-card">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-[14px] font-medium text-fg">向量模型</h3>
-              {embedding ? (
-                <span
-                  className={cn(
-                    "rounded-pill px-2 py-0.5 text-[11.5px]",
-                    embedding.state === "ready"
-                      ? "bg-accent-soft text-accent"
-                      : embedding.state === "failed"
-                        ? "bg-danger-soft text-danger"
-                        : "bg-hover text-fg-soft",
-                  )}
-                >
-                  {EMBEDDING_STATE_LABEL[embedding.state]}
+          {/* 精简记忆模型状态行：统一收口到「模型配置」管理 */}
+          <button
+            type="button"
+            onClick={() => navigate("/settings/model")}
+            className="flex w-full flex-col gap-2 rounded-card bg-surface px-4 py-3 text-left shadow-card transition-colors hover:bg-hover"
+          >
+            <div className="flex w-full items-center gap-3">
+              <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-accent-soft text-accent">
+                <Brain size={16} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="text-[14px] font-medium text-fg">记忆模型</span>
+                  {embedding ? (
+                    <span
+                      className={cn(
+                        "rounded-pill px-1.5 py-0.5 text-[10.5px] font-medium leading-none",
+                        embedding.state === "ready"
+                          ? "bg-accent-soft text-accent"
+                          : embedding.state === "failed"
+                            ? "bg-danger-soft text-danger"
+                            : "bg-hover text-fg-soft",
+                      )}
+                    >
+                      {is_downloading
+                        ? `下载中 ${percent}%`
+                        : EMBEDDING_STATE_LABEL[embedding.state]}
+                    </span>
+                  ) : null}
                 </span>
-              ) : (
-                <span className="rounded-pill bg-hover px-2 py-0.5 text-[11.5px] text-fg-soft">
-                  读取中
+                <span className="mt-0.5 block truncate text-[12px] text-fg-soft">
+                  {model_subtitle}
                 </span>
-              )}
+                {embedding && embedding.mismatchedMemoryCount > 0 ? (
+                  <span className="mt-0.5 block text-[11.5px] text-accent">
+                    有 {embedding.mismatchedMemoryCount} 条记忆待重建向量，前往模型配置处理
+                  </span>
+                ) : null}
+              </span>
+              <span className="shrink-0 text-[12px] text-muted">管理</span>
+              <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
             </div>
 
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12.5px]">
-              <dt className="text-muted">模型</dt>
-              <dd className="min-w-0 break-all text-fg">{embedding?.model ?? "未知模型"}</dd>
-              <dt className="text-muted">维度</dt>
-              <dd className="text-fg">{embedding?.dim ?? "—"}</dd>
-              {embedding?.cacheDir ? (
-                <>
-                  <dt className="text-muted">缓存目录</dt>
-                  <dd className="min-w-0 break-all text-fg-soft">{embedding.cacheDir}</dd>
-                </>
-              ) : null}
-              {embedding?.error ? (
-                <>
-                  <dt className="text-muted">失败原因</dt>
-                  <dd className="min-w-0 break-all text-danger">{embedding.error}</dd>
-                </>
-              ) : null}
-            </dl>
-
-            {embedding?.state === "notLoaded" && !is_loading ? (
-              <p className="text-[12.5px] leading-relaxed text-fg-soft">
-                {embedding.cacheReady
-                  ? `本地向量模型 ${embedding.model} 已缓存，点一下加载即可，无需重新下载。`
-                  : "首次使用记忆需要下载约 465MB 的向量模型。下载不会自动触发：对话首次遇到记忆能力未就绪时，会先询问你是否下载。"}
-              </p>
-            ) : null}
-
-            {is_loading ? (
-              <div className="flex flex-col gap-1.5">
-                <p className="text-[12.5px] text-fg">
-                  {embedding?.phase === "loading"
-                    ? "正在加载模型到内存…"
-                    : `正在准备模型文件 · ${percent}%`}
-                </p>
-                {embedding?.phase === "loading" ? null : (
-                  <div className="h-1.5 w-full overflow-hidden rounded-pill bg-hover">
-                    <div
-                      key={embedding?.currentFile ?? "idle"}
-                      className={cn(
-                        "h-full rounded-pill bg-accent",
-                        percent > 0 ? "transition-[width] duration-200" : "transition-none",
-                      )}
-                      style={{ width: `${percent}%` }}
-                    />
-                  </div>
-                )}
-                <p className="min-w-0 truncate text-[11.5px] text-muted">
-                  {description ?? "正在准备模型文件"}
-                </p>
+            {is_downloading ? (
+              <div className="h-1.5 w-full overflow-hidden rounded-pill bg-hover">
+                <div
+                  key={embedding?.currentFile ?? "idle"}
+                  className={cn(
+                    "h-full rounded-pill bg-accent",
+                    percent > 0 ? "transition-[width] duration-200" : "transition-none",
+                  )}
+                  style={{ width: `${percent}%` }}
+                />
               </div>
             ) : null}
-
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={is_loading || is_loading_embedding}
-                className="max-md:w-full"
-                onClick={on_load_embedding}
-              >
-                {is_loading || is_loading_embedding ? (
-                  <>
-                    <Loader2 size={13} className="animate-spin" />
-                    加载中…
-                  </>
-                ) : embedding?.state === "ready" ? (
-                  "重新加载"
-                ) : embedding?.state === "failed" ? (
-                  "重试加载"
-                ) : embedding?.cacheReady ? (
-                  "加载向量模型"
-                ) : (
-                  "下载并加载向量模型"
-                )}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                title="从 zip 压缩包导入模型文件，无需联网下载"
-                className="max-md:w-full"
-                onClick={() => on_import("zip")}
-              >
-                从 zip 导入
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                title="从包含模型文件的文件夹导入（需含 model.onnx 等 5 个文件）"
-                className="max-md:w-full"
-                onClick={() => on_import("folder")}
-              >
-                从文件夹导入
-              </Button>
-            </div>
-          </div>
+          </button>
 
           {/* 自动召回与原始依据 */}
           <div className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">

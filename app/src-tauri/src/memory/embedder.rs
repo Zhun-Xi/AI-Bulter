@@ -18,7 +18,8 @@ use futures_util::StreamExt;
 
 use crate::error::{AppError, AppResult};
 use crate::memory::models::{
-    MemoryEmbeddingPhase, MemoryEmbeddingState, MemoryEmbeddingStatus,
+    MemoryEmbeddingPhase, MemoryEmbeddingRebuildStatus, MemoryEmbeddingSource, MemoryEmbeddingState,
+    MemoryEmbeddingStatus,
 };
 use crate::memory::vector::normalize_embedding;
 
@@ -214,7 +215,7 @@ impl LocalEmbedder {
             model: EMBEDDING_MODEL_ID.to_string(),
             dim: EMBEDDING_DIM,
             cache_dir: self.cache_dir.to_string_lossy().into_owned(),
-            error,
+            error: error.clone(),
             cache_ready: model_cache_complete(&self.cache_dir),
             phase,
             files_done,
@@ -226,6 +227,16 @@ impl LocalEmbedder {
             overall_percent: download_percent(session_downloaded_bytes, session_total_bytes),
             current_file,
             percent: download_percent(downloaded_bytes, total_bytes),
+            source: MemoryEmbeddingSource::Local,
+            provider_config_id: None,
+            provider_name: None,
+            local_state: state_value,
+            local_model: EMBEDDING_MODEL_ID.to_string(),
+            local_dim: EMBEDDING_DIM,
+            local_error: error,
+            mismatched_memory_count: 0,
+            total_memory_count: 0,
+            rebuild: MemoryEmbeddingRebuildStatus::default(),
         }
     }
 
@@ -952,6 +963,16 @@ impl Embedder for FakeEmbedder {
             overall_percent: 0.0,
             current_file: None,
             percent: 0.0,
+            source: MemoryEmbeddingSource::Local,
+            provider_config_id: None,
+            provider_name: None,
+            local_state: MemoryEmbeddingState::Ready,
+            local_model: EMBEDDING_MODEL_ID.to_string(),
+            local_dim: self.dim,
+            local_error: None,
+            mismatched_memory_count: 0,
+            total_memory_count: 0,
+            rebuild: MemoryEmbeddingRebuildStatus::default(),
         }
     }
 

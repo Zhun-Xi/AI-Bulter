@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
-import type { SummaryItem } from "@/types/domain";
+import type { ConversationNode, SummaryItem } from "@/types/domain";
 import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
 import { ChatColumnWidthProvider, type ChatColumnWidthStore } from "./animated_bubble";
@@ -18,6 +18,11 @@ export interface MessageListProps {
 }
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
+
+function resolveFinalSummaryItem(node: ConversationNode): SummaryItem | null {
+  const items = resolveNodeProcessItems(node);
+  return items.length > 0 ? items[items.length - 1] : null;
+}
 
 /**
  * 仅渲染活跃分支：活跃节点回溯到根。
@@ -96,9 +101,12 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     [active_streaming_node],
   );
 
+  const keep_summary_bar = process_settings.keepSummaryBarAfterRoundEnd;
   const summary_queue = useSummaryQueue(active_round_id, active_round_items, is_round_active, {
     minShowMs: process_settings.minSummaryShowMs,
-    hideImmediatelyOnRoundEnd: process_settings.hideSummaryImmediatelyOnRoundEnd,
+    hideImmediatelyOnRoundEnd: keep_summary_bar
+      ? true
+      : process_settings.hideSummaryImmediatelyOnRoundEnd,
   });
 
   // 保留上一条摘要快照直至 0.3s 淡出完成，避免轮次结束时立即卸载丢失退场动画。
@@ -145,6 +153,10 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
       if (!prev) {
         return null;
       }
+      // 常驻模式下轮次结束直接无缝切换为静态最终摘要行，不做淡出再闪入。
+      if (keep_summary_bar) {
+        return null;
+      }
       // 切换会话或分支时直接清理，不残留旧会话摘要行。
       const still_in_active_path = active_path.some((node) => node.id === prev.roundId);
       if (!still_in_active_path) {
@@ -162,6 +174,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     summary_queue.transitionKey,
     active_round_id,
     active_path,
+    keep_summary_bar,
   ]);
 
   const last_node = active_path[active_path.length - 1];
@@ -373,6 +386,24 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
                   on_open_drawer={() => setDrawerRoundId(active_summary_for_node.roundId)}
                 />
               ) : null;
+              const final_summary_for_node =
+                keep_summary_bar &&
+                node.role === "assistant" &&
+                !is_round_pending &&
+                !active_summary_for_node
+                  ? resolveFinalSummaryItem(node)
+                  : null;
+              const persistent_summary_bar = final_summary_for_node ? (
+                <SummaryBar
+                  key={`done-${node.id}`}
+                  current={final_summary_for_node}
+                  previous={null}
+                  transition_key={0}
+                  visible
+                  is_completed
+                  on_open_drawer={() => setDrawerRoundId(node.id)}
+                />
+              ) : null;
               return (
                 <MessageItem
                   key={node.id}
@@ -380,6 +411,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
                   is_generating={is_generating}
                   is_round_pending={is_round_pending}
                   summary_bar_slot={summary_bar_slot}
+                  persistent_summary_bar={persistent_summary_bar}
                   model_selection={model_selection}
                   pending_approval={pending_approval}
                   on_resolve_approval={resolveToolApproval}

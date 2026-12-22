@@ -248,6 +248,77 @@ impl MemoryEvidencePolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryEmbeddingSource {
+    #[default]
+    Local,
+    Remote,
+}
+
+impl MemoryEmbeddingSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MemoryEmbeddingSource::Local => "local",
+            MemoryEmbeddingSource::Remote => "remote",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value.trim() {
+            "local" => Some(MemoryEmbeddingSource::Local),
+            "remote" => Some(MemoryEmbeddingSource::Remote),
+            _ => None,
+        }
+    }
+}
+
+/// 记忆词嵌入模型配置：本地内置模型，或已配置服务商的远程 `/embeddings` 模型。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEmbeddingConfig {
+    #[serde(default)]
+    pub source: MemoryEmbeddingSource,
+    #[serde(default)]
+    pub model_config_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryEmbeddingRebuildState {
+    #[default]
+    Idle,
+    Running,
+    Completed,
+    Failed,
+}
+
+/// 切换模型后重建历史记忆向量的进度快照（仅驻留内存）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEmbeddingRebuildStatus {
+    #[serde(default)]
+    pub state: MemoryEmbeddingRebuildState,
+    #[serde(default)]
+    pub processed: usize,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// 测试词嵌入模型连通性与维度的返回结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestMemoryEmbeddingResult {
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u64,
+    pub dim: Option<usize>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MemoryEmbeddingState {
@@ -305,6 +376,40 @@ pub struct MemoryEmbeddingStatus {
     /// 总进度百分比 0–100；跨文件单调递增，UI 应使用它而不是 `percent`。
     #[serde(default)]
     pub overall_percent: f64,
+    /// 当前生效的记忆模型来源：本地内置或在线服务商。
+    #[serde(default)]
+    pub source: MemoryEmbeddingSource,
+    /// 在线来源时绑定的服务商配置 id。
+    #[serde(default)]
+    pub provider_config_id: Option<String>,
+    /// 在线来源时绑定的服务商显示名。
+    #[serde(default)]
+    pub provider_name: Option<String>,
+    /// 本地模型自身的真实状态（切到在线模型时仍可在来源渠道看到本地状态）。
+    #[serde(default = "default_local_embedding_state")]
+    pub local_state: MemoryEmbeddingState,
+    /// 本地内置模型标识。
+    #[serde(default)]
+    pub local_model: String,
+    /// 本地内置模型维度。
+    #[serde(default)]
+    pub local_dim: usize,
+    /// 本地内置模型最近一次失败原因。
+    #[serde(default)]
+    pub local_error: Option<String>,
+    /// 与当前生效模型不匹配的既有记忆条数（切换模型后需重建向量）。
+    #[serde(default)]
+    pub mismatched_memory_count: i64,
+    /// 记忆总条数。
+    #[serde(default)]
+    pub total_memory_count: i64,
+    /// 向量重建任务进度。
+    #[serde(default)]
+    pub rebuild: MemoryEmbeddingRebuildStatus,
+}
+
+fn default_local_embedding_state() -> MemoryEmbeddingState {
+    MemoryEmbeddingState::NotLoaded
 }
 
 /// 向量模型当前阶段；与 `state` 正交：`loading` 状态里还要区分下载与构建。

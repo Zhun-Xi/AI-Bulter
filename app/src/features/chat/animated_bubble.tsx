@@ -4,6 +4,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  type HTMLAttributes,
   type ReactNode,
 } from "react";
 import { cn } from "@/shared/lib/cn";
@@ -38,7 +39,8 @@ export function ChatColumnWidthProvider({
   );
 }
 
-export interface AnimatedBubbleProps {
+export interface AnimatedBubbleProps
+  extends Omit<HTMLAttributes<HTMLDivElement>, "children" | "className"> {
   /** 视觉层样式（背景、圆角、阴影等）；padding 需放在 `inner_class_name`。 */
   className?: string;
   /** 内部内容测量层样式（padding、字号、行高、文字颜色等），其 border-box 即 targetSize。 */
@@ -123,6 +125,7 @@ export function AnimatedBubble({
   animate = false,
   clip_radius,
   children,
+  ...rest
 }: AnimatedBubbleProps) {
   const column_store = useContext(ChatColumnWidthContext);
   const outer_ref = useRef<HTMLDivElement | null>(null);
@@ -468,6 +471,7 @@ export function AnimatedBubble({
   return (
     <div
       ref={outer_ref}
+      {...rest}
       className={cn(
         "animated-bubble-outer relative h-fit max-w-full shrink-0",
         full_width ? "w-full" : "w-fit",

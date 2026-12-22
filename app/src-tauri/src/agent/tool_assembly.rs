@@ -62,7 +62,7 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
     ToolRegistry::new(definitions)
 }
 
-/// 在已启用的 MCP/内置工具基础上追加内置 UI 交互工具（`show_cards` / `send_bubble`）。
+/// 在已启用的 MCP/内置工具基础上追加内置 UI 交互工具（`show_cards` / `send_message_to_user`）。
 pub async fn build_agent_tool_registry(state: &AppState) -> ToolRegistry {
     let base = build_tool_registry(state).await;
     let mut definitions = base.all_definitions().to_vec();

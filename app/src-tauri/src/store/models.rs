@@ -391,6 +391,9 @@ pub struct ChatProcessSettings {
     /// 本轮结束时若当前摘要仍在切换周期内，是否立即隐藏并归档（默认 true）。
     #[serde(default = "default_true")]
     pub hide_summary_immediately_on_round_end: bool,
+    /// 本轮结束后是否常驻显示摘要行最终状态（默认 false）。
+    #[serde(default)]
+    pub keep_summary_bar_after_round_end: bool,
 }
 
 fn default_thinking_summary_interval_ms() -> u64 {
@@ -415,6 +418,7 @@ impl Default for ChatProcessSettings {
             thinking_summary_window_ms: default_thinking_summary_window_ms(),
             min_summary_show_ms: default_min_summary_show_ms(),
             hide_summary_immediately_on_round_end: true,
+            keep_summary_bar_after_round_end: false,
         }
     }
 }

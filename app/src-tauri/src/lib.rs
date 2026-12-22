@@ -92,6 +92,9 @@ pub fn run() {
                 Ok(())
             })?;
 
+            let memory = crate::memory::MemoryService::new(data_dir.clone());
+            memory.sync_embedding_config_from_db(&db);
+
             app.manage(AppState {
                 db,
                 temp_sessions: TempSessionStore::new(),
@@ -102,7 +105,7 @@ pub fn run() {
                 approvals: ApprovalRegistry::new(),
                 mcp: McpManager::new(),
                 compaction_cache: CompactionCache::new(),
-                memory: crate::memory::MemoryService::new(data_dir.clone()),
+                memory,
                 data_dir,
             });
 
@@ -176,6 +179,9 @@ pub fn run() {
             commands::memory::get_memory_embedding_status,
             commands::memory::load_memory_embedding,
             commands::memory::import_memory_embedding,
+            commands::memory::save_memory_embedding_config,
+            commands::memory::test_memory_embedding,
+            commands::memory::rebuild_memory_embeddings,
             commands::memory::open_evidence_folder,
             commands::memory::list_pending_evidence_cleanups,
             commands::memory::resolve_evidence_cleanup,
