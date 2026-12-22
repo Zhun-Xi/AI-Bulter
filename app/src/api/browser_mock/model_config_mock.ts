@@ -597,6 +597,21 @@ function readGatewayMetadata(value: unknown): {
   };
 }
 
+/** 内置思考规则，与后端 `BUILTIN_REASONING` 保持一致。 */
+const MOCK_REASONING_RULES: { needle: string; dialect: string | null }[] = [
+  { needle: "gpt-oss", dialect: "openai" },
+  { needle: "deepseek-r1", dialect: "deepseek" },
+  { needle: "deepseek-reasoner", dialect: "deepseek" },
+  { needle: "deepseek-v4", dialect: "deepseek" },
+  { needle: "qwq", dialect: null },
+  { needle: "qvq", dialect: null },
+];
+
+function detectMockReasoning(model_id: string): { needle: string; dialect: string | null } | null {
+  const name = model_id.trim().toLowerCase();
+  return MOCK_REASONING_RULES.find((rule) => name.includes(rule.needle)) ?? null;
+}
+
 function normalizeMockInputTypes(modalities: string[]): string[] {
   return INPUT_TYPE_ORDER.filter((wanted) =>
     modalities.some((value) => value.trim().toLowerCase() === wanted),
@@ -624,6 +639,9 @@ async function resolveModelMetadata(args: MockArgs) {
   const demo_image = DEMO_VISION_MODELS.has(model_id);
   const gateway_modalities = normalizeMockInputTypes(gateway.inputModalities);
 
+  const reasoning_rule = detectMockReasoning(model_id);
+  const supports_reasoning = reasoning_rule !== null;
+
   const context_source =
     gateway.contextWindow !== null
       ? "gateway"
@@ -643,8 +661,8 @@ async function resolveModelMetadata(args: MockArgs) {
   if (context_source === "safetyDefault") safety_fallbacks.push("contextWindow");
   if (output_source === null) safety_fallbacks.push("maxOutputTokens");
   if (input_source === "safetyDefault") safety_fallbacks.push("inputTypes");
-  // 预览里没有任何来源能判断思考能力，因此一律落到第 5 层。
-  safety_fallbacks.push("supportsReasoning");
+  // 预览里没有云端可问：思考能力只能靠内置规则，认不出就落到第 5 层。
+  if (!supports_reasoning) safety_fallbacks.push("supportsReasoning");
 
   const input_types =
     gateway_modalities.length > 0
@@ -662,8 +680,10 @@ async function resolveModelMetadata(args: MockArgs) {
     maxOutputTokensSource: output_source,
     inputTypes: input_types,
     inputTypesSource: input_source,
-    supportsReasoning: false,
-    supportsReasoningSource: "safetyDefault",
+    supportsReasoning: supports_reasoning,
+    supportsReasoningSource: supports_reasoning ? "builtin" : "safetyDefault",
+    reasoningDialect: reasoning_rule?.dialect ?? null,
+    reasoningDialectSource: reasoning_rule ? "builtin" : null,
     huggingfaceRepo: null,
     probedRemote: false,
     safetyFallbacks: safety_fallbacks,

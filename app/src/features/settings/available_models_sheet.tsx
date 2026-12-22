@@ -95,7 +95,11 @@ export function AvailableModelsSheet({
       );
       setLoading(false);
 
-      // 受控并发解析本地缓存与内置能力表（allowRemote: false），不阻塞首屏列表显示。
+      // 受控并发解析元信息，不阻塞首屏列表显示。
+      //
+      // 这里必须允许云端探测：网关 `/models` 普遍不声明模态与思考能力，
+      // 关掉这一层会让所有开放权重模型退化成「纯文本 + 65536」。
+      // 重复打开不会重复联网——解析器在缓存完整时会跳过探测。
       let cursor = 0;
       const workers = Array.from(
         { length: Math.min(RESOLVE_CONCURRENCY, fetched.length) },
@@ -107,7 +111,7 @@ export function AvailableModelsSheet({
               const resolved = await resolveModelMetadata({
                 modelId: info.id,
                 gateway: toGatewayMetadata(info),
-                allowRemote: false,
+                allowRemote: true,
               });
               if (!is_cancelled()) {
                 setResolvedMap((prev) => ({ ...prev, [info.id]: resolved }));

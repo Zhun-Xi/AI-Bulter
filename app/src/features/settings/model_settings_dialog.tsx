@@ -25,6 +25,7 @@ import {
   MODEL_INPUT_TYPE_OPTIONS,
   MODEL_REASONING_LEVEL_OPTIONS,
   normalizeModelSetting,
+  normalizeReasoningDialect,
 } from "@/shared/lib/model_setting";
 import { REASONING_DIALECT_OPTIONS } from "@/shared/lib/model_reasoning_options";
 import { Button } from "@/ui/primitives/button";
@@ -123,6 +124,8 @@ export function ModelSettingsDialog({
     maxOutputTokens: number | null;
     inputTypes: ModelInputType[];
     supportsReasoning?: boolean;
+    /** 探测到的推理方言；未知值时保留当前值。 */
+    reasoningDialect?: string | null;
     metadata: ResolvedModelMetadata | null;
   }): void {
     const touched = touched_ref.current;
@@ -131,6 +134,10 @@ export function ModelSettingsDialog({
       contextWindow: touched.context ? previous.contextWindow : fields.contextWindow,
       maxOutputTokens: touched.output ? previous.maxOutputTokens : fields.maxOutputTokens,
       inputTypes: touched.input ? previous.inputTypes : fields.inputTypes,
+      // 「能思考」和「用哪个字段表达强度」缺一不可：没有方言时勾了档位也发不出参数。
+      reasoningDialect: touched.reasoning
+        ? previous.reasoningDialect
+        : normalizeReasoningDialect(fields.reasoningDialect, previous.reasoningDialect),
       supportsReasoning: touched.reasoning
         ? previous.supportsReasoning
         : (fields.supportsReasoning ?? previous.supportsReasoning),
@@ -157,6 +164,7 @@ export function ModelSettingsDialog({
         maxOutputTokens: resolved.maxOutputTokens,
         inputTypes: normalizeInputTypes(resolved.inputTypes),
         supportsReasoning: resolved.supportsReasoning,
+        reasoningDialect: resolved.reasoningDialect,
         metadata: resolved,
       });
     } catch {
@@ -602,7 +610,9 @@ function describeMetadataSources(metadata: ResolvedModelMetadata): string {
       : "输出上限未探测到，留空由你填写",
     `输入类型 ${SOURCE_LABELS[metadata.inputTypesSource]}`,
     metadata.supportsReasoning
-      ? "支持思考"
+      ? metadata.reasoningDialect
+        ? `支持思考（${metadata.reasoningDialect}）`
+        : "支持思考，但未识别参数格式"
       : metadata.supportsReasoningSource === "safetyDefault"
         ? "未探测到思考能力，已按不支持处理"
         : `思考 ${SOURCE_LABELS[metadata.supportsReasoningSource]}`,

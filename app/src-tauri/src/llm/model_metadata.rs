@@ -58,6 +58,12 @@ pub struct ResolvedModelMetadata {
     pub input_types_source: String,
     pub supports_reasoning: bool,
     pub supports_reasoning_source: String,
+    /// 探测到的推理参数方言（`openai` / `deepseek` / …）。
+    ///
+    /// 「能思考」和「用哪个字段表达强度」是两件事：没有方言时即便勾了档位也发不出参数，
+    /// 界面上看起来就是「没启用」。因此在支持思考但方言未知时保持 `None`，由用户手选。
+    pub reasoning_dialect: Option<String>,
+    pub reasoning_dialect_source: Option<String>,
     /// HuggingFace 命中时解析到的仓库名，供界面显示数据出处。
     pub huggingface_repo: Option<String>,
     /// 本次是否真的发起过 HuggingFace 探测（网关已完整时为 false）。
@@ -83,6 +89,7 @@ struct Candidate {
     max_output_tokens: Option<i64>,
     input_types: Vec<String>,
     supports_reasoning: Option<bool>,
+    reasoning_dialect: Option<String>,
 }
 
 impl Candidate {
@@ -91,6 +98,7 @@ impl Candidate {
             && self.max_output_tokens.is_none()
             && self.input_types.is_empty()
             && self.supports_reasoning.is_none()
+            && self.reasoning_dialect.is_none()
     }
 }
 
@@ -108,6 +116,9 @@ fn merge_into(target: &mut Candidate, source: &Candidate) {
     if target.supports_reasoning.is_none() {
         target.supports_reasoning = source.supports_reasoning;
     }
+    if target.reasoning_dialect.is_none() {
+        target.reasoning_dialect.clone_from(&source.reasoning_dialect);
+    }
 }
 
 /// 累加器：值 + 每个字段各自的来源层。
@@ -118,6 +129,7 @@ struct Accumulator {
     output_source: Option<&'static str>,
     input_source: Option<&'static str>,
     reasoning_source: Option<&'static str>,
+    dialect_source: Option<&'static str>,
 }
 
 impl Accumulator {
@@ -143,6 +155,12 @@ impl Accumulator {
         {
             self.value.supports_reasoning = Some(value);
             self.reasoning_source = Some(source);
+        }
+        if self.value.reasoning_dialect.is_none()
+            && let Some(value) = other.reasoning_dialect.as_ref()
+        {
+            self.value.reasoning_dialect = Some(value.clone());
+            self.dialect_source = Some(source);
         }
     }
 }
@@ -220,6 +238,7 @@ fn gateway_candidate(gateway: &GatewayMetadata) -> Candidate {
         input_types: normalize_input_types(&gateway.input_modalities),
         // `/models` 里没有「是否支持思考」这个概念，这一层不表态。
         supports_reasoning: None,
+        reasoning_dialect: None,
     }
 }
 
@@ -240,7 +259,19 @@ fn cached_candidate(cached: &CachedModelMetadata) -> Candidate {
         max_output_tokens: cached.max_output_tokens.filter(|value| *value > 0),
         input_types: normalize_input_types(&cached.input_types),
         supports_reasoning: cached.supports_reasoning,
+        reasoning_dialect: cached.reasoning_dialect.clone(),
     }
+}
+
+/// 缓存是否已足够完整，不必再问云端。
+///
+/// 这一步很关键：没有它每次「拉取模型」都会把每个模型重新探测一遍。
+/// `supports_reasoning` 参与判定，是为了让 0016 之前写入的老缓存行
+/// （这一列是 NULL）自动补探一次并回填方言。
+fn cached_is_complete(cached: &CachedModelMetadata) -> bool {
+    cached.context_window.is_some_and(|value| value > 0)
+        && !cached.input_types.is_empty()
+        && cached.supports_reasoning.is_some()
 }
 
 /// 内置数据：按家族名锚定的常见规格。只覆盖「闭源、云端端点查不到」的那几家，
@@ -282,6 +313,46 @@ const BUILTIN_ANCHORS: &[BuiltinAnchor] = &[
 /// 名称里出现这些片段时，认为支持图片输入。
 const BUILTIN_IMAGE_NEEDLES: [&str; 3] = ["omni", "vision", "vl"];
 
+/// 内置的思考能力规则：名称命中即认为支持思考。
+///
+/// 只收录「请求体字段已经确定」的家族——认不出方言时给 `None`，
+/// 界面上仍会显示「支持思考」，但不会擅自发一个对方可能不认识的字段。
+struct BuiltinReasoning {
+    needle: &'static str,
+    /// 该家族惯用的请求体方言；`None` = 支持思考但方言未知。
+    dialect: Option<&'static str>,
+}
+
+const BUILTIN_REASONING: &[BuiltinReasoning] = &[
+    // gpt-oss 接受 `reasoning_effort`，与内置 openai 方言一致。
+    BuiltinReasoning {
+        needle: "gpt-oss",
+        dialect: Some("openai"),
+    },
+    // DeepSeek R1 / V4.x：`thinking` 开关 + `reasoning_effort` 强度。
+    BuiltinReasoning {
+        needle: "deepseek-r1",
+        dialect: Some("deepseek"),
+    },
+    BuiltinReasoning {
+        needle: "deepseek-reasoner",
+        dialect: Some("deepseek"),
+    },
+    BuiltinReasoning {
+        needle: "deepseek-v4",
+        dialect: Some("deepseek"),
+    },
+    // Qwen 的 QwQ/QvQ 用模板变量控制思考，请求体字段各家网关不同，不指定方言。
+    BuiltinReasoning {
+        needle: "qwq",
+        dialect: None,
+    },
+    BuiltinReasoning {
+        needle: "qvq",
+        dialect: None,
+    },
+];
+
 fn builtin_candidate(model_id: &str) -> Candidate {
     let name = normalize_model_key(model_id);
     let mut candidate = Candidate::default();
@@ -303,8 +374,12 @@ fn builtin_candidate(model_id: &str) -> Candidate {
         candidate.input_types = vec!["text".to_string(), "image".to_string()];
     }
 
-    // 内置表不判断思考能力：名称里的 reasoner/fast 之类约定各家不同，
-    // 猜错的代价（发错字段导致 400）比留空大。
+    // 思考能力按家族名判断；方言明确时才写 `reasoning_dialect`。
+    if let Some(rule) = BUILTIN_REASONING.iter().find(|rule| name.contains(rule.needle)) {
+        candidate.supports_reasoning = Some(true);
+        candidate.reasoning_dialect = rule.dialect.map(str::to_string);
+    }
+
     candidate
 }
 
@@ -542,6 +617,39 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// 从 chat template 判断是否支持思考，以及该用哪种请求体方言。
+///
+/// 各家的「思考开关」都以模板变量的形式暴露出来，实测两类标记最可靠：
+///
+/// * `reasoning_effort`：就是 OpenAI 方言写入的字段名（gpt-oss、DeepSeek-V4.x 都有）。
+/// * `enable_thinking` / `thinking`：Qwen3 等用模板变量控制开关，
+///   但请求体字段名各家网关不同，因此只确认「支持思考」而不指定方言。
+///
+/// 模板里一个标记都没有就返回 `None`——例如 Qwen2.5-VL 的模板完全不含 thinking，
+/// 正是「不支持思考」的正确信号，不能当成「未知」去猜。
+fn detect_reasoning_from_template(
+    templates: &[&str],
+    repo: &str,
+) -> Option<(bool, Option<&'static str>)> {
+    let joined = templates.join("\n").to_ascii_lowercase();
+    if joined.is_empty() {
+        return None;
+    }
+    let has_reasoning_effort = joined.contains("reasoning_effort");
+    let has_thinking = joined.contains("thinking");
+    if !has_reasoning_effort && !has_thinking {
+        return None;
+    }
+    // 官方 DeepSeek 仓库接受 `thinking` 开关 + `reasoning_effort` 强度，直接用内置方言。
+    if repo.to_ascii_lowercase().starts_with("deepseek-ai/") && has_thinking {
+        return Some((true, Some("deepseek")));
+    }
+    if has_reasoning_effort {
+        return Some((true, Some("openai")));
+    }
+    Some((true, None))
+}
+
 struct HuggingFaceProbe {
     repo: String,
     candidate: Candidate,
@@ -634,7 +742,11 @@ async fn probe_huggingface(model_id: &str) -> Option<HuggingFaceProbe> {
         return None;
     }
 
-    let meta_url = format!("{HF_BASE}/api/models/{repo}?expand%5B%5D=tags&expand%5B%5D=pipeline_tag");
+    // `expand[]=config` 会带上 `chat_template_jinja`：很多仓库（DeepSeek-V4.x、gpt-oss）
+    // 把模板放在独立文件里，tokenizer_config.json 反而没有，靠它才能判断思考能力。
+    let meta_url = format!(
+        "{HF_BASE}/api/models/{repo}?expand%5B%5D=tags&expand%5B%5D=pipeline_tag&expand%5B%5D=config"
+    );
     let raw_base = format!("{HF_BASE}/{repo}/raw/main");
     // 四个文件的 URL 先绑定再传参：`&format!(..)` 作为实参会在 await 前被释放。
     let config_url = format!("{raw_base}/config.json");
@@ -659,6 +771,26 @@ async fn probe_huggingface(model_id: &str) -> Option<HuggingFaceProbe> {
         .iter()
         .map(|tag| tag.to_ascii_lowercase())
         .collect();
+
+    // 两处模板都可能承载思考开关：API 的 `config.chat_template_jinja` 与
+    // `tokenizer_config.json` 的 `chat_template`（Qwen / DeepSeek-R1 走后者）。
+    let template_from_meta = meta
+        .as_ref()
+        .and_then(|value| value.get("config"))
+        .and_then(|value| value.get("chat_template_jinja"))
+        .and_then(Value::as_str);
+    let template_from_tokenizer = tokenizer
+        .as_ref()
+        .and_then(|value| value.get("chat_template"))
+        .and_then(Value::as_str);
+    let mut templates: Vec<&str> = Vec::new();
+    if let Some(template) = template_from_meta {
+        templates.push(template);
+    }
+    if let Some(template) = template_from_tokenizer {
+        templates.push(template);
+    }
+    let reasoning = detect_reasoning_from_template(&templates, &repo);
 
     let mut hits: Vec<KeyHit> = Vec::new();
     if let Some(config) = config.as_ref() {
@@ -719,8 +851,10 @@ async fn probe_huggingface(model_id: &str) -> Option<HuggingFaceProbe> {
             context_window: pick_context_window(&hits, tokenizer.as_ref()),
             max_output_tokens,
             input_types: normalize_input_types(&detected_modalities),
-            // 云端配置里没有「是否支持思考」的通用表示，不表态。
-            supports_reasoning: None,
+            supports_reasoning: reasoning.map(|(supports, _)| supports),
+            reasoning_dialect: reasoning
+                .and_then(|(_, dialect)| dialect)
+                .map(str::to_string),
         },
         detected_modalities,
     })
@@ -759,8 +893,10 @@ pub async fn resolve_model_metadata(
     }
     let gateway_complete = gateway.is_some_and(gateway_is_complete);
 
-    // 第 3 层：云端公共端点。网关已声明完整时不再联网。
-    if !gateway_complete && allow_remote
+    // 第 3 层：云端公共端点。网关已声明完整、或缓存已经足够完整时都不再联网——
+    // 后者是「拉取模型列表」能反复打开而不被反复探测的关键。
+    let cache_complete = cached.is_some_and(cached_is_complete);
+    if !gateway_complete && !cache_complete && allow_remote
         && let Some(probe) = probe_huggingface(model_id).await
     {
         probed_remote = true;
@@ -821,6 +957,16 @@ pub async fn resolve_model_metadata(
             .reasoning_source
             .unwrap_or(SOURCE_SAFETY)
             .to_string(),
+        // 不支持思考时方言没有意义，一并收敛为 None，避免界面显示一个发不出去的格式。
+        reasoning_dialect: accumulator
+            .value
+            .reasoning_dialect
+            .clone()
+            .filter(|_| accumulator.value.supports_reasoning.unwrap_or(false)),
+        reasoning_dialect_source: accumulator
+            .dialect_source
+            .filter(|_| accumulator.value.supports_reasoning.unwrap_or(false))
+            .map(str::to_string),
         huggingface_repo,
         probed_remote,
         safety_fallbacks,
@@ -833,6 +979,7 @@ pub async fn resolve_model_metadata(
         max_output_tokens: upstream.max_output_tokens,
         input_types: upstream.input_types,
         supports_reasoning: upstream.supports_reasoning,
+        reasoning_dialect: upstream.reasoning_dialect.clone(),
         source: source.to_string(),
         fetched_at: now_millis(),
     });
@@ -870,6 +1017,7 @@ mod tests {
             max_output_tokens,
             input_types: modalities.iter().map(|item| item.to_string()).collect(),
             supports_reasoning: None,
+            reasoning_dialect: None,
             source: SOURCE_GATEWAY.to_string(),
             fetched_at: 0,
         }
@@ -1052,6 +1200,9 @@ mod tests {
         assert_eq!(metadata.max_output_tokens, Some(262_144));
         assert_eq!(metadata.input_types, vec!["text", "image"]);
         assert_eq!(metadata.input_types_source, SOURCE_HUGGING_FACE);
+        // 聊天模板里带 reasoning_effort / thinking，应识别出思考能力与 deepseek 方言。
+        assert!(metadata.supports_reasoning, "应识别出思考能力");
+        assert_eq!(metadata.reasoning_dialect.as_deref(), Some("deepseek"));
         // 该模型没有视频/音频分支，探测结果里不该出现它们。
         assert!(!metadata.detected_modalities.iter().any(|item| item == "video"));
         assert!(!metadata.detected_modalities.iter().any(|item| item == "audio"));
@@ -1069,6 +1220,78 @@ mod tests {
         assert!(metadata.huggingface_repo.is_none());
     }
 
+    /// 用户的真实复现路径：离线（不联网）也必须认出 V4.x 的思考能力与方言。
+    #[tokio::test]
+    async fn builtin_recognizes_deepseek_v4_reasoning_and_dialect() {
+        let metadata = resolve("deepseek-v4.1-flash", None, None).await.metadata;
+        // 上下文/模态仍来自内置表或安全值，这里只关心思考能力。
+        assert!(
+            metadata.supports_reasoning,
+            "deepseek-v4 系列必须识别出思考能力"
+        );
+        assert_eq!(metadata.supports_reasoning_source, SOURCE_BUILTIN);
+        assert_eq!(metadata.reasoning_dialect.as_deref(), Some("deepseek"));
+        assert_eq!(metadata.reasoning_dialect_source.as_deref(), Some(SOURCE_BUILTIN));
+    }
+
+    #[tokio::test]
+    async fn dialect_is_dropped_when_reasoning_is_unsupported() {
+        let metadata = resolve("acme-mystery-model", None, None).await.metadata;
+        assert!(!metadata.supports_reasoning);
+        assert_eq!(metadata.reasoning_dialect, None);
+        assert_eq!(metadata.reasoning_dialect_source, None);
+    }
+
+    #[test]
+    fn detect_reasoning_reads_the_chat_template_markers() {
+        // reason_effort 就是 openai 方言写入的字段名。
+        assert_eq!(
+            detect_reasoning_from_template(&["... reasoning_effort ..."], "acme/model"),
+            Some((true, Some("openai")))
+        );
+        // 官方 DeepSeek 仓库用 thinking 开关，走内置 deepseek 方言。
+        assert_eq!(
+            detect_reasoning_from_template(&["enable thinking"], "deepseek-ai/DeepSeek-V4.1"),
+            Some((true, Some("deepseek")))
+        );
+        // 只有 thinking 类模板变量：确认能力，但请求体字段名未知。
+        assert_eq!(
+            detect_reasoning_from_template(&["enable_thinking"], "Qwen/Qwen3-14B"),
+            Some((true, None))
+        );
+        // 模板里一个标记都没有 = 不支持思考，而不是「未知」。
+        assert_eq!(
+            detect_reasoning_from_template(&["{%% for m in messages %%}"], "Qwen/Qwen2.5-VL"),
+            None
+        );
+        assert_eq!(detect_reasoning_from_template(&[], "acme/model"), None);
+    }
+
+    /// 缓存完整时不该再联网：否则每打开一次「拉取模型」就会把所有模型重探一遍。
+    #[tokio::test]
+    async fn complete_cache_short_circuits_the_remote_probe() {
+        let cache = CachedModelMetadata {
+            model_key: "deepseek-v4.1-flash".to_string(),
+            context_window: Some(1_048_576),
+            max_output_tokens: Some(262_144),
+            input_types: vec!["text".to_string(), "image".to_string()],
+            supports_reasoning: Some(true),
+            reasoning_dialect: Some("deepseek".to_string()),
+            source: SOURCE_HUGGING_FACE.to_string(),
+            fetched_at: 0,
+        };
+        let metadata = resolve_model_metadata("deepseek-v4.1-flash", None, Some(&cache), true)
+            .await
+            .metadata;
+
+        assert!(!metadata.probed_remote, "缓存完整时不应发起云端探测");
+        assert_eq!(metadata.context_window_source, SOURCE_CACHE);
+        assert_eq!(metadata.input_types, vec!["text", "image"]);
+        // 缓存里的方言必须能取回来，否则「支持思考但发不出字段」的老问题会复现。
+        assert_eq!(metadata.reasoning_dialect.as_deref(), Some("deepseek"));
+        assert_eq!(metadata.reasoning_dialect_source.as_deref(), Some(SOURCE_CACHE));
+    }
+
     #[test]
     fn serialize_uses_camel_case_for_the_frontend() {
         let metadata = ResolvedModelMetadata {
@@ -1081,6 +1304,8 @@ mod tests {
             input_types_source: SOURCE_SAFETY.into(),
             supports_reasoning: false,
             supports_reasoning_source: SOURCE_SAFETY.into(),
+            reasoning_dialect: None,
+            reasoning_dialect_source: None,
             huggingface_repo: None,
             probed_remote: false,
             safety_fallbacks: vec![],

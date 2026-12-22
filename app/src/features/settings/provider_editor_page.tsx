@@ -18,6 +18,7 @@ import type {
   ModelConfigHeader,
   ModelConfigView,
   ModelInputType,
+  ModelReasoningDialect,
   ModelSetting,
 } from "@/types/domain";
 import { revealModelApiKey, type ResolvedModelMetadata } from "@/api/model_config_api";
@@ -35,6 +36,7 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   MODEL_API_FORMAT_OPTIONS,
   normalizeModelSetting,
+  normalizeReasoningDialect,
 } from "@/shared/lib/model_setting";
 import { MODEL_SETTINGS_TAB_BAR_CONFIG } from "@/app/shell/nav_entries";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
@@ -84,12 +86,55 @@ function toHeaderRows(headers: ModelConfigHeader[] | undefined): HeaderDraftRow[
   }));
 }
 
+/**
+ * 收敛输入类型。
+ *
+ * `audio` 不在 `ModelInputType` 里（应用只支持 text/image/video/pdf），
+ * 探测结果里的 audio 只用于在列表里显示语音徽标，不能写进设置——
+ * 写进去会被后端归一化时静默丢掉，反而看不出差别。
+ */
 function normalizeResolvedInputTypes(values: string[]): ModelInputType[] {
-  const known: ModelInputType[] = ["text", "image", "video", "audio", "pdf"];
+  const known: ModelInputType[] = ["text", "image", "video", "pdf"];
   const filtered = values.filter((item): item is ModelInputType =>
     known.includes(item as ModelInputType),
   );
   return filtered.includes("text") ? filtered : ["text", ...filtered];
+}
+
+/**
+ * 把探测结果合并进已有模型设置。
+ *
+ * 只补「还停在默认值」的字段：默认值不算用户自定义，可以被探测结果覆盖；
+ * 用户改过的值一律保留（5 层决策的第 1 层）。
+ */
+function mergeResolvedIntoSetting(
+  existing: ModelSetting,
+  resolved: ResolvedModelMetadata | undefined,
+  preset_dialect: ModelReasoningDialect,
+): ModelSetting {
+  const next: ModelSetting = { ...normalizeModelSetting(existing) };
+  if (!resolved) {
+    return next;
+  }
+  if (next.contextWindow === null) {
+    next.contextWindow = resolved.contextWindow;
+  }
+  if (next.maxOutputTokens === null) {
+    next.maxOutputTokens = resolved.maxOutputTokens;
+  }
+  if (next.inputTypes.every((item) => item === "text")) {
+    next.inputTypes = normalizeResolvedInputTypes([
+      ...resolved.inputTypes,
+      ...resolved.detectedModalities,
+    ]);
+  }
+  if (!next.supportsReasoning) {
+    next.supportsReasoning = resolved.supportsReasoning;
+  }
+  if (next.reasoningDialect === "none") {
+    next.reasoningDialect = normalizeReasoningDialect(resolved.reasoningDialect, preset_dialect);
+  }
+  return next;
 }
 
 export interface ProviderEditorPageProps {
@@ -372,11 +417,16 @@ export function ProviderEditorPage({
     setModelSettings((prev) => {
       const next: Record<string, ModelSetting> = {};
       for (const id of next_models) {
+        const resolved = resolved_map[id];
+        // 已有条目只补默认值，不覆盖用户改过的字段。
         if (prev[id]) {
-          next[id] = prev[id];
+          next[id] = mergeResolvedIntoSetting(
+            prev[id],
+            resolved,
+            selected_preset.reasoning_dialect,
+          );
           continue;
         }
-        const resolved = resolved_map[id];
         const base = createDefaultModelSetting();
         next[id] = resolved
           ? {
@@ -386,8 +436,12 @@ export function ProviderEditorPage({
               inputTypes: normalizeResolvedInputTypes(
                 Array.from(new Set([...resolved.inputTypes, ...resolved.detectedModalities])),
               ),
+              // 「能思考」与「用哪个字段表达强度」缺一不可，方言一并写入。
               supportsReasoning: resolved.supportsReasoning,
-              reasoningDialect: selected_preset.reasoning_dialect,
+              reasoningDialect: normalizeReasoningDialect(
+                resolved.reasoningDialect,
+                selected_preset.reasoning_dialect,
+              ),
             }
           : {
               ...base,

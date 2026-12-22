@@ -190,6 +190,12 @@ export interface ResolvedModelMetadata {
   inputTypesSource: ModelMetadataSource;
   supportsReasoning: boolean;
   supportsReasoningSource: ModelMetadataSource;
+  /**
+   * 探测到的推理参数方言；`null` 表示「支持思考但没认出请求体格式」。
+   * 没有方言时即便勾了思考档位也发不出参数，所以这一项决定「思考字段」能否真正启用。
+   */
+  reasoningDialect: string | null;
+  reasoningDialectSource: ModelMetadataSource | null;
   /** HuggingFace 命中时解析到的仓库名，用于在界面标注数据出处。 */
   huggingfaceRepo: string | null;
   /** 本次是否真的发起过云端探测（网关声明完整时为 false）。 */

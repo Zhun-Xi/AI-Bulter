@@ -18,6 +18,7 @@ import {
   formatContextWindowLabel,
   normalizeModelSetting,
 } from "@/shared/lib/model_setting";
+import { MarqueeText } from "@/ui/primitives/marquee_text";
 import { SegmentedControl } from "@/ui/primitives/segmented_control";
 import { Sheet } from "@/ui/primitives/sheet";
 import { ModelBrandIcon, ProviderBrandIcon } from "./model_brand_icons";
@@ -153,16 +154,14 @@ export function ModelCardContent({
           mono={is_committed}
           className="inline-flex shrink-0 items-center justify-center"
         />
-        <span
+        <MarqueeText
+          text={model}
           className={cn(
-            "min-w-0 flex-1 truncate text-[13px] font-medium leading-tight",
+            "text-[13px] font-medium leading-tight",
             is_committed ? "text-accent-fg" : "text-fg",
             title_class_name,
           )}
-          title={model}
-        >
-          {model}
-        </span>
+        />
         {trailing}
       </div>
 

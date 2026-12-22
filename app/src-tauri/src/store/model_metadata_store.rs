@@ -18,6 +18,8 @@ pub struct CachedModelMetadata {
     pub input_types: Vec<String>,
     /// 该来源是否明确声明支持思考；`None` 表示它不表态。
     pub supports_reasoning: Option<bool>,
+    /// 探测到的推理参数方言（`openai` / `deepseek` / …）；`None` 表示没探到。
+    pub reasoning_dialect: Option<String>,
     /// 最初来源：`gateway` / `huggingFace`。
     pub source: String,
     pub fetched_at: i64,
@@ -34,7 +36,7 @@ fn encode_input_types(types: &[String]) -> String {
 }
 
 const CACHE_COLUMNS: &str = "model_key, context_window, max_output_tokens, input_types, \
-                             supports_reasoning, source, fetched_at";
+                             supports_reasoning, source, fetched_at, reasoning_dialect";
 
 /// 按归一化模型名读取缓存。
 pub fn find_cached_model_metadata(
@@ -53,6 +55,8 @@ pub fn find_cached_model_metadata(
                 supports_reasoning: row.get::<_, Option<bool>>(4)?,
                 source: row.get(5)?,
                 fetched_at: row.get(6)?,
+                // 0016 之前写入的缓存行没有这一列值，读出来是 NULL。
+                reasoning_dialect: row.get(7)?,
             })
         })
         .optional()?;
@@ -69,15 +73,16 @@ pub fn upsert_cached_model_metadata(
 ) -> AppResult<()> {
     conn.execute(
         "INSERT INTO model_metadata_cache \
-         (model_key, context_window, max_output_tokens, input_types, supports_reasoning, source, fetched_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         (model_key, context_window, max_output_tokens, input_types, supports_reasoning, source, fetched_at, reasoning_dialect) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
          ON CONFLICT(model_key) DO UPDATE SET \
            context_window = excluded.context_window, \
            max_output_tokens = excluded.max_output_tokens, \
            input_types = excluded.input_types, \
            supports_reasoning = excluded.supports_reasoning, \
            source = excluded.source, \
-           fetched_at = excluded.fetched_at",
+           fetched_at = excluded.fetched_at, \
+           reasoning_dialect = excluded.reasoning_dialect",
         params![
             entry.model_key,
             entry.context_window,
@@ -86,6 +91,7 @@ pub fn upsert_cached_model_metadata(
             entry.supports_reasoning,
             entry.source,
             entry.fetched_at,
+            entry.reasoning_dialect,
         ],
     )?;
     Ok(())
@@ -113,6 +119,7 @@ mod tests {
             max_output_tokens: Some(262_144),
             input_types: vec!["text".into(), "image".into()],
             supports_reasoning: Some(true),
+            reasoning_dialect: Some("openai".to_string()),
             source: "huggingFace".to_string(),
             fetched_at: 1_700_000_000_000,
         }

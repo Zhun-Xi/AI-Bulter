@@ -1,4 +1,10 @@
-import type { ModelApiFormat, ModelCapability, ModelInputType, ModelSetting } from "@/types/domain";
+import type {
+  ModelApiFormat,
+  ModelCapability,
+  ModelInputType,
+  ModelReasoningDialect,
+  ModelSetting,
+} from "@/types/domain";
 
 /** 厂商层默认上下文窗口；与 Rust `DEFAULT_CONTEXT_WINDOW` 和迁移默认值一致。 */
 export const DEFAULT_CONTEXT_WINDOW = 65536;
@@ -19,6 +25,30 @@ export const MODEL_CAPABILITY_OPTIONS: { value: ModelCapability; label: string }
   { value: "nativeSearch", label: "原生联网搜索" },
   { value: "systemMessage", label: "对话中系统消息" },
 ];
+
+/** 推理方言白名单；与后端 `ALL_DIALECT_IDS` 一致。 */
+export const MODEL_REASONING_DIALECTS: ModelReasoningDialect[] = [
+  "none",
+  "openai",
+  "deepseek",
+  "anthropic",
+  "gemini",
+];
+
+/**
+ * 把外部字符串收敛成合法方言；未知值回落到 `fallback`。
+ *
+ * 探测结果（网关/云端）里的方言是自由字符串，不能直接写进设置。
+ */
+export function normalizeReasoningDialect(
+  value: string | null | undefined,
+  fallback: ModelReasoningDialect = "none",
+): ModelReasoningDialect {
+  const dialect = (value ?? "").trim().toLowerCase();
+  return MODEL_REASONING_DIALECTS.includes(dialect as ModelReasoningDialect)
+    ? (dialect as ModelReasoningDialect)
+    : fallback;
+}
 
 /** 推理档位可选预设；顺序即从低到高。仅供界面快捷勾选，模型可保存任意自定义档位名。 */
 export const MODEL_REASONING_LEVEL_OPTIONS: string[] = [
