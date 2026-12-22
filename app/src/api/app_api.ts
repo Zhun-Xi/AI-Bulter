@@ -4,6 +4,7 @@ import type { AppMeta, ChatProcessSettings } from "@/types/domain";
 export const DEFAULT_CHAT_PROCESS_SETTINGS: ChatProcessSettings = {
   summaryModelConfigId: null,
   summaryModel: null,
+  thinkingSummaryStrategy: "realtime",
   thinkingSummaryIntervalMs: 10_000,
   thinkingSummaryWindowMs: 6_000,
   minSummaryShowMs: 300,

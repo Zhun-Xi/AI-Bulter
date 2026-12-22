@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
+  AudioLines,
   Brain,
   Check,
   ChevronRight,
   Eye,
   Settings,
+  Video,
 } from "lucide-react";
 import type { ModelConfigView, ModelReasoningEffort, ModelSetting } from "@/types/domain";
 import { inferModelDefaults } from "@/api/model_config_api";
@@ -16,6 +18,7 @@ import {
   formatContextWindowLabel,
   normalizeModelSetting,
 } from "@/shared/lib/model_setting";
+import { SegmentedControl } from "@/ui/primitives/segmented_control";
 import { Sheet } from "@/ui/primitives/sheet";
 import { ModelBrandIcon, ProviderBrandIcon } from "./model_brand_icons";
 
@@ -32,7 +35,13 @@ export interface ModelSelectorProps {
   selection: ChatModelSelection;
   on_selection_change: (selection: ChatModelSelection) => void;
   /** 打开模型配置页；未配置模型时也能从这里直达。 */
-  on_manage_configs: () => void;
+  on_manage_configs?: () => void;
+  /** 是否显示底部「管理模型配置」与二级「管理供应商」入口（默认 true）。 */
+  show_manage_configs?: boolean;
+  /** 是否显示面板底部的思考深度分段按钮（默认 true）。 */
+  show_reasoning?: boolean;
+  /** 自定义触发器；传入时替换输入条默认触发按钮，仍复用同一套选择器弹层。 */
+  render_trigger?: (props: { open: boolean; on_click: () => void }) => ReactNode;
   /** 紧凑形态（手机输入胶囊内）。 */
   compact?: boolean;
   /** 紧凑形态下是否已展开文字；非紧凑形态忽略。 */
@@ -98,11 +107,8 @@ function findEffectiveEffort(
   return null;
 }
 
-/**
- * 把上下文窗口长度映射成胶囊档位标签：
- * 支持 `≥2M` / `≥1M` / `≥512K` / `≥256K` / `≥128K`，更小窗口回退紧凑数字（如 64K）。
- */
-function formatContextTierPill(context_window: number | null): string {
+/** 把上下文窗口长度映射成胶囊档位标签：支持 `≥2M` / `≥1M` / `≥512K` / `≥256K` / `≥128K`。 */
+export function formatContextTierPill(context_window: number | null): string {
   if (context_window === null || !Number.isFinite(context_window) || context_window <= 0) {
     return "";
   }
@@ -114,12 +120,193 @@ function formatContextTierPill(context_window: number | null): string {
   return formatContextWindowLabel(context_window);
 }
 
+/** 单张模型卡片的内部排版（图 4 样式），供选择器网格与设置页选择卡片共用。 */
+export function ModelCardContent({
+  config,
+  model,
+  is_committed = false,
+  trailing,
+  provider_label,
+  title_class_name,
+}: {
+  config: ModelConfigView;
+  model: string;
+  is_committed?: boolean;
+  trailing: ReactNode;
+  provider_label?: string;
+  title_class_name?: string;
+}) {
+  const setting = findModelSetting(config, model);
+  const has_vision = hasVisionSupport(config, model, setting);
+  const has_video = setting.inputTypes.includes("video");
+  const has_audio = setting.inputTypes.includes("audio");
+  const has_reasoning = setting.supportsReasoning;
+  const context_window = setting.contextWindow ?? config.contextWindow;
+  const context_pill = formatContextTierPill(context_window);
+
+  return (
+    <>
+      <div className="flex w-full min-w-0 items-center gap-1.5">
+        <ModelBrandIcon
+          model={model}
+          size={16}
+          mono={is_committed}
+          className="inline-flex shrink-0 items-center justify-center"
+        />
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-[13px] font-medium leading-tight",
+            is_committed ? "text-accent-fg" : "text-fg",
+            title_class_name,
+          )}
+          title={model}
+        >
+          {model}
+        </span>
+        {trailing}
+      </div>
+
+      <div className="flex min-h-[20px] w-full flex-wrap items-center gap-1.5">
+        {has_vision ? (
+          <span
+            title="支持视觉输入"
+            className={cn(
+              "inline-flex size-5 items-center justify-center rounded-full",
+              is_committed ? "bg-white/20 text-accent-fg" : "bg-fg/[0.07] text-fg-soft",
+            )}
+          >
+            <Eye size={12.5} strokeWidth={2.1} />
+          </span>
+        ) : null}
+        {has_video ? (
+          <span
+            title="支持视频输入"
+            className={cn(
+              "inline-flex size-5 items-center justify-center rounded-full",
+              is_committed ? "bg-white/20 text-accent-fg" : "bg-fg/[0.07] text-fg-soft",
+            )}
+          >
+            <Video size={12.5} strokeWidth={2.1} />
+          </span>
+        ) : null}
+        {has_audio ? (
+          <span
+            title="支持语音输入"
+            className={cn(
+              "inline-flex size-5 items-center justify-center rounded-full",
+              is_committed ? "bg-white/20 text-accent-fg" : "bg-fg/[0.07] text-fg-soft",
+            )}
+          >
+            <AudioLines size={12.5} strokeWidth={2.1} />
+          </span>
+        ) : null}
+        {has_reasoning ? (
+          <span
+            title="支持深度思考"
+            className={cn(
+              "inline-flex size-5 items-center justify-center rounded-full",
+              is_committed ? "bg-white/20 text-accent-fg" : "bg-fg/[0.07] text-fg-soft",
+            )}
+          >
+            <Brain size={12.5} strokeWidth={2.1} />
+          </span>
+        ) : null}
+        {context_pill ? (
+          <span
+            title={`上下文窗口 ${formatContextWindowLabel(context_window)}`}
+            className={cn(
+              "inline-flex h-5 items-center justify-center rounded-full px-1.5 text-[10.5px] font-medium leading-none tabular-nums",
+              is_committed ? "bg-white/20 text-accent-fg" : "bg-fg/[0.07] text-fg-soft",
+            )}
+          >
+            {context_pill}
+          </span>
+        ) : null}
+        {provider_label ? (
+          <span className="ml-auto min-w-0 truncate text-[11.5px] text-fg-soft">
+            {provider_label}
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+export interface ModelPickerCardProps {
+  config: ModelConfigView | null;
+  model: string | null;
+  on_click: () => void;
+  aria_expanded?: boolean;
+  aria_label?: string;
+  empty_title?: string;
+  empty_hint?: string;
+  is_loading?: boolean;
+  className?: string;
+}
+
+/** 全宽已选模型卡片（图 4 样式，无分栏，右侧为 `>` 箭头）。 */
+export function ModelPickerCard({
+  config,
+  model,
+  on_click,
+  aria_expanded,
+  aria_label,
+  empty_title = "未选择模型",
+  empty_hint = "点此选择模型",
+  is_loading = false,
+  className,
+}: ModelPickerCardProps) {
+  return (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      aria-expanded={aria_expanded}
+      aria-label={
+        aria_label ?? (config && model ? `选择模型，当前：${config.name} ${model}` : empty_title)
+      }
+      onClick={on_click}
+      className={cn(
+        "flex w-full min-w-0 flex-col justify-between gap-2.5 rounded-[12px] bg-fg/[0.045] p-3 text-left",
+        "transition-[background-color,transform] duration-[var(--duration-quick)] ease-[var(--ease-out)]",
+        "hover:bg-fg/[0.075] active:bg-fg/[0.11] fine:active:scale-[0.99] motion-reduce:transition-none",
+        className,
+      )}
+    >
+      {is_loading ? (
+        <div className="flex w-full items-center justify-between gap-2 py-2">
+          <span className="text-[13px] text-muted">正在加载模型…</span>
+          <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
+        </div>
+      ) : config && model ? (
+        <ModelCardContent
+          config={config}
+          model={model}
+          provider_label={config.name}
+          title_class_name="text-[14px]"
+          trailing={<ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />}
+        />
+      ) : (
+        <div className="flex w-full items-center justify-between gap-2 py-1">
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate text-[14px] font-medium text-fg">{empty_title}</span>
+            <span className="truncate text-[12px] text-muted">{empty_hint}</span>
+          </span>
+          <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
+        </div>
+      )}
+    </button>
+  );
+}
+
 /** 输入条上的模型选择器：无默认底色触发钮 + Apple HIG 底部工作表（含堆叠二级供应商列表）。 */
 export function ModelSelector({
   configs,
   selection,
   on_selection_change,
   on_manage_configs,
+  show_manage_configs = true,
+  show_reasoning = true,
+  render_trigger,
   compact = false,
   is_expanded = true,
   on_open_change,
@@ -256,7 +443,12 @@ export function ModelSelector({
     setProviderSheetOpen(false);
   }
 
+  const should_show_manage = show_manage_configs && Boolean(on_manage_configs);
+
   function handleManageConfigs(): void {
+    if (!on_manage_configs) {
+      return;
+    }
     setProviderSheetOpen(false);
     handleOpenChange(false);
     on_manage_configs();
@@ -286,87 +478,99 @@ export function ModelSelector({
   const show_effort_in_trigger = display_tier <= 2 && Boolean(effort_label);
 
   return (
-    <div ref={slot_ref} className={cn("relative flex min-w-0 max-w-full items-center", className)}>
-      {/* 隐藏测量层：精确测量第 1 档与第 2 档的自然宽度，决定当前展示层级。 */}
-      {!is_icon_only ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute left-0 top-0 -z-10 flex whitespace-nowrap"
-        >
-          <span
-            ref={tier1_measure_ref}
-            className={cn(
-              "inline-flex items-center gap-1.5 text-[13px] font-medium",
-              compact ? "px-3" : "px-2.5",
-            )}
-          >
-            <span style={{ width: trigger_icon_size, height: trigger_icon_size }} />
-            {selected_config && selected_model ? (
-              <span>{selected_config.name} · {selected_model}</span>
-            ) : (
-              <span>{model_display_name}</span>
-            )}
-            {effort_label ? (
-              <span className="rounded-pill px-1.5 text-[10.5px]">{effort_label}</span>
-            ) : null}
-          </span>
-          <span
-            ref={tier2_measure_ref}
-            className={cn(
-              "inline-flex items-center gap-1.5 text-[13px] font-medium",
-              compact ? "px-3" : "px-2.5",
-            )}
-          >
-            <span style={{ width: trigger_icon_size, height: trigger_icon_size }} />
-            <span>{model_display_name}</span>
-            {effort_label ? (
-              <span className="rounded-pill px-1.5 text-[10.5px]">{effort_label}</span>
-            ) : null}
-          </span>
-        </div>
-      ) : null}
+    <div
+      ref={slot_ref}
+      className={cn(
+        render_trigger ? "relative flex w-full min-w-0" : "relative flex min-w-0 max-w-full items-center",
+        className,
+      )}
+    >
+      {render_trigger ? (
+        render_trigger({ open, on_click: () => handleOpenChange(!open) })
+      ) : (
+        <>
+          {/* 隐藏测量层：精确测量第 1 档与第 2 档的自然宽度，决定当前展示层级。 */}
+          {!is_icon_only ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none invisible absolute left-0 top-0 -z-10 flex whitespace-nowrap"
+            >
+              <span
+                ref={tier1_measure_ref}
+                className={cn(
+                  "inline-flex items-center gap-1.5 text-[13px] font-medium",
+                  compact ? "px-3" : "px-2.5",
+                )}
+              >
+                <span style={{ width: trigger_icon_size, height: trigger_icon_size }} />
+                {selected_config && selected_model ? (
+                  <span>{selected_config.name} · {selected_model}</span>
+                ) : (
+                  <span>{model_display_name}</span>
+                )}
+                {effort_label ? (
+                  <span className="rounded-pill px-1.5 text-[10.5px]">{effort_label}</span>
+                ) : null}
+              </span>
+              <span
+                ref={tier2_measure_ref}
+                className={cn(
+                  "inline-flex items-center gap-1.5 text-[13px] font-medium",
+                  compact ? "px-3" : "px-2.5",
+                )}
+              >
+                <span style={{ width: trigger_icon_size, height: trigger_icon_size }} />
+                <span>{model_display_name}</span>
+                {effort_label ? (
+                  <span className="rounded-pill px-1.5 text-[10.5px]">{effort_label}</span>
+                ) : null}
+              </span>
+            </div>
+          ) : null}
 
-      {/*
-       * 触发按钮：默认无背景色，减少输入框视觉负担；
-       * hover / active 交互与左侧「＋」附件按钮保持一致（hover:bg-fg/10 active:bg-fg/15）。
-       */}
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={accessible_label}
-        title={effort_label ? `${full_label} · ${effort_label}` : full_label}
-        onClick={() => handleOpenChange(!open)}
-        className={cn(
-          "inline-flex max-w-full shrink items-center gap-1.5 rounded-full text-[13px] font-medium text-fg-soft",
-          "bg-transparent transition-colors duration-[var(--duration-instant)]",
-          "hover:bg-fg/10 hover:text-fg active:bg-fg/15",
-          open && "bg-fg/10 text-fg",
-          compact
-            ? is_icon_only
-              ? "size-11 justify-center"
-              : "h-11 justify-start px-3"
-            : "h-9 touch:min-h-11 justify-start px-2.5",
-        )}
-      >
-        {trigger_icon}
-        {is_icon_only ? null : (
-          <>
-            {show_provider_in_trigger ? (
-              <span className="shrink-0 whitespace-nowrap text-fg-soft">
-                {provider_name}
-                <span className="mx-1 text-muted">·</span>
-              </span>
-            ) : null}
-            <span className="min-w-0 truncate text-fg">{model_display_name}</span>
-            {show_effort_in_trigger ? (
-              <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-accent">
-                {effort_label}
-              </span>
-            ) : null}
-          </>
-        )}
-      </button>
+          {/*
+           * 触发按钮：默认无背景色，减少输入框视觉负担；
+           * hover / active 交互与左侧「＋」附件按钮保持一致（hover:bg-fg/10 active:bg-fg/15）。
+           */}
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-label={accessible_label}
+            title={effort_label ? `${full_label} · ${effort_label}` : full_label}
+            onClick={() => handleOpenChange(!open)}
+            className={cn(
+              "inline-flex max-w-full shrink items-center gap-1.5 rounded-full text-[13px] font-medium text-fg-soft",
+              "bg-transparent transition-colors duration-[var(--duration-instant)]",
+              "hover:bg-fg/10 hover:text-fg active:bg-fg/15",
+              open && "bg-fg/10 text-fg",
+              compact
+                ? is_icon_only
+                  ? "size-11 justify-center"
+                  : "h-11 justify-start px-3"
+                : "h-9 touch:min-h-11 justify-start px-2.5",
+            )}
+          >
+            {trigger_icon}
+            {is_icon_only ? null : (
+              <>
+                {show_provider_in_trigger ? (
+                  <span className="shrink-0 whitespace-nowrap text-fg-soft">
+                    {provider_name}
+                    <span className="mx-1 text-muted">·</span>
+                  </span>
+                ) : null}
+                <span className="min-w-0 truncate text-fg">{model_display_name}</span>
+                {show_effort_in_trigger ? (
+                  <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-accent">
+                    {effort_label}
+                  </span>
+                ) : null}
+              </>
+            )}
+          </button>
+        </>
+      )}
 
       {/* 一级 Sheet：模型选择器主面板 */}
       <Sheet
@@ -425,11 +629,6 @@ export function ModelSelector({
                           selection.config_id === browsing_config.id &&
                           selection.model === model;
                         const setting = findModelSetting(browsing_config, model);
-                        const has_vision = hasVisionSupport(browsing_config, model, setting);
-                        const has_reasoning = setting.supportsReasoning;
-                        const context_pill = formatContextTierPill(
-                          setting.contextWindow ?? browsing_config.contextWindow,
-                        );
 
                         return (
                           <button
@@ -451,80 +650,24 @@ export function ModelSelector({
                               !setting.enabled && !is_committed && "opacity-55",
                             )}
                           >
-                            {/* 顶部：模型 icon + 模型名 + 勾选框 */}
-                            <div className="flex w-full min-w-0 items-center gap-1.5">
-                              <ModelBrandIcon
-                                model={model}
-                                size={16}
-                                mono={is_committed}
-                                className="inline-flex shrink-0 items-center justify-center"
-                              />
-                              <span
-                                className={cn(
-                                  "min-w-0 flex-1 truncate text-[13px] font-medium leading-tight",
-                                  is_committed ? "text-accent-fg" : "text-fg",
-                                )}
-                                title={model}
-                              >
-                                {model}
-                              </span>
-                              <span
-                                aria-hidden="true"
-                                className={cn(
-                                  "inline-flex size-[17px] shrink-0 items-center justify-center rounded-[5px] transition-colors",
-                                  is_committed
-                                    ? "bg-white/25 text-accent-fg"
-                                    : "border border-fg/18 bg-transparent",
-                                )}
-                              >
-                                {is_committed ? <Check size={11} strokeWidth={3} /> : null}
-                              </span>
-                            </div>
-
-                            {/* 底部：模型功能 icon（视觉、思考、上下文 pill） */}
-                            <div className="flex min-h-[20px] flex-wrap items-center gap-1.5">
-                              {has_vision ? (
+                            <ModelCardContent
+                              config={browsing_config}
+                              model={model}
+                              is_committed={is_committed}
+                              trailing={
                                 <span
-                                  title="支持视觉输入"
+                                  aria-hidden="true"
                                   className={cn(
-                                    "inline-flex size-5 items-center justify-center rounded-full",
+                                    "inline-flex size-[17px] shrink-0 items-center justify-center rounded-[5px] transition-colors",
                                     is_committed
-                                      ? "bg-white/20 text-accent-fg"
-                                      : "bg-fg/[0.07] text-fg-soft",
+                                      ? "bg-white/25 text-accent-fg"
+                                      : "border border-fg/18 bg-transparent",
                                   )}
                                 >
-                                  <Eye size={12.5} strokeWidth={2.1} />
+                                  {is_committed ? <Check size={11} strokeWidth={3} /> : null}
                                 </span>
-                              ) : null}
-                              {has_reasoning ? (
-                                <span
-                                  title="支持深度思考"
-                                  className={cn(
-                                    "inline-flex size-5 items-center justify-center rounded-full",
-                                    is_committed
-                                      ? "bg-white/20 text-accent-fg"
-                                      : "bg-fg/[0.07] text-fg-soft",
-                                  )}
-                                >
-                                  <Brain size={12.5} strokeWidth={2.1} />
-                                </span>
-                              ) : null}
-                              {context_pill ? (
-                                <span
-                                  title={`上下文窗口 ${formatContextWindowLabel(
-                                    setting.contextWindow ?? browsing_config.contextWindow,
-                                  )}`}
-                                  className={cn(
-                                    "inline-flex h-5 items-center justify-center rounded-full px-1.5 text-[10.5px] font-medium leading-none tabular-nums",
-                                    is_committed
-                                      ? "bg-white/20 text-accent-fg"
-                                      : "bg-fg/[0.07] text-fg-soft",
-                                  )}
-                                >
-                                  {context_pill}
-                                </span>
-                              ) : null}
-                            </div>
+                              }
+                            />
                           </button>
                         );
                       })}
@@ -538,41 +681,45 @@ export function ModelSelector({
               </section>
 
               {/* 3. 思考深度（分段按钮） */}
-              <section className="shrink-0">
-                <div className="mb-1.5 text-[12px] font-medium text-muted">思考深度</div>
-                {browsing_config && browsing_model ? (
-                  <ReasoningSegmentedControl
-                    setting={findModelSetting(browsing_config, browsing_model)}
-                    current={selection.reasoning_effort}
-                    on_select={(level) =>
-                      on_selection_change({
-                        config_id: browsing_config.id,
-                        model: browsing_model,
-                        reasoning_effort: level,
-                      })
-                    }
-                  />
-                ) : (
-                  <p className="rounded-[11px] bg-fg/[0.035] px-3 py-2 text-[12.5px] text-muted">
-                    先在上方选择「{browsing_config?.name ?? ""}」的模型
-                  </p>
-                )}
-              </section>
+              {show_reasoning ? (
+                <section className="shrink-0">
+                  <div className="mb-1.5 text-[12px] font-medium text-muted">思考深度</div>
+                  {browsing_config && browsing_model ? (
+                    <ReasoningSegmentedControl
+                      setting={findModelSetting(browsing_config, browsing_model)}
+                      current={selection.reasoning_effort}
+                      on_select={(level) =>
+                        on_selection_change({
+                          config_id: browsing_config.id,
+                          model: browsing_model,
+                          reasoning_effort: level,
+                        })
+                      }
+                    />
+                  ) : (
+                    <p className="rounded-[11px] bg-fg/[0.035] px-3 py-2 text-[12.5px] text-muted">
+                      先在上方选择「{browsing_config?.name ?? ""}」的模型
+                    </p>
+                  )}
+                </section>
+              ) : null}
             </>
           )}
 
           {/* 4. 底部居中 active 色操作按钮 */}
-          <div className="flex shrink-0 justify-center pt-0.5">
-            <button
-              type="button"
-              onClick={handleManageConfigs}
-              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium text-accent transition-opacity hover:opacity-80 active:opacity-65"
-            >
-              <Settings size={15} />
-              <span>{configs.length === 0 ? "添加模型配置" : "管理模型配置"}</span>
-              <ChevronRight size={15} />
-            </button>
-          </div>
+          {should_show_manage ? (
+            <div className="flex shrink-0 justify-center pt-0.5">
+              <button
+                type="button"
+                onClick={handleManageConfigs}
+                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium text-accent transition-opacity hover:opacity-80 active:opacity-65"
+              >
+                <Settings size={15} />
+                <span>{configs.length === 0 ? "添加模型配置" : "管理模型配置"}</span>
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          ) : null}
         </div>
       </Sheet>
 
@@ -652,24 +799,26 @@ export function ModelSelector({
           </div>
 
           {/* 底部驻留：管理供应商 > */}
-          <div className="mt-3 flex shrink-0 justify-center pt-1">
-            <button
-              type="button"
-              onClick={handleManageConfigs}
-              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium text-accent transition-opacity hover:opacity-80 active:opacity-65"
-            >
-              <Settings size={15} />
-              <span>管理供应商</span>
-              <ChevronRight size={15} />
-            </button>
-          </div>
+          {should_show_manage ? (
+            <div className="mt-3 flex shrink-0 justify-center pt-1">
+              <button
+                type="button"
+                onClick={handleManageConfigs}
+                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium text-accent transition-opacity hover:opacity-80 active:opacity-65"
+              >
+                <Settings size={15} />
+                <span>管理供应商</span>
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          ) : null}
         </div>
       </Sheet>
     </div>
   );
 }
 
-/** 思考深度分段按钮（Apple Segmented Control 风格）。 */
+/** 思考深度分段按钮（复用通用胶囊式 SegmentedControl）。 */
 function ReasoningSegmentedControl({
   setting,
   current,
@@ -694,82 +843,27 @@ function ReasoningSegmentedControl({
     );
   }
 
-  const options: { value: ModelReasoningEffort | null; label: string }[] = [
-    { value: null, label: "默认" },
+  const DEFAULT_KEY = "__default__";
+  const options = [
+    { value: DEFAULT_KEY, label: "默认" },
     ...setting.reasoningLevels.map((level) => ({
       value: level,
       label: findReasoningLevelLabel(level),
     })),
   ];
-
-  const active_index = Math.max(
-    0,
-    options.findIndex((option) =>
-      option.value === null ? isOffLevel(current) : current === option.value,
-    ),
-  );
-  const track_ref = useRef<HTMLDivElement | null>(null);
-  const item_refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const syncThumb = (): void => {
-      const target = item_refs.current[active_index];
-      if (!target) {
-        return;
-      }
-      setThumb({ left: target.offsetLeft, width: target.offsetWidth });
-    };
-    syncThumb();
-    const track = track_ref.current;
-    if (!track || typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver(syncThumb);
-    observer.observe(track);
-    return () => observer.disconnect();
-  }, [active_index, options.length]);
+  const selected_value =
+    isOffLevel(current) || !setting.reasoningLevels.includes(current ?? "")
+      ? DEFAULT_KEY
+      : (current as string);
 
   return (
-    <div
-      ref={track_ref}
-      role="radiogroup"
-      aria-label="思考深度"
-      className="relative flex w-full items-center gap-0.5 overflow-x-auto rounded-[11px] bg-fg/[0.055] p-1 [scrollbar-width:none]"
-      data-swipe-exempt=""
-    >
-      {thumb ? (
-        <span
-          aria-hidden="true"
-          style={{
-            width: thumb.width,
-            transform: `translate3d(${thumb.left - 4}px, 0, 0)`,
-          }}
-          className="pointer-events-none absolute bottom-1 left-1 top-1 rounded-[8px] bg-surface shadow-[0_1px_3px_rgba(16,24,40,0.12),0_0_0_0.5px_rgba(16,24,40,0.05)] transition-[transform,width] duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
-        />
-      ) : null}
-      {options.map((option, index) => {
-        const is_selected = index === active_index;
-        return (
-          <button
-            key={option.value ?? "__default__"}
-            ref={(el) => {
-              item_refs.current[index] = el;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={is_selected}
-            onClick={() => on_select(option.value)}
-            className={cn(
-              "relative z-10 min-h-8 min-w-[40px] flex-1 whitespace-nowrap truncate rounded-[8px] px-1.5 py-1 text-center text-[12px] font-medium",
-              "transition-colors duration-[var(--duration-quick)]",
-              is_selected ? "text-fg" : "text-fg-soft hover:text-fg",
-            )}
-          >
-            {option.label}
-          </button>
-        );
-      })}
-    </div>
+    <SegmentedControl
+      aria_label="思考深度"
+      size="sm"
+      scrollable={options.length > 4}
+      options={options}
+      value={selected_value}
+      onChange={(next) => on_select(next === DEFAULT_KEY ? null : next)}
+    />
   );
 }

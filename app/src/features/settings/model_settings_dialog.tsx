@@ -7,7 +7,14 @@ import type {
   ModelReasoningDialect,
   ModelSetting,
 } from "@/types/domain";
-import { listModelInfos, type ModelInfo } from "@/api/model_config_api";
+import {
+  listModelInfos,
+  resolveModelMetadata,
+  toGatewayMetadata,
+  type ModelInfo,
+  type ModelMetadataSource,
+  type ResolvedModelMetadata,
+} from "@/api/model_config_api";
 import { inferModelDefaults } from "@/api/model_config_api";
 import { cn } from "@/shared/lib/cn";
 import {
@@ -68,11 +75,21 @@ export function ModelSettingsDialog({
   const [is_advanced_open, setAdvancedOpen] = useState(false);
   const [is_candidates_open, setCandidatesOpen] = useState(false);
   const [candidates, setCandidates] = useState<ModelInfo[]>([]);
+  /** 正在按 5 层决策解析元信息。 */
+  const [is_resolving, setResolving] = useState(false);
+  /** 最近一次解析结果，用于在界面标注每个数字的出处。 */
+  const [resolved_metadata, setResolvedMetadata] = useState<ResolvedModelMetadata | null>(null);
   const [is_custom_level_open, setCustomLevelOpen] = useState(false);
   const [custom_level, setCustomLevel] = useState("");
   const [error, setError] = useState<string | null>(null);
-  /** 用户手动改过上下文/输出上限后，不再被候选元信息覆盖。 */
-  const touched_ref = useRef({ context: false, output: false });
+  /** 用户手动改过的字段不再被自动解析结果覆盖（5 层决策的第 1 层）。 */
+  const touched_ref = useRef({
+    // 编辑模式下已保存的设置本身就是「用户自定义」，一律不覆盖；新建模式从 false 起步。
+    context: is_edit,
+    output: is_edit,
+    input: is_edit,
+    reasoning: is_edit,
+  });
   const custom_level_input_ref = useRef<HTMLInputElement | null>(null);
 
   // 打开时拉一次候选模型；失败就静默（手填模型名同样可用）。
@@ -96,25 +113,70 @@ export function ModelSettingsDialog({
     };
   }, [config.baseUrl, config.id]);
 
-  function applyCandidate(info: ModelInfo): void {
-    const inferred = inferModelDefaults(info.id);
-    setDraftId(info.id);
-    setCandidatesOpen(false);
+  /**
+   * 第 1 层「用户自定义」：只填用户没碰过的字段。
+   *
+   * 编辑模式下 `touched_ref` 全部从 true 起步，已保存的设置不会被自动结果覆盖。
+   */
+  function applyFields(fields: {
+    contextWindow: number | null;
+    maxOutputTokens: number | null;
+    inputTypes: ModelInputType[];
+    supportsReasoning?: boolean;
+    metadata: ResolvedModelMetadata | null;
+  }): void {
+    const touched = touched_ref.current;
     setSetting((previous) => ({
       ...previous,
-      contextWindow: touched_ref.current.context
-        ? previous.contextWindow
-        : (info.contextWindow ?? inferred.contextWindow),
-      maxOutputTokens: touched_ref.current.output
-        ? previous.maxOutputTokens
-        : (info.maxOutputTokens ?? inferred.maxOutputTokens),
-      inputTypes: normalizeInputTypes(
-        info.inputModalities.length > 0 ? info.inputModalities : inferred.inputTypes,
-      ),
+      contextWindow: touched.context ? previous.contextWindow : fields.contextWindow,
+      maxOutputTokens: touched.output ? previous.maxOutputTokens : fields.maxOutputTokens,
+      inputTypes: touched.input ? previous.inputTypes : fields.inputTypes,
+      supportsReasoning: touched.reasoning
+        ? previous.supportsReasoning
+        : (fields.supportsReasoning ?? previous.supportsReasoning),
     }));
+    setResolvedMetadata(fields.metadata);
+  }
+
+  /**
+   * 选中候选模型后走后端 5 层决策：网关声明 → HuggingFace → 缓存 → 内置表 → 安全值。
+   *
+   * 后端解析不可用（离线、旧版本）时退回内置表，仍然只填没碰过的字段。
+   */
+  async function applyCandidate(info: ModelInfo): Promise<void> {
+    setDraftId(info.id);
+    setCandidatesOpen(false);
+    setResolving(true);
+    try {
+      const resolved = await resolveModelMetadata({
+        modelId: info.id,
+        gateway: toGatewayMetadata(info),
+      });
+      applyFields({
+        contextWindow: resolved.contextWindow,
+        maxOutputTokens: resolved.maxOutputTokens,
+        inputTypes: normalizeInputTypes(resolved.inputTypes),
+        supportsReasoning: resolved.supportsReasoning,
+        metadata: resolved,
+      });
+    } catch {
+      const inferred = inferModelDefaults(info.id);
+      applyFields({
+        contextWindow: info.contextWindow ?? inferred.contextWindow,
+        maxOutputTokens: info.maxOutputTokens ?? inferred.maxOutputTokens,
+        inputTypes: normalizeInputTypes(
+          info.inputModalities.length > 0 ? info.inputModalities : inferred.inputTypes,
+        ),
+        metadata: null,
+      });
+    } finally {
+      setResolving(false);
+    }
   }
 
   function toggleInputType(value: ModelInputType): void {
+    // 用户点过之后归第 1 层，后续解析不再覆盖。
+    touched_ref.current.input = true;
     if (value === "text") {
       return; // 文本是基线，锁定不可取消。
     }
@@ -208,6 +270,12 @@ export function ModelSettingsDialog({
       on_close();
     }
   }
+
+  const metadata_hint = is_resolving
+    ? "正在解析元信息：网关 → HuggingFace → 缓存 → 内置表…"
+    : resolved_metadata
+      ? describeMetadataSources(resolved_metadata)
+      : undefined;
 
   const all_levels = Array.from(
     new Set([...MODEL_REASONING_LEVEL_OPTIONS, ...setting.reasoningLevels]),
@@ -314,7 +382,7 @@ export function ModelSettingsDialog({
                   }}
                 />
               </Field>
-              <Field label="最大输出 Token">
+              <Field label="最大输出 Token" hint={metadata_hint}>
                 <TextInput
                   inputMode="numeric"
                   value={setting.maxOutputTokens ?? ""}
@@ -514,6 +582,33 @@ export function ModelSettingsDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+/** 元信息来源的中文标签，与后端 `SOURCE_*` 常量对应。 */
+const SOURCE_LABELS: Record<ModelMetadataSource, string> = {
+  gateway: "网关声明",
+  huggingFace: "HuggingFace",
+  cache: "本地缓存",
+  builtin: "内置表",
+  safetyDefault: "安全值",
+};
+
+/** 把解析结果拼成一行来源说明，让用户知道每个数字是哪来的。 */
+function describeMetadataSources(metadata: ResolvedModelMetadata): string {
+  const parts = [
+    `上下文 ${SOURCE_LABELS[metadata.contextWindowSource]}`,
+    metadata.maxOutputTokensSource
+      ? `输出上限 ${SOURCE_LABELS[metadata.maxOutputTokensSource]}`
+      : "输出上限未探测到，留空由你填写",
+    `输入类型 ${SOURCE_LABELS[metadata.inputTypesSource]}`,
+    metadata.supportsReasoning
+      ? "支持思考"
+      : metadata.supportsReasoningSource === "safetyDefault"
+        ? "未探测到思考能力，已按不支持处理"
+        : `思考 ${SOURCE_LABELS[metadata.supportsReasoningSource]}`,
+  ];
+  const repo = metadata.huggingfaceRepo ? ` · ${metadata.huggingfaceRepo}` : "";
+  return `来源：${parts.join(" · ")}${repo}`;
 }
 
 function normalizeInputTypes(modalities: string[]): ModelInputType[] {

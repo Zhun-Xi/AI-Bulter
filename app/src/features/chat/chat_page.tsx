@@ -8,6 +8,10 @@ import type {
 import { getMemoryEmbeddingStatus } from "@/api/memory_api";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { readModelEffort, writeModelEffort } from "@/shared/lib/model_effort_preference";
+import {
+  resolveNewSessionModelSelection,
+  writeLastUsedModel,
+} from "@/shared/lib/new_session_model_preference";
 import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { TextInput } from "@/ui/primitives/input";
@@ -96,6 +100,13 @@ export function ChatPage() {
     conversation_model_selections.set(selection_key_ref.current, next);
     // 每个模型记自己的档位：换到别的模型时读回它自己的上次选择。
     writeModelEffort(next.config_id, next.model, next.reasoning_effort);
+    if (next.config_id && next.model) {
+      writeLastUsedModel({
+        config_id: next.config_id,
+        model: next.model,
+        reasoning_effort: next.reasoning_effort,
+      });
+    }
     setModelSelection(next);
   }
 
@@ -207,14 +218,9 @@ export function ChatPage() {
     }
     const active_config = configs.find((config) => config.id === model_selection.config_id);
     if (!active_config) {
-      const fallback = configs.find((config) => config.id === effective_config_id) ?? configs[0];
-      if (fallback) {
-        syncSelection({
-          config_id: fallback.id,
-          model: fallback.model,
-          // 换到另一个模型时读它自己的上次档位；没有记录就跟随该模型默认。
-          reasoning_effort: readModelEffort(fallback.id, fallback.model),
-        });
+      const resolved = resolveNewSessionModelSelection(configs, effective_config_id);
+      if (resolved) {
+        syncSelection(resolved);
       }
       return;
     }

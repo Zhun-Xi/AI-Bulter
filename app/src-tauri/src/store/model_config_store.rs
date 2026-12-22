@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
 
-use super::models::{ModelConfigExtraParam, ModelConfigView, ModelSetting};
+use super::models::{ModelConfigExtraParam, ModelConfigHeader, ModelConfigView, ModelSetting};
 
 /// 与迁移默认值保持一致；新建配置未显式指定时使用。
 pub const DEFAULT_CONTEXT_WINDOW: i64 = 65536;
@@ -27,6 +27,10 @@ pub struct ModelConfigRow {
     pub api_format: String,
     /// 模型级覆盖；序列化为 JSON 对象保存。
     pub model_settings: BTreeMap<String, ModelSetting>,
+    /// 供应商预设 id（如 `openai` / `deepseek` / `custom`）；旧数据为 None。
+    pub preset_id: Option<String>,
+    /// 自定义 HTTP 请求头列表（每项含启用开关）。
+    pub custom_headers: Vec<ModelConfigHeader>,
     pub extra_params: Vec<ModelConfigExtraParam>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -45,6 +49,8 @@ impl ModelConfigRow {
             context_window: self.context_window,
             api_format: self.api_format.clone(),
             model_settings: self.model_settings.clone(),
+            preset_id: self.preset_id.clone(),
+            custom_headers: self.custom_headers.clone(),
             extra_params: self.extra_params.clone(),
             is_default: self.is_default,
             has_api_key: self.secret_ref.is_some(),
@@ -59,13 +65,15 @@ impl ModelConfigRow {
 /// `model_settings`（键为模型名）里的模型级配置。
 const CONFIG_COLUMNS: &str = "id, name, base_url, model, secret_ref, temperature, max_tokens, \
      is_default, created_at, updated_at, context_window, extra_params, models, model_settings, \
-     api_format";
+     api_format, preset_id, custom_headers";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
     let extra_params_text: String = row.get(11)?;
     let models_text: String = row.get(12)?;
     let model_settings_text: String = row.get(13)?;
     let api_format: Option<String> = row.get(14)?;
+    let preset_id: Option<String> = row.get(15)?;
+    let custom_headers_text: Option<String> = row.get(16)?;
     Ok(ModelConfigRow {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -82,6 +90,11 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<ModelConfigRow> {
         models: serde_json::from_str(&models_text).unwrap_or_default(),
         model_settings: serde_json::from_str(&model_settings_text).unwrap_or_default(),
         api_format: api_format.unwrap_or_else(crate::store::models::default_api_format),
+        preset_id,
+        custom_headers: custom_headers_text
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -140,14 +153,16 @@ pub fn insert_model_config(
     }
     let extra_params =
         serde_json::to_string(&row.extra_params).unwrap_or_else(|_| "[]".to_string());
+    let custom_headers =
+        serde_json::to_string(&row.custom_headers).unwrap_or_else(|_| "[]".to_string());
     let models = serde_json::to_string(&row.models).unwrap_or_else(|_| "[]".to_string());
     let model_settings =
         serde_json::to_string(&row.model_settings).unwrap_or_else(|_| "{}".to_string());
     // 推理两列已废弃但仍留在表里，插入时不写，交给列默认值，避免破坏性迁移。
     tx.execute(
         "INSERT INTO model_configs \
-         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, extra_params, models, model_settings, api_format) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         (id, name, base_url, model, secret_ref, temperature, max_tokens, is_default, created_at, updated_at, context_window, extra_params, models, model_settings, api_format, preset_id, custom_headers) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             row.id,
             row.name,
@@ -163,7 +178,9 @@ pub fn insert_model_config(
             extra_params,
             models,
             model_settings,
-            row.api_format
+            row.api_format,
+            row.preset_id,
+            custom_headers
         ],
     )?;
     tx.commit()?;
@@ -189,6 +206,8 @@ pub fn update_model_config(
     }
     let extra_params =
         serde_json::to_string(&row.extra_params).unwrap_or_else(|_| "[]".to_string());
+    let custom_headers =
+        serde_json::to_string(&row.custom_headers).unwrap_or_else(|_| "[]".to_string());
     let models = serde_json::to_string(&row.models).unwrap_or_else(|_| "[]".to_string());
     let model_settings =
         serde_json::to_string(&row.model_settings).unwrap_or_else(|_| "{}".to_string());
@@ -197,7 +216,8 @@ pub fn update_model_config(
         "UPDATE model_configs \
          SET name = ?2, base_url = ?3, model = ?4, secret_ref = COALESCE(?5, secret_ref), \
              temperature = ?6, max_tokens = ?7, updated_at = ?8, context_window = ?9, \
-             extra_params = ?10, models = ?11, model_settings = ?12, api_format = ?13 \
+             extra_params = ?10, models = ?11, model_settings = ?12, api_format = ?13, \
+             preset_id = ?14, custom_headers = ?15 \
          WHERE id = ?1",
         params![
             row.id,
@@ -212,7 +232,9 @@ pub fn update_model_config(
             extra_params,
             models,
             model_settings,
-            row.api_format
+            row.api_format,
+            row.preset_id,
+            custom_headers
         ],
     )?;
     if make_default {
@@ -324,6 +346,8 @@ mod tests {
             context_window: DEFAULT_CONTEXT_WINDOW,
             api_format: "chat".into(),
             model_settings: BTreeMap::new(),
+            preset_id: None,
+            custom_headers: vec![],
             extra_params: vec![],
             created_at: updated_at,
             updated_at,

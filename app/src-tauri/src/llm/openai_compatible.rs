@@ -12,7 +12,7 @@ use reqwest_eventsource::{Event, EventSource};
 use serde_json::json;
 
 use crate::error::{AppError, AppResult};
-use crate::store::models::ChatRole;
+use crate::store::models::{ChatRole, ModelConfigHeader};
 
 use super::provider::{
     ChatEventStream, ChatMessage, ChatProvider, ChatRequest, ProviderEvent, ProviderToolCall,
@@ -25,6 +25,7 @@ pub struct OpenAiCompatibleProvider {
     client: reqwest::Client,
     base_url: String,
     api_key: String,
+    custom_headers: Vec<ModelConfigHeader>,
 }
 
 impl OpenAiCompatibleProvider {
@@ -37,7 +38,13 @@ impl OpenAiCompatibleProvider {
             client,
             base_url: base_url.into(),
             api_key: api_key.into(),
+            custom_headers: Vec::new(),
         })
+    }
+
+    pub fn with_custom_headers(mut self, headers: Vec<ModelConfigHeader>) -> Self {
+        self.custom_headers = headers;
+        self
     }
 
     /// 兼容 `base_url` 末尾有无斜杠两种写法。
@@ -371,11 +378,11 @@ impl ChatProvider for OpenAiCompatibleProvider {
     ) -> Pin<Box<dyn Future<Output = AppResult<ChatEventStream>> + Send + '_>> {
         Box::pin(async move {
             let url = self.chat_completions_url();
-            let builder = self
-                .client
-                .post(url.clone())
-                .bearer_auth(&self.api_key)
-                .json(&self.build_body(&request));
+            let builder = super::apply_custom_headers(
+                self.client.post(url.clone()).bearer_auth(&self.api_key),
+                &self.custom_headers,
+            )
+            .json(&self.build_body(&request));
             let mut event_source = EventSource::new(builder).map_err(|err| {
                 tracing::error!(url = %url, error = %err, "创建模型流式请求失败");
                 AppError::Llm(friendly_model_error(&url, &err.to_string()))
@@ -480,13 +487,13 @@ impl ChatProvider for OpenAiCompatibleProvider {
     ) -> Pin<Box<dyn Future<Output = AppResult<String>> + Send + '_>> {
         Box::pin(async move {
             let url = self.chat_completions_url();
-            let response = self
-                .client
-                .post(url.clone())
-                .bearer_auth(&self.api_key)
-                .json(&self.build_body(&request))
-                .send()
-                .await
+            let response = super::apply_custom_headers(
+                self.client.post(url.clone()).bearer_auth(&self.api_key),
+                &self.custom_headers,
+            )
+            .json(&self.build_body(&request))
+            .send()
+            .await
                 .map_err(|err| {
                     tracing::error!(url = %url, error = %err, "模型请求失败");
                     AppError::Llm(friendly_model_error(&url, &err.to_string()))

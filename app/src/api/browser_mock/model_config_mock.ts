@@ -1,6 +1,7 @@
 import { generateId } from "@/shared/lib/id";
 import { validateModelExtraParams } from "@/shared/lib/model_extra_params";
 import type {
+  ModelConfigHeader,
   ModelConfigInput,
   ModelConfigView,
   ModelReasoningDialect,
@@ -157,8 +158,30 @@ function normalizeModelSettings(
   return normalized;
 }
 
+function normalizeCustomHeaders(
+  headers: ModelConfigHeader[] | null | undefined,
+): ModelConfigHeader[] {
+  const result: ModelConfigHeader[] = [];
+  for (const entry of headers ?? []) {
+    const key = (entry.key ?? "").trim();
+    const value = (entry.value ?? "").trim();
+    if (!key && !value) {
+      continue;
+    }
+    if (entry.enabled && !key) {
+      throw createMockError("invalidInput", "已启用的请求头键名不能为空");
+    }
+    result.push({ enabled: entry.enabled !== false, key, value });
+  }
+  return result;
+}
+
 function listModelConfigs(): ModelConfigView[] {
-  return loadMockDatabase().model_configs.map((config) => ({ ...config }));
+  return loadMockDatabase().model_configs.map((config) => ({
+    ...config,
+    presetId: config.presetId ?? null,
+    customHeaders: config.customHeaders ?? [],
+  }));
 }
 
 function parseInput(args: MockArgs): ModelConfigInput {
@@ -302,6 +325,14 @@ function saveModelConfig(input: ModelConfigInput): ModelConfigView {
       existing?.modelSettings,
       models,
     ),
+    presetId:
+      input.presetId !== undefined
+        ? (input.presetId?.trim() || null)
+        : (existing?.presetId ?? null),
+    customHeaders:
+      input.customHeaders !== undefined
+        ? normalizeCustomHeaders(input.customHeaders)
+        : (existing?.customHeaders ?? []),
     extraParams: extra_param_validation.normalized,
     isDefault: is_default,
     hasApiKey: has_api_key,
@@ -542,10 +573,108 @@ function revealModelApiKey(args: MockArgs): string | null {
   return readMockApiKeys()[config_id] ?? null;
 }
 
+/** 输入类型白名单与顺序，与后端 `ALL_INPUT_TYPES` 一致。 */
+const INPUT_TYPE_ORDER = ["text", "image", "video", "audio", "pdf"];
+
+/** 网关声明的兜底形态：字段缺失一律按「这一层没意见」处理。 */
+function readGatewayMetadata(value: unknown): {
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  inputModalities: string[];
+} {
+  const source = (value ?? {}) as Record<string, unknown>;
+  const context = source.contextWindow;
+  const output = source.maxOutputTokens;
+  const modalities = source.inputModalities;
+  return {
+    contextWindow:
+      typeof context === "number" && Number.isFinite(context) && context > 0 ? context : null,
+    maxOutputTokens:
+      typeof output === "number" && Number.isFinite(output) && output > 0 ? output : null,
+    inputModalities: Array.isArray(modalities)
+      ? modalities.filter((item): item is string => typeof item === "string")
+      : [],
+  };
+}
+
+function normalizeMockInputTypes(modalities: string[]): string[] {
+  return INPUT_TYPE_ORDER.filter((wanted) =>
+    modalities.some((value) => value.trim().toLowerCase() === wanted),
+  );
+}
+
+/**
+ * 5 层决策的浏览器预览版。
+ *
+ * 预览里没有真实网络：第 3 层（HuggingFace）恒为空，`DEMO_MODEL_INFOS` /
+ * `DEMO_VISION_MODELS` 充当第 4 层的缓存与内置数据。合并顺序与后端
+ * `llm::model_metadata` 保持一致，方便两边对照排查。
+ */
+async function resolveModelMetadata(args: MockArgs) {
+  const model_id = readString(args, "modelId").trim();
+  if (!model_id) {
+    throw createMockError("invalidInput", "模型名不能为空");
+  }
+  await new Promise((resolve) => {
+    window.setTimeout(resolve, 120);
+  });
+
+  const gateway = readGatewayMetadata(args.gateway);
+  const demo = DEMO_MODEL_INFOS[model_id];
+  const demo_image = DEMO_VISION_MODELS.has(model_id);
+  const gateway_modalities = normalizeMockInputTypes(gateway.inputModalities);
+
+  const context_source =
+    gateway.contextWindow !== null
+      ? "gateway"
+      : (demo?.contextWindow ?? null) !== null
+        ? "builtin"
+        : "safetyDefault";
+  const output_source =
+    gateway.maxOutputTokens !== null
+      ? "gateway"
+      : (demo?.maxOutputTokens ?? null) !== null
+        ? "builtin"
+        : null;
+  const input_source =
+    gateway_modalities.length > 0 ? "gateway" : demo_image ? "builtin" : "safetyDefault";
+
+  const safety_fallbacks: string[] = [];
+  if (context_source === "safetyDefault") safety_fallbacks.push("contextWindow");
+  if (output_source === null) safety_fallbacks.push("maxOutputTokens");
+  if (input_source === "safetyDefault") safety_fallbacks.push("inputTypes");
+  // 预览里没有任何来源能判断思考能力，因此一律落到第 5 层。
+  safety_fallbacks.push("supportsReasoning");
+
+  const input_types =
+    gateway_modalities.length > 0
+      ? gateway_modalities
+      : demo_image
+        ? ["text", "image"]
+        : ["text"];
+
+  return {
+    modelId: model_id,
+    contextWindow:
+      gateway.contextWindow ?? demo?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    contextWindowSource: context_source,
+    maxOutputTokens: gateway.maxOutputTokens ?? demo?.maxOutputTokens ?? null,
+    maxOutputTokensSource: output_source,
+    inputTypes: input_types,
+    inputTypesSource: input_source,
+    supportsReasoning: false,
+    supportsReasoningSource: "safetyDefault",
+    huggingfaceRepo: null,
+    probedRemote: false,
+    safetyFallbacks: safety_fallbacks,
+    detectedModalities: input_types,
+  };
+}
 export const model_config_command_handlers: Record<string, MockHandler> = {
   list_model_configs: () => listModelConfigs(),
   list_available_models: (args) => listAvailableModels(args),
   list_model_infos: (args) => listModelInfos(args),
+  resolve_model_metadata: (args) => resolveModelMetadata(args),
   reveal_model_api_key: (args) => revealModelApiKey(args),
   save_model_config: (args) => saveModelConfig(parseInput(args)),
   delete_model_config: (args) => {

@@ -430,7 +430,7 @@ export function MobileTabBar({
 
       <nav
         aria-label="主导航"
-        className="relative flex items-center gap-[var(--mobile-tab-bar-gap)] px-[var(--mobile-tab-bar-inset-x)] pb-[var(--mobile-tab-bar-bottom)] pt-1"
+        className="relative mx-auto flex w-full items-center gap-[var(--mobile-tab-bar-gap)] px-[var(--mobile-tab-bar-inset-x)] pb-[var(--mobile-tab-bar-bottom)] pt-1 md:max-w-[440px]"
       >
         {/* 主悬浮液态玻璃胶囊（聊天 / 记忆 / 日程） */}
         <div

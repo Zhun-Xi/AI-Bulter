@@ -155,6 +155,7 @@ pub fn run() {
             commands::model_config::list_model_configs,
             commands::model_config::list_available_models,
             commands::model_config::list_model_infos,
+            commands::model_config::resolve_model_metadata,
             commands::model_config::save_model_config,
             commands::model_config::delete_model_config,
             commands::model_config::set_default_model_config,

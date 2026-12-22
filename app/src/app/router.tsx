@@ -6,7 +6,11 @@ import { ChatPage } from "@/features/chat/chat_page";
 import { MemoryPage } from "@/features/memory/memory_page";
 import { SchedulePage } from "@/features/schedule/schedule_page";
 import { SettingsPage } from "@/features/settings/settings_page";
-import { ModelConfigPage } from "@/features/settings/model_config_page";
+import {
+  ModelConfigPage,
+  ModelProvidersPage,
+} from "@/features/settings/model_config_page";
+import { ProviderEditorPage } from "@/features/settings/provider_editor_page";
 import { McpPage } from "@/features/settings/mcp_page";
 import { AppearancePage } from "@/features/settings/appearance_page";
 import { PersonaPage } from "@/features/settings/persona_page";
@@ -26,6 +30,12 @@ export function AppRouter() {
             <Route path="/schedule" element={<SchedulePage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/settings/model" element={<ModelConfigPage />} />
+            <Route path="/settings/model/providers" element={<ModelProvidersPage />} />
+            <Route path="/settings/model/providers/:configId" element={<ProviderEditorPage />} />
+            <Route
+              path="/settings/model/add"
+              element={<ProviderEditorPage title="新增来源" mode="create" />}
+            />
             <Route path="/settings/mcp" element={<McpPage />} />
             <Route path="/settings/appearance" element={<AppearancePage />} />
             <Route path="/settings/persona" element={<PersonaPage />} />

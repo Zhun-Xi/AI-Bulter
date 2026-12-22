@@ -1,4 +1,4 @@
-import type { AppMeta, ChatProcessSettings } from "@/types/domain";
+import type { AppMeta, ChatProcessSettings, ThinkingSummaryStrategy } from "@/types/domain";
 import type { MockHandler } from "./mock_state";
 
 const STORAGE_KEY = "ai_bulter_mock_chat_process_settings_v1";
@@ -6,11 +6,19 @@ const STORAGE_KEY = "ai_bulter_mock_chat_process_settings_v1";
 const DEFAULT_SETTINGS: ChatProcessSettings = {
   summaryModelConfigId: null,
   summaryModel: null,
+  thinkingSummaryStrategy: "realtime",
   thinkingSummaryIntervalMs: 10_000,
   thinkingSummaryWindowMs: 6_000,
   minSummaryShowMs: 300,
   hideSummaryImmediatelyOnRoundEnd: true,
 };
+
+function normalizeStrategy(value: unknown): ThinkingSummaryStrategy {
+  if (value === "none" || value === "end_only" || value === "realtime") {
+    return value;
+  }
+  return "realtime";
+}
 
 function clamp(value: unknown, fallback: number, min: number, max: number): number {
   const num = typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -27,6 +35,7 @@ function normalizeSettings(input: Partial<ChatProcessSettings> | null | undefine
       typeof input?.summaryModel === "string" && input.summaryModel.trim()
         ? input.summaryModel.trim()
         : null,
+    thinkingSummaryStrategy: normalizeStrategy(input?.thinkingSummaryStrategy),
     thinkingSummaryIntervalMs: clamp(input?.thinkingSummaryIntervalMs, 10_000, 2_000, 60_000),
     thinkingSummaryWindowMs: clamp(input?.thinkingSummaryWindowMs, 6_000, 1_000, 60_000),
     minSummaryShowMs: clamp(input?.minSummaryShowMs, 300, 0, 300),

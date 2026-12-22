@@ -1,22 +1,47 @@
 import type { ComponentProps } from "react";
 import { cn } from "@/shared/lib/cn";
 
-const FIELD_CLASS = cn(
-  "w-full rounded-control border border-line-strong bg-surface text-fg",
-  "placeholder:text-muted",
-  "transition-[border-color,box-shadow] duration-[var(--duration-instant)]",
-  "focus:border-accent focus:outline-none focus:ring-3 focus:ring-accent-soft",
-  "disabled:cursor-not-allowed disabled:bg-hover disabled:text-muted",
+export type InputVariant = "outline" | "filled";
+
+const BASE_FIELD_CLASS = cn(
+  "w-full text-fg",
+  "transition-[background-color,border-color,box-shadow] duration-[var(--duration-instant)]",
+  "disabled:cursor-not-allowed disabled:text-muted",
 );
 
+const VARIANT_FIELD_CLASS: Record<InputVariant, string> = {
+  outline: cn(
+    "rounded-control border border-line-strong bg-surface placeholder:text-muted",
+    "focus:border-accent focus:outline-none focus:ring-3 focus:ring-accent-soft",
+    "disabled:bg-hover",
+  ),
+  filled: cn(
+    "rounded-[11px] border-0 bg-fg/[0.045] placeholder:text-fg-soft/70",
+    "hover:bg-fg/[0.065] focus:bg-fg/[0.065] focus:outline-none focus:ring-2 focus:ring-accent-soft",
+    "disabled:opacity-55",
+  ),
+};
+
+export interface TextInputProps extends ComponentProps<"input"> {
+  variant?: InputVariant;
+}
+
 /** 单行输入；触控环境抬到 44px、字号 16px（系统键盘聚焦时不再自动放大页面）。 */
-export function TextInput({ className, type = "text", ...props }: ComponentProps<"input">) {
+export function TextInput({
+  className,
+  type = "text",
+  variant = "outline",
+  ...props
+}: TextInputProps) {
   return (
     <input
       type={type}
       className={cn(
-        FIELD_CLASS,
-        "h-10 touch:min-h-11 touch:text-[16px] px-3 text-[14px]",
+        BASE_FIELD_CLASS,
+        VARIANT_FIELD_CLASS[variant],
+        variant === "filled"
+          ? "h-[44px] touch:min-h-11 touch:text-[16px] px-3.5 text-[14px]"
+          : "h-10 touch:min-h-11 touch:text-[16px] px-3 text-[14px]",
         className,
       )}
       {...props}
@@ -24,12 +49,22 @@ export function TextInput({ className, type = "text", ...props }: ComponentProps
   );
 }
 
-export function TextArea({ className, rows = 3, ...props }: ComponentProps<"textarea">) {
+export interface TextAreaProps extends ComponentProps<"textarea"> {
+  variant?: InputVariant;
+}
+
+export function TextArea({
+  className,
+  rows = 3,
+  variant = "outline",
+  ...props
+}: TextAreaProps) {
   return (
     <textarea
       rows={rows}
       className={cn(
-        FIELD_CLASS,
+        BASE_FIELD_CLASS,
+        VARIANT_FIELD_CLASS[variant],
         "resize-y touch:text-[16px] px-3 py-2.5 text-[14px] leading-relaxed",
         className,
       )}
@@ -39,12 +74,17 @@ export function TextArea({ className, rows = 3, ...props }: ComponentProps<"text
 }
 
 /** 原生日期/时间输入：外观与文本框一致。 */
-export function DateInput({ className, ...props }: ComponentProps<"input">) {
+export function DateInput({
+  className,
+  variant = "outline",
+  ...props
+}: TextInputProps) {
   return (
     <input
       type="date"
       className={cn(
-        FIELD_CLASS,
+        BASE_FIELD_CLASS,
+        VARIANT_FIELD_CLASS[variant],
         "h-10 touch:min-h-11 touch:text-[16px] px-3 text-[14px]",
         className,
       )}

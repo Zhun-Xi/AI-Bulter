@@ -56,6 +56,7 @@ export function NewProviderDialog({ preset, on_close, on_created }: NewProviderD
       name: name.trim() || "未命名厂商",
       baseUrl: base_url.trim(),
       apiFormat: api_format,
+      presetId: preset.id,
       apiKey: trimmed_key || undefined,
       model: preset.model || undefined,
       models: preset.model ? [preset.model] : [],
@@ -187,6 +188,8 @@ export function toInput(config: {
   contextWindow: number;
   apiFormat: ModelApiFormat;
   modelSettings: ModelConfigInput["modelSettings"];
+  presetId?: string | null;
+  customHeaders?: ModelConfigInput["customHeaders"];
   extraParams: ModelConfigInput["extraParams"];
   isDefault: boolean;
 }): ModelConfigInput {
@@ -200,6 +203,8 @@ export function toInput(config: {
     contextWindow: config.contextWindow,
     apiFormat: config.apiFormat,
     modelSettings: config.modelSettings,
+    presetId: config.presetId ?? null,
+    customHeaders: config.customHeaders ?? [],
     extraParams: config.extraParams,
     isDefault: config.isDefault,
   };

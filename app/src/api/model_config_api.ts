@@ -1,5 +1,6 @@
 import { invokeCommand } from "@/api/transport";
 import type {
+  ModelConfigHeader,
   ModelConfigInput,
   ModelConfigView,
   ModelInputType,
@@ -50,6 +51,7 @@ export interface ListAvailableModelsParams {
   baseUrl: string;
   apiKey?: string | null;
   configId?: string | null;
+  customHeaders?: ModelConfigHeader[] | null;
 }
 
 /** 按 OpenAI 兼容的 `/models` 拉取候选模型名。后端只返回名字，没有元信息字段。 */
@@ -58,6 +60,7 @@ export function listAvailableModels(params: ListAvailableModelsParams): Promise<
     baseUrl: params.baseUrl,
     apiKey: params.apiKey ?? null,
     configId: params.configId ?? null,
+    customHeaders: params.customHeaders ?? null,
   });
 }
 
@@ -97,7 +100,10 @@ const MODEL_NAME_IMAGE_PATTERNS: RegExp[] = [
 ];
 
 /**
- * 按模型名猜测上下文窗口与输入类型，只用于配置表单的预填。
+ * 按模型名猜测上下文窗口与输入类型——**5 层决策里第 4 层「内置数据」的同步版本**：
+ *
+ * 正式预填走 `resolveModelMetadata`（后端按 网关 → HuggingFace → 缓存 → 内置表 → 安全值
+ * 逐字段合并）；这个函数只在拿不到后端结果时兜底，也被对话页用来同步判断图片能力。
  *
  * 这是**纯前端本地猜测**，不是后端元信息：后端 `list_available_models` 只返回
  * `string[]`（`app/src-tauri/src/commands/model_config.rs` 中的 `parse_model_ids`），
@@ -152,10 +158,88 @@ export interface ModelInfo {
   inputModalities: string[];
 }
 
+/** 元信息来源层，与 Rust `llm::model_metadata` 的 `SOURCE_*` 常量一一对应。 */
+export type ModelMetadataSource =
+  | "gateway"
+  | "huggingFace"
+  | "cache"
+  | "builtin"
+  | "safetyDefault";
+
+/** 网关 `{baseUrl}/models` 已经声明到的元信息；没有的字段传 null / 空数组。 */
+export interface GatewayMetadata {
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  inputModalities: string[];
+}
+
+/**
+ * 5 层决策的解析结果，每个字段都带来源：
+ * `gateway`（网关声明）> `huggingFace`（云端探测）> `cache`（本地缓存）
+ * > `builtin`（内置表）> `safetyDefault`（安全值：不思考、65536、纯文本）。
+ *
+ * `maxOutputTokens` 没有任何可信来源时为 `null`——留空给用户填，不编造数字。
+ */
+export interface ResolvedModelMetadata {
+  modelId: string;
+  contextWindow: number;
+  contextWindowSource: ModelMetadataSource;
+  maxOutputTokens: number | null;
+  maxOutputTokensSource: ModelMetadataSource | null;
+  inputTypes: string[];
+  inputTypesSource: ModelMetadataSource;
+  supportsReasoning: boolean;
+  supportsReasoningSource: ModelMetadataSource;
+  /** HuggingFace 命中时解析到的仓库名，用于在界面标注数据出处。 */
+  huggingfaceRepo: string | null;
+  /** 本次是否真的发起过云端探测（网关声明完整时为 false）。 */
+  probedRemote: boolean;
+  /** 落到安全值的字段名，用于提示「未探测到」。 */
+  safetyFallbacks: string[];
+  /** 云端探测到的原始模态，可能含本应用表达不了的 `audio`。 */
+  detectedModalities: string[];
+}
+
+export interface ResolveModelMetadataParams {
+  modelId: string;
+  /** 已经拿到的网关声明；没有就传 null，跳过第 2 层。 */
+  gateway?: GatewayMetadata | null;
+  /** 传 false 跳过云端探测（离线 / 隐私场景）。缺省交给后端按 true 处理。 */
+  allowRemote?: boolean;
+}
+
+/**
+ * 按 5 层优先级解析模型元信息。
+ *
+ * 第 1 层「用户自定义」不在后端：调用方只把结果填进用户没碰过的字段。
+ */
+export function resolveModelMetadata(
+  params: ResolveModelMetadataParams,
+): Promise<ResolvedModelMetadata> {
+  return invokeCommand<ResolvedModelMetadata>("resolve_model_metadata", {
+    modelId: params.modelId,
+    gateway: params.gateway ?? null,
+    allowRemote: params.allowRemote ?? null,
+  });
+}
+
+/** 把 `listModelInfos` 的条目转成解析器要的网关声明。 */
+export function toGatewayMetadata(info: ModelInfo | null | undefined): GatewayMetadata | null {
+  if (!info) {
+    return null;
+  }
+  return {
+    contextWindow: info.contextWindow,
+    maxOutputTokens: info.maxOutputTokens,
+    inputModalities: info.inputModalities,
+  };
+}
+
 export interface ListModelInfosParams {
   baseUrl: string;
   apiKey?: string | null;
   configId?: string | null;
+  customHeaders?: ModelConfigHeader[] | null;
 }
 
 /**
@@ -168,6 +252,7 @@ export async function listModelInfos(params: ListModelInfosParams): Promise<Mode
     baseUrl: params.baseUrl,
     apiKey: params.apiKey ?? null,
     configId: params.configId ?? null,
+    customHeaders: params.customHeaders ?? null,
   });
 }
 

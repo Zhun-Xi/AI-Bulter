@@ -182,10 +182,14 @@ export type MessageBlock =
       createdAt: number;
     };
 
+/** 思考摘要策略：不摘要 / 仅结束时完整摘要 / 实时摘要过长思考。 */
+export type ThinkingSummaryStrategy = "none" | "end_only" | "realtime";
+
 /** 聊天过程展示与思考摘要配置。 */
 export interface ChatProcessSettings {
   summaryModelConfigId: string | null;
   summaryModel: string | null;
+  thinkingSummaryStrategy: ThinkingSummaryStrategy;
   thinkingSummaryIntervalMs: number;
   thinkingSummaryWindowMs: number;
   minSummaryShowMs: number;
@@ -268,7 +272,7 @@ export type ModelExtraParamType = "string" | "number" | "boolean" | "json";
 /** HTTP 协议格式：chat = chat/completions，responses = /responses。 */
 export type ModelApiFormat = "chat" | "responses";
 /** 模型输入类型。 */
-export type ModelInputType = "text" | "image" | "video" | "pdf";
+export type ModelInputType = "text" | "image" | "video" | "audio" | "pdf";
 /** 模型能力。 */
 export type ModelCapability = "structuredOutput" | "nativeSearch" | "systemMessage";
 /** 推理档位（含 xhigh 与 none，与 Rust `ALL_REASONING_LEVELS` 对齐）。 */
@@ -310,6 +314,13 @@ export interface ModelSetting {
   reasoningParamName: string | null;
 }
 
+/** 用户自定义的 HTTP 请求头条目。 */
+export interface ModelConfigHeader {
+  enabled: boolean;
+  key: string;
+  value: string;
+}
+
 export interface ModelConfigView {
   id: string;
   name: string;
@@ -323,6 +334,10 @@ export interface ModelConfigView {
   apiFormat: ModelApiFormat;
   /** 模型级覆盖；key 为模型名，缺省条目表示继承厂商设置并支持思考。 */
   modelSettings: Record<string, ModelSetting>;
+  /** 供应商预设 id（如 openai / deepseek / custom）；旧数据为 null/undefined。 */
+  presetId?: string | null;
+  /** 自定义 HTTP 请求头列表；旧数据默认为空数组。 */
+  customHeaders?: ModelConfigHeader[];
   extraParams: ModelConfigExtraParam[];
   isDefault: boolean;
   hasApiKey: boolean;
@@ -345,6 +360,10 @@ export interface ModelConfigInput {
   apiFormat?: ModelApiFormat | null;
   /** 未传时保留已有值；只会保存当前 models 内的条目。 */
   modelSettings?: Record<string, ModelSetting> | null;
+  /** 未传时保留已有值。 */
+  presetId?: string | null;
+  /** 未传时保留已有值。 */
+  customHeaders?: ModelConfigHeader[] | null;
   extraParams?: ModelConfigExtraParam[] | null;
   isDefault?: boolean | null;
 }

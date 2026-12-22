@@ -266,7 +266,10 @@ export function DesktopShell() {
 
 /** 图标条里两类入口（顶级导航与设置子项）共用一个选中判定。 */
 function isEntryActive(entry: NavEntry | SettingsNavEntry, pathname: string): boolean {
-  return "matchPath" in entry ? entry.matchPath(pathname) : pathname === entry.to;
+  if ("matchPath" in entry) {
+    return entry.matchPath(pathname);
+  }
+  return pathname === entry.to || pathname.startsWith(`${entry.to}/`);
 }
 
 function CollapsedRail({

@@ -7,7 +7,9 @@ import {
   MessageCircle,
   Palette,
   Plug,
+  PlusCircle,
   RefreshCw,
+  Server,
   Settings,
   UserRound,
 } from "lucide-react";
@@ -87,3 +89,33 @@ export const CONNECTOR_SETTINGS_ENTRIES = SETTINGS_NAV_ENTRIES.filter(
 export const GENERAL_SETTINGS_ENTRIES = SETTINGS_NAV_ENTRIES.filter(
   (entry) => entry.to !== "/settings/model" && entry.to !== "/settings/mcp",
 );
+
+/** 模型配置区底栏的三个页面：选用模型、管理服务商、新增来源。 */
+export const MODEL_SETTINGS_TAB_ENTRIES: NavEntry[] = [
+  {
+    to: "/settings/model",
+    label: "选用模型",
+    icon: Cpu,
+    matchPath: (pathname) => pathname === "/settings/model",
+  },
+  {
+    to: "/settings/model/providers",
+    label: "管理服务商",
+    icon: Server,
+    matchPath: (pathname) => pathname === "/settings/model/providers",
+  },
+  {
+    to: "/settings/model/add",
+    label: "新增来源",
+    icon: PlusCircle,
+    matchPath: (pathname) => pathname === "/settings/model/add",
+  },
+];
+
+export const MODEL_SETTINGS_TAB_BAR_CONFIG = {
+  visible: true,
+  entries: MODEL_SETTINGS_TAB_ENTRIES,
+  trailingEntry: null,
+  scrim: true,
+  showOnDesktop: true,
+} as const;

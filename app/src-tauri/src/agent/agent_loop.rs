@@ -314,6 +314,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
     let registry = build_agent_tool_registry(state).await;
     let process_settings = crate::commands::app::load_chat_process_settings(&state.db);
     let thinking_options = ThinkingSummaryOptions {
+        strategy: process_settings.thinking_summary_strategy,
         interval: Duration::from_millis(process_settings.thinking_summary_interval_ms),
         window: Duration::from_millis(process_settings.thinking_summary_window_ms),
         model: summary_model
@@ -459,6 +460,7 @@ async fn drive_agent(
     registry: &ToolRegistry,
 ) -> RunOutcome {
     let options = ThinkingSummaryOptions {
+        strategy: crate::store::models::ThinkingSummaryStrategy::Realtime,
         interval: Duration::from_secs(10),
         window: Duration::from_secs(6),
         model: model.model.clone(),

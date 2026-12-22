@@ -16,6 +16,7 @@ use crate::llm::provider::{ChatMessage, ChatProvider, ChatRequest};
 use crate::session::now_millis;
 use crate::store::models::{
     BehaviorType, ChatRole, SummaryItem, SummaryItemDetail, SummarySource, ThinkingNavPoint,
+    ThinkingSummaryStrategy,
 };
 
 const THINKING_SUMMARY_SYSTEM_PROMPT: &str = "你是对话助手的进度摘要器。\
@@ -37,6 +38,7 @@ const FULL_BACKFILL_TAIL_CHARS: usize = 2400;
 
 #[derive(Debug, Clone)]
 pub struct ThinkingSummaryOptions {
+    pub strategy: ThinkingSummaryStrategy,
     pub interval: Duration,
     pub window: Duration,
     pub model: String,
@@ -183,6 +185,9 @@ async fn run_side_task(
             cmd = rx.recv() => {
                 match cmd {
                     Some(Command::Delta { at, text }) => {
+                        if options.strategy == ThinkingSummaryStrategy::None {
+                            continue;
+                        }
                         if !has_active_thinking {
                             has_active_thinking = true;
                             ticker.reset();
@@ -194,6 +199,10 @@ async fn run_side_task(
                     }
                     Some(Command::FlushSegment) => {
                         has_active_thinking = false;
+                        if options.strategy == ThinkingSummaryStrategy::None {
+                            current_segment = None;
+                            continue;
+                        }
                         if let Some(segment) = current_segment.take() {
                             finalize_thinking_segment(
                                 &round_id,
@@ -207,7 +216,9 @@ async fn run_side_task(
                         }
                     }
                     Some(Command::Finish(ack)) => {
-                        if let Some(segment) = current_segment.take() {
+                        if options.strategy != ThinkingSummaryStrategy::None
+                            && let Some(segment) = current_segment.take()
+                        {
                             finalize_thinking_segment(
                                 &round_id,
                                 provider.as_ref(),
@@ -224,7 +235,7 @@ async fn run_side_task(
                     None => break,
                 }
             }
-            _ = ticker.tick(), if has_active_thinking => {
+            _ = ticker.tick(), if options.strategy == ThinkingSummaryStrategy::Realtime && has_active_thinking => {
                 if let Some(segment) = current_segment.as_mut()
                     && let Some((window_text, char_offset)) =
                         take_window_unsummarized(segment, options.window)
@@ -622,6 +633,7 @@ mod tests {
             "round-1".into(),
             Some(provider.clone()),
             ThinkingSummaryOptions {
+                strategy: ThinkingSummaryStrategy::Realtime,
                 interval: Duration::from_secs(10),
                 window: Duration::from_secs(6),
                 model: "test-model".into(),
@@ -666,6 +678,7 @@ mod tests {
             "round-2".into(),
             Some(provider),
             ThinkingSummaryOptions {
+                strategy: ThinkingSummaryStrategy::Realtime,
                 interval: Duration::from_secs(10),
                 window: Duration::from_secs(6),
                 model: "test-model".into(),
@@ -753,6 +766,7 @@ mod tests {
             "round-full".into(),
             Some(provider),
             ThinkingSummaryOptions {
+                strategy: ThinkingSummaryStrategy::Realtime,
                 interval: Duration::from_millis(500),
                 window: Duration::from_millis(80),
                 model: "test-model".into(),
@@ -805,5 +819,70 @@ mod tests {
             seg2_final.detail.as_ref().and_then(|d| d.thinking.as_deref()),
             Some(seg2_text)
         );
+    }
+
+    #[tokio::test]
+    async fn strategy_none_skips_summary_calls_and_items() {
+        let provider = Arc::new(FakeSummaryProvider {
+            reply: Some("不应调用"),
+            calls: AtomicUsize::new(0),
+        });
+        let cancel = CancellationToken::new();
+
+        let (summarizer, mut rx) = ThinkingSummarizer::spawn(
+            "round-none".into(),
+            Some(provider.clone()),
+            ThinkingSummaryOptions {
+                strategy: ThinkingSummaryStrategy::None,
+                interval: Duration::from_millis(500),
+                window: Duration::from_millis(80),
+                model: "test-model".into(),
+                extra_params: Default::default(),
+            },
+            cancel,
+        );
+
+        summarizer.push_delta("一段足够长的思考文本，用于验证关闭摘要策略后不会触发请求。");
+        summarizer.flush_segment();
+        summarizer.finish().await;
+
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn strategy_end_only_skips_periodic_window_ticks() {
+        let provider = Arc::new(FakeSummaryProvider {
+            reply: Some("结束时的完整摘要"),
+            calls: AtomicUsize::new(0),
+        });
+        let cancel = CancellationToken::new();
+
+        let (summarizer, mut rx) = ThinkingSummarizer::spawn(
+            "round-end-only".into(),
+            Some(provider.clone()),
+            ThinkingSummaryOptions {
+                strategy: ThinkingSummaryStrategy::EndOnly,
+                interval: Duration::from_millis(500),
+                window: Duration::from_millis(80),
+                model: "test-model".into(),
+                extra_params: Default::default(),
+            },
+            cancel,
+        );
+
+        summarizer.push_delta("一段足够长的持续思考内容，等待超过定时周期后也不应产生实时窗口摘要。");
+        tokio::time::sleep(Duration::from_millis(620)).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+
+        summarizer.finish().await;
+        let mut stored = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            stored.push(item);
+        }
+
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].text, "结束时的完整摘要");
     }
 }

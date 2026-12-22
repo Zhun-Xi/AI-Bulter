@@ -356,6 +356,16 @@ pub enum MessageBlock {
     },
 }
 
+/// 思考摘要策略：不摘要 / 仅思考段结束时完整摘要 / 实时采样摘要过长思考。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingSummaryStrategy {
+    None,
+    EndOnly,
+    #[default]
+    Realtime,
+}
+
 /// 聊天过程展示与 thinking 摘要 side_task 的持久化配置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -366,6 +376,9 @@ pub struct ChatProcessSettings {
     /// 思考摘要使用的具体模型名；为空时沿用当前对话模型。
     #[serde(default)]
     pub summary_model: Option<String>,
+    /// 思考摘要策略；旧数据缺省为实时摘要（与既有行为一致）。
+    #[serde(default)]
+    pub thinking_summary_strategy: ThinkingSummaryStrategy,
     /// thinking 摘要触发间隔（毫秒），默认 10000ms（10s）。
     #[serde(default = "default_thinking_summary_interval_ms")]
     pub thinking_summary_interval_ms: u64,
@@ -397,6 +410,7 @@ impl Default for ChatProcessSettings {
         Self {
             summary_model_config_id: None,
             summary_model: None,
+            thinking_summary_strategy: ThinkingSummaryStrategy::default(),
             thinking_summary_interval_ms: default_thinking_summary_interval_ms(),
             thinking_summary_window_ms: default_thinking_summary_window_ms(),
             min_summary_show_ms: default_min_summary_show_ms(),
@@ -524,7 +538,7 @@ pub struct ModelSetting {
     /// 该模型的最大输出 token；`None` 表示沿用厂商层 `max_tokens`。
     #[serde(default)]
     pub max_output_tokens: Option<i64>,
-    /// 输入类型：`text` / `image` / `video` / `pdf`。空列表表示只支持文本。
+    /// 输入类型：`text` / `image` / `video` / `audio` / `pdf`。空列表表示只支持文本。
     #[serde(default)]
     pub input_types: Vec<String>,
     /// 模型能力：`structuredOutput` / `nativeSearch` / `systemMessage`。
@@ -582,6 +596,16 @@ impl Default for ModelSetting {
     }
 }
 
+/// 用户自定义的 HTTP 请求头条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConfigHeader {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub key: String,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfigView {
@@ -602,6 +626,12 @@ pub struct ModelConfigView {
     /// 模型级覆盖：key 为模型名；缺省条目表示继承厂商设置并支持思考。
     #[serde(default)]
     pub model_settings: BTreeMap<String, ModelSetting>,
+    /// 供应商预设 id（如 `openai` / `deepseek` / `custom`）；旧数据为 None。
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    /// 自定义 HTTP 请求头列表。
+    #[serde(default)]
+    pub custom_headers: Vec<ModelConfigHeader>,
     /// 用户追加的请求参数，保存为条目数组以保留类型与顺序。
     pub extra_params: Vec<ModelConfigExtraParam>,
     pub is_default: bool,
@@ -635,6 +665,12 @@ pub struct ModelConfigInput {
     /// 未传时保留已有值；只会保存当前 `models` 内的条目。
     #[serde(default)]
     pub model_settings: Option<BTreeMap<String, ModelSetting>>,
+    /// 未传时保留已有值。
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    /// 未传时保留已有值，新建配置默认空列表。
+    #[serde(default)]
+    pub custom_headers: Option<Vec<ModelConfigHeader>>,
     /// 未传时保留已有值，新建配置默认空列表。
     #[serde(default)]
     pub extra_params: Option<Vec<ModelConfigExtraParam>>,

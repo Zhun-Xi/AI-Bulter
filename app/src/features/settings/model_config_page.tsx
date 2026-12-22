@@ -1,115 +1,423 @@
-import { useEffect, useState } from "react";
-import { Cpu, Plus } from "lucide-react";
-import type { ModelConfigInput, ModelConfigView, ModelSetting } from "@/types/domain";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
+import { ChevronLeft, Cpu, Ellipsis, HelpCircle, Pencil, Plug, PlusCircle, Star, Trash2 } from "lucide-react";
+import type {
+  ModelConfigView,
+  ThinkingSummaryStrategy,
+} from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import {
-  CUSTOM_PROVIDER_ID,
-  MODEL_PROVIDER_PRESETS,
-  type ModelProviderPreset,
-} from "@/shared/lib/model_provider_presets";
+  readNewSessionModelPreference,
+  writeFixedDefaultModel,
+  writeLastUsedModel,
+  writeNewSessionModelMode,
+  type NewSessionModelMode,
+  type NewSessionModelPreference,
+} from "@/shared/lib/new_session_model_preference";
+import { useIsNarrow } from "@/shared/lib/use_breakpoint";
+import { MODEL_SETTINGS_TAB_BAR_CONFIG } from "@/app/shell/nav_entries";
+import { usePageChrome } from "@/app/shell/page_chrome";
 import { useAppStore } from "@/stores/app_store";
+import { useChatStore } from "@/stores/chat_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
+import {
+  ModelPickerCard,
+  ModelSelector,
+  type ChatModelSelection,
+} from "@/features/chat/model_selector";
+import { ProviderBrandIcon } from "@/features/chat/model_brand_icons";
+import { Alert } from "@/ui/primitives/alert";
 import { Button } from "@/ui/primitives/button";
+import { Collapse } from "@/ui/primitives/collapse";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/primitives/menu";
-import { Alert } from "@/ui/primitives/alert";
-import { SettingsDetailLayout } from "./settings_page";
-import { ProviderCard } from "./provider_card";
-import { ModelSettingsDialog } from "./model_settings_dialog";
-import { NewProviderDialog, toInput } from "./new_provider_dialog";
+import { SegmentedControl } from "@/ui/primitives/segmented_control";
+import { GroupLabel, Surface } from "@/ui/primitives/surface";
+import { isPresetProviderConfig } from "./provider_editor_page";
 
-interface EditingModel {
-  config_id: string;
-  model_id: string;
+type SummaryModelMode = "follow" | "fixed";
+
+const NEW_SESSION_MODE_OPTIONS: { value: NewSessionModelMode; label: string }[] = [
+  { value: "last", label: "沿用上次" },
+  { value: "fixed", label: "固定默认" },
+];
+
+const SUMMARY_STRATEGY_OPTIONS: { value: ThinkingSummaryStrategy; label: string }[] = [
+  { value: "none", label: "不摘要，仅显示正在思考" },
+  { value: "end_only", label: "仅结束时完整摘要" },
+  { value: "realtime", label: "实时摘要过长思考" },
+];
+
+const SUMMARY_MODEL_MODE_OPTIONS: { value: SummaryModelMode; label: string }[] = [
+  { value: "follow", label: "跟随聊天模型" },
+  { value: "fixed", label: "固定默认" },
+];
+
+const SUMMARY_HELP_TEXT = "使用思考摘要，可以提升模型思考过程的等待体验";
+
+/** 模型配置区三页共用的壳层：统一注册标题栏（返回设置页）与三项底栏。 */
+function ModelSettingsLayout({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  const is_narrow = useIsNarrow();
+  const navigate = useNavigate();
+
+  usePageChrome({
+    header: {
+      title,
+      subtitle: is_narrow ? undefined : description,
+      titleAlign: is_narrow ? "center" : "left",
+      leftActions: is_narrow
+        ? [
+            {
+              id: "back",
+              label: "返回",
+              icon: <ChevronLeft size={20} />,
+              variant: "circle",
+              // 统一回到设置首页，避免切换底栏页签后返回键在页签间来回跳转。
+              onClick: () => navigate("/settings"),
+            },
+          ]
+        : [],
+    },
+    tabBar: MODEL_SETTINGS_TAB_BAR_CONFIG,
+  });
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div
+        data-page-content=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]"
+      >
+        <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5">
+          {is_narrow && description ? (
+            <p className="text-[12.5px] leading-relaxed text-fg-soft">{description}</p>
+          ) : null}
+          {children}
+        </div>
+      </div>
+    </div>
+  );
 }
 
-/** 模型配置：厂商列表、逐模型设置与新建/删除。 */
+function resolveModelEntry(
+  configs: ModelConfigView[],
+  config_id: string | null | undefined,
+  model: string | null | undefined,
+  fallback_config_id: string | null,
+): { config: ModelConfigView | null; model: string | null } {
+  const exact_config = config_id ? (configs.find((item) => item.id === config_id) ?? null) : null;
+  if (exact_config && model && exact_config.models.includes(model)) {
+    return { config: exact_config, model };
+  }
+  const fallback_config =
+    configs.find((item) => item.id === fallback_config_id) ?? configs[0] ?? null;
+  if (!fallback_config) {
+    return { config: null, model: null };
+  }
+  const fallback_model = fallback_config.model || fallback_config.models[0] || null;
+  return { config: fallback_config, model: fallback_model };
+}
+
+/** 摘要策略旁的 (?) 提示钮：点击/触控弹出，点击外部或按 Esc 关闭。 */
+function StrategyHelpButton() {
+  const [open, setOpen] = useState(false);
+  const root_ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handlePointerDown = (event: PointerEvent): void => {
+      if (root_ref.current && !root_ref.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div ref={root_ref} className="relative flex items-center">
+      <button
+        type="button"
+        aria-label="摘要策略说明"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="touch-target inline-flex size-6 items-center justify-center rounded-full text-fg-soft transition-colors hover:bg-hover hover:text-fg"
+      >
+        <HelpCircle size={15} />
+      </button>
+      {open ? (
+        <div
+          role="tooltip"
+          className="fade-rise absolute right-0 top-full z-20 mt-1.5 w-[min(260px,calc(100vw-48px))] rounded-[12px] bg-surface px-3 py-2 text-[12.5px] leading-relaxed text-fg-soft shadow-float"
+        >
+          {SUMMARY_HELP_TEXT}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 页签 1：选用模型（新会话默认模型 + 思考摘要模型配置）。 */
 export function ModelConfigPage() {
+  const configs = useModelConfigStore((state) => state.configs);
+  const effective_config_id = useModelConfigStore((state) => state.effective_config_id);
+  const is_configs_loading = useModelConfigStore((state) => state.is_loading);
+  const refreshConfigs = useModelConfigStore((state) => state.refresh);
+
+  const process_settings = useChatStore((state) => state.process_settings);
+  const refreshProcessSettings = useChatStore((state) => state.refreshProcessSettings);
+  const updateProcessSettings = useChatStore((state) => state.updateProcessSettings);
+
+  const [session_pref, setSessionPref] = useState<NewSessionModelPreference>(() =>
+    readNewSessionModelPreference(),
+  );
+  const [draft_settings, setDraftSettings] = useState(process_settings);
+  const [wants_fixed_summary, setWantsFixedSummary] = useState(false);
+
+  useEffect(() => {
+    void refreshConfigs();
+    void refreshProcessSettings();
+  }, [refreshConfigs, refreshProcessSettings]);
+
+  useEffect(() => {
+    setDraftSettings(process_settings);
+  }, [process_settings]);
+
+  const active_session_ref =
+    session_pref.mode === "last" ? session_pref.last : session_pref.fixed;
+  const session_resolved = resolveModelEntry(
+    configs,
+    active_session_ref?.config_id,
+    active_session_ref?.model,
+    effective_config_id,
+  );
+  const session_selection: ChatModelSelection = {
+    config_id: session_resolved.config?.id ?? null,
+    model: session_resolved.model,
+    reasoning_effort:
+      active_session_ref &&
+      active_session_ref.config_id === session_resolved.config?.id &&
+      active_session_ref.model === session_resolved.model
+        ? active_session_ref.reasoning_effort
+        : null,
+  };
+
+  const has_saved_summary_model = Boolean(
+    draft_settings.summaryModelConfigId && draft_settings.summaryModel,
+  );
+  const summary_model_mode: SummaryModelMode =
+    has_saved_summary_model || wants_fixed_summary ? "fixed" : "follow";
+  const summary_resolved = resolveModelEntry(
+    configs,
+    draft_settings.summaryModelConfigId,
+    draft_settings.summaryModel,
+    effective_config_id,
+  );
+  const summary_selection: ChatModelSelection = {
+    config_id: summary_resolved.config?.id ?? null,
+    model: summary_resolved.model,
+    reasoning_effort: null,
+  };
+
+  async function persistProcessSettings(next: typeof draft_settings): Promise<void> {
+    const previous = draft_settings;
+    setDraftSettings(next);
+    const ok = await updateProcessSettings(next);
+    if (!ok) {
+      setDraftSettings(previous);
+    }
+  }
+
+  function handleSessionModeChange(mode: NewSessionModelMode): void {
+    setSessionPref(writeNewSessionModelMode(mode));
+  }
+
+  function handleSessionModelChange(selection: ChatModelSelection): void {
+    if (!selection.config_id || !selection.model) {
+      return;
+    }
+    const stored = {
+      config_id: selection.config_id,
+      model: selection.model,
+      reasoning_effort: selection.reasoning_effort,
+    };
+    setSessionPref(
+      session_pref.mode === "last"
+        ? writeLastUsedModel(stored)
+        : writeFixedDefaultModel(stored),
+    );
+  }
+
+  function handleStrategyChange(strategy: ThinkingSummaryStrategy): void {
+    void persistProcessSettings({ ...draft_settings, thinkingSummaryStrategy: strategy });
+  }
+
+  function handleSummaryModeChange(mode: SummaryModelMode): void {
+    if (mode === "follow") {
+      setWantsFixedSummary(false);
+      void persistProcessSettings({
+        ...draft_settings,
+        summaryModelConfigId: null,
+        summaryModel: null,
+      });
+      return;
+    }
+    if (summary_resolved.config && summary_resolved.model) {
+      setWantsFixedSummary(false);
+      void persistProcessSettings({
+        ...draft_settings,
+        summaryModelConfigId: summary_resolved.config.id,
+        summaryModel: summary_resolved.model,
+      });
+      return;
+    }
+    setWantsFixedSummary(true);
+  }
+
+  function handleSummaryModelChange(selection: ChatModelSelection): void {
+    if (!selection.config_id || !selection.model) {
+      return;
+    }
+    setWantsFixedSummary(false);
+    void persistProcessSettings({
+      ...draft_settings,
+      summaryModelConfigId: selection.config_id,
+      summaryModel: selection.model,
+    });
+  }
+
+  const is_waiting_models = is_configs_loading && configs.length === 0;
+
+  return (
+    <ModelSettingsLayout title="模型">
+      <section className="flex flex-col gap-2">
+        <GroupLabel>新会话默认模型</GroupLabel>
+        <Surface className="flex flex-col gap-3 p-3.5">
+          <SegmentedControl
+            aria_label="新会话默认模型模式"
+            options={NEW_SESSION_MODE_OPTIONS}
+            value={session_pref.mode}
+            onChange={handleSessionModeChange}
+          />
+          <ModelSelector
+            configs={configs}
+            selection={session_selection}
+            on_selection_change={handleSessionModelChange}
+            show_manage_configs={false}
+            render_trigger={({ open, on_click }) => (
+              <ModelPickerCard
+                config={session_resolved.config}
+                model={session_resolved.model}
+                is_loading={is_waiting_models}
+                aria_expanded={open}
+                empty_title="尚未配置模型"
+                empty_hint="可前往底部「新增来源」添加服务商"
+                on_click={on_click}
+              />
+            )}
+          />
+        </Surface>
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <GroupLabel>思考摘要模型配置</GroupLabel>
+        <Surface className="flex flex-col p-3.5">
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-[12.5px] font-medium text-fg-soft">摘要策略</span>
+              <StrategyHelpButton />
+            </div>
+            <SegmentedControl
+              aria_label="思考摘要策略"
+              multiline
+              options={SUMMARY_STRATEGY_OPTIONS}
+              value={draft_settings.thinkingSummaryStrategy}
+              onChange={handleStrategyChange}
+            />
+          </div>
+
+          <Collapse open={draft_settings.thinkingSummaryStrategy !== "none"}>
+            <div className="mt-3.5 flex flex-col border-t border-line pt-3.5">
+              <span className="mb-2.5 px-0.5 text-[12.5px] font-medium text-fg-soft">
+                摘要模型
+              </span>
+              <SegmentedControl
+                aria_label="摘要模型来源"
+                options={SUMMARY_MODEL_MODE_OPTIONS}
+                value={summary_model_mode}
+                onChange={handleSummaryModeChange}
+              />
+              <p className="mt-2 px-0.5 text-[12px] leading-relaxed text-fg-soft">
+                建议使用价格实惠的模型，以减少成本开销。
+              </p>
+              <Collapse open={summary_model_mode === "fixed"}>
+                <div className="pt-2.5">
+                  <ModelSelector
+                    configs={configs}
+                    selection={summary_selection}
+                    on_selection_change={handleSummaryModelChange}
+                    show_manage_configs={false}
+                    show_reasoning={false}
+                    render_trigger={({ open, on_click }) => (
+                      <ModelPickerCard
+                        config={summary_resolved.config}
+                        model={summary_resolved.model}
+                        is_loading={is_waiting_models}
+                        aria_expanded={open}
+                        empty_title="尚未配置模型"
+                        empty_hint="可前往底部「新增来源」添加服务商"
+                        on_click={on_click}
+                      />
+                    )}
+                  />
+                </div>
+              </Collapse>
+            </div>
+          </Collapse>
+        </Surface>
+      </section>
+    </ModelSettingsLayout>
+  );
+}
+
+/** 页签 2：来源渠道（按预设服务商与自定义分组，点击卡片进入编辑页）。 */
+export function ModelProvidersPage() {
+  const navigate = useNavigate();
   const pushToast = useAppStore((state) => state.pushToast);
   const configs = useModelConfigStore((state) => state.configs);
   const is_loading = useModelConfigStore((state) => state.is_loading);
-  const is_saving = useModelConfigStore((state) => state.is_saving);
   const last_error = useModelConfigStore((state) => state.last_error);
   const test_results = useModelConfigStore((state) => state.test_results);
   const refresh = useModelConfigStore((state) => state.refresh);
-  const save = useModelConfigStore((state) => state.save);
   const remove = useModelConfigStore((state) => state.remove);
-  const testModel = useModelConfigStore((state) => state.testModel);
+  const setDefault = useModelConfigStore((state) => state.setDefault);
+  const test = useModelConfigStore((state) => state.test);
 
-  const [is_preset_menu_open, setPresetMenuOpen] = useState(false);
-  const [new_preset, setNewPreset] = useState<ModelProviderPreset | null>(null);
-  const [editing_model, setEditingModel] = useState<EditingModel | null>(null);
   const [deleting, setDeleting] = useState<ModelConfigView | null>(null);
   const [is_deleting, setIsDeleting] = useState(false);
-  const [testing_key, setTestingKey] = useState<string | null>(null);
+  const [testing_config_id, setTestingConfigId] = useState<string | null>(null);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
-
-  async function handleSave(input: ModelConfigInput): Promise<boolean> {
-    const saved = await save(input);
-    return saved !== null;
-  }
-
-  async function handleToggleModel(
-    config: ModelConfigView,
-    model_id: string,
-    enabled: boolean,
-  ): Promise<void> {
-    const model_settings = { ...config.modelSettings };
-    model_settings[model_id] = { ...model_settings[model_id], enabled };
-    const succeeded = await handleSave({
-      ...toInput(config),
-      id: config.id,
-      modelSettings: model_settings,
-    });
-    pushToast(
-      succeeded ? `已${enabled ? "启用" : "停用"}模型 ${model_id}` : "更新模型状态失败",
-      succeeded ? "info" : "error",
-    );
-  }
-
-  async function handleSaveModel(
-    config: ModelConfigView,
-    model_id: string,
-    setting: ModelSetting,
-  ): Promise<boolean> {
-    const model_settings = { ...config.modelSettings, [model_id]: setting };
-    const is_new = !config.models.includes(model_id);
-    const models = is_new ? [...config.models, model_id] : config.models;
-    const succeeded = await handleSave({
-      ...toInput(config),
-      id: config.id,
-      models,
-      model: config.model || (models[0] ?? ""),
-      modelSettings: model_settings,
-    });
-    if (succeeded) {
-      pushToast(is_new ? `已添加模型 ${model_id}` : `已保存模型 ${model_id}`);
-    }
-    return succeeded;
-  }
-
-  async function handleRemoveModel(
-    config: ModelConfigView,
-    model_id: string,
-  ): Promise<boolean> {
-    const models = config.models.filter((item) => item !== model_id);
-    const model_settings = { ...config.modelSettings };
-    delete model_settings[model_id];
-    const succeeded = await handleSave({
-      ...toInput(config),
-      id: config.id,
-      models,
-      model: config.model === model_id ? (models[0] ?? "") : config.model,
-      modelSettings: model_settings,
-    });
-    if (succeeded) {
-      pushToast(`已移除模型 ${model_id}`);
-    }
-    return succeeded;
-  }
 
   async function handleDeleteConfig(): Promise<void> {
     if (!deleting || is_deleting) {
@@ -118,68 +426,125 @@ export function ModelConfigPage() {
     setIsDeleting(true);
     try {
       await remove(deleting.id);
-      pushToast(`已删除模型配置「${deleting.name}」`);
+      pushToast(`已删除来源「${deleting.name}」`);
       setDeleting(null);
     } finally {
       setIsDeleting(false);
     }
   }
 
-  async function handleTestModel(config: ModelConfigView, model_id: string): Promise<void> {
-    if (testing_key) {
+  async function handleTestConfig(config: ModelConfigView): Promise<void> {
+    if (testing_config_id) {
       return;
     }
-    setTestingKey(model_id);
+    setTestingConfigId(config.id);
     try {
-      await testModel(config.id, model_id);
+      const result = await test(config.id);
+      if (result) {
+        pushToast(
+          result.ok
+            ? `「${config.name}」可连通（${result.latencyMs}ms）`
+            : `「${config.name}」不可连通：${result.message}`,
+          result.ok ? "info" : "error",
+        );
+      }
     } finally {
-      setTestingKey(null);
+      setTestingConfigId(null);
     }
   }
 
-  const editing_config = editing_model
-    ? (configs.find((config) => config.id === editing_model.config_id) ?? null)
-    : null;
+  async function handleSetDefault(config: ModelConfigView): Promise<void> {
+    if (await setDefault(config.id)) {
+      pushToast(`已将「${config.name}」设为默认`);
+    }
+  }
 
-  const preset_menu = (
-    <Menu open={is_preset_menu_open} onOpenChange={setPresetMenuOpen}>
-      <MenuTrigger
-        className={cn(
-          "inline-flex h-9 touch:min-h-11 items-center gap-1.5 rounded-control bg-accent px-4 text-[14px] font-medium text-accent-fg",
-          "transition-opacity hover:opacity-92",
-        )}
-      >
-        <Plus size={15} />
-        {is_saving ? "创建中…" : "新增配置"}
-      </MenuTrigger>
-      <MenuContent align="end" className="max-h-80">
-        {MODEL_PROVIDER_PRESETS.map((preset) => (
-          <MenuItem
-            key={preset.id}
-            onSelect={() =>
-              setNewPreset(
-                preset.id === CUSTOM_PROVIDER_ID
-                  ? { ...preset, label: "自定义" }
-                  : preset,
-              )
-            }
+  const preset_configs = configs.filter((config) => isPresetProviderConfig(config));
+  const custom_configs = configs.filter((config) => !isPresetProviderConfig(config));
+
+  function renderProviderCard(config: ModelConfigView) {
+    const result = test_results[config.id];
+    const is_testing = testing_config_id === config.id;
+    let status_text = "未检测";
+    let status_class = "text-fg-soft";
+    if (is_testing) {
+      status_text = "检测中…";
+      status_class = "text-fg-soft";
+    } else if (!config.hasApiKey) {
+      status_text = "不可连通";
+      status_class = "text-danger";
+    } else if (result) {
+      status_text = result.ok ? "可连通" : "不可连通";
+      status_class = result.ok ? "text-success" : "text-danger";
+    }
+
+    return (
+      <Surface key={config.id} className="flex items-center gap-1 overflow-hidden pr-1.5">
+        <button
+          type="button"
+          onClick={() => navigate(`/settings/model/providers/${config.id}`)}
+          className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
+        >
+          <ProviderBrandIcon
+            config={config}
+            size={24}
+            className="inline-flex shrink-0 items-center justify-center"
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-[15px] font-medium text-fg">{config.name}</span>
+              {config.isDefault ? (
+                <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-accent">
+                  默认
+                </span>
+              ) : null}
+            </span>
+            <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-fg-soft">
+              <span className="tabular-nums">{config.models.length} 个模型</span>
+              <span className={cn("font-medium", status_class)}>{status_text}</span>
+            </span>
+          </span>
+        </button>
+
+        <Menu>
+          <MenuTrigger
+            aria-label={`${config.name} 更多操作`}
+            className="inline-flex size-9 touch:size-11 shrink-0 items-center justify-center rounded-full text-fg-soft transition-colors hover:bg-hover hover:text-fg"
           >
-            {preset.label}
-          </MenuItem>
-        ))}
-      </MenuContent>
-    </Menu>
-  );
+            <Ellipsis size={17} />
+          </MenuTrigger>
+          <MenuContent align="end">
+            <MenuItem onSelect={() => navigate(`/settings/model/providers/${config.id}`)}>
+              <Pencil size={15} />
+              编辑
+            </MenuItem>
+            <MenuItem
+              disabled={is_testing}
+              onSelect={() => void handleTestConfig(config)}
+            >
+              <Plug size={15} />
+              测试连通性
+            </MenuItem>
+            {!config.isDefault ? (
+              <MenuItem onSelect={() => void handleSetDefault(config)}>
+                <Star size={15} />
+                设为默认
+              </MenuItem>
+            ) : null}
+            <MenuItem tone="danger" onSelect={() => setDeleting(config)}>
+              <Trash2 size={15} />
+              删除
+            </MenuItem>
+          </MenuContent>
+        </Menu>
+      </Surface>
+    );
+  }
 
   return (
-    <SettingsDetailLayout
-      title="模型配置"
-      description="可保存多套 OpenAI 兼容配置；每个模型可单独设置上下文窗口、输入类型与推理档位。"
-    >
-      <div className="self-start">{preset_menu}</div>
-
+    <ModelSettingsLayout title="来源渠道">
       {is_loading && configs.length === 0 ? (
-        <p className="py-10 text-center text-[13px] text-muted">正在加载模型配置…</p>
+        <p className="py-10 text-center text-[13px] text-fg-soft">正在加载来源渠道…</p>
       ) : last_error && configs.length === 0 ? (
         <div className="flex flex-col items-start gap-2 rounded-card bg-danger-soft px-4 py-3">
           <p className="text-[13px] text-danger">{last_error}</p>
@@ -190,52 +555,36 @@ export function ModelConfigPage() {
       ) : configs.length === 0 ? (
         <EmptyState
           icon={<Cpu size={22} />}
-          title="还没有模型配置"
+          title="还没有服务商配置"
           description="添加一套 OpenAI 兼容服务后即可开始对话，API Key 会安全存入系统钥匙串。"
-          action={preset_menu}
+          action={
+            <Button variant="primary" onClick={() => navigate("/settings/model/add")}>
+              <PlusCircle size={15} />
+              新增来源
+            </Button>
+          }
         />
       ) : (
-        <div className="flex flex-col gap-2">
-          {configs.map((config) => (
-            <ProviderCard
-              key={config.id}
-              config={config}
-              test_results={test_results}
-              is_testing_model={testing_key}
-              on_save={handleSave}
-              on_delete={() => setDeleting(config)}
-              on_test_model={(model_id) => void handleTestModel(config, model_id)}
-              on_add_model={() => setEditingModel({ config_id: config.id, model_id: "" })}
-              on_edit_model={(model_id) => setEditingModel({ config_id: config.id, model_id })}
-              on_toggle_model={(model_id, enabled) =>
-                handleToggleModel(config, model_id, enabled)
-              }
-            />
-          ))}
-        </div>
+        <>
+          {preset_configs.length > 0 ? (
+            <section className="flex flex-col gap-2">
+              <GroupLabel>预设服务商</GroupLabel>
+              <div className="flex flex-col gap-2">
+                {preset_configs.map((config) => renderProviderCard(config))}
+              </div>
+            </section>
+          ) : null}
+
+          {custom_configs.length > 0 ? (
+            <section className="flex flex-col gap-2">
+              <GroupLabel>自定义</GroupLabel>
+              <div className="flex flex-col gap-2">
+                {custom_configs.map((config) => renderProviderCard(config))}
+              </div>
+            </section>
+          ) : null}
+        </>
       )}
-
-      {new_preset ? (
-        <NewProviderDialog
-          preset={new_preset}
-          on_close={() => setNewPreset(null)}
-          on_created={refresh}
-        />
-      ) : null}
-
-      {editing_config && editing_model ? (
-        <ModelSettingsDialog
-          config={editing_config}
-          model_id={editing_model.model_id}
-          existing_setting={editing_config.modelSettings[editing_model.model_id]}
-          on_close={() => setEditingModel(null)}
-          on_save={(model_id, setting) =>
-            handleSaveModel(editing_config, model_id, setting)
-          }
-          on_remove={(model_id) => handleRemoveModel(editing_config, model_id)}
-          is_saving={is_saving}
-        />
-      ) : null}
 
       <Alert
         open={deleting !== null}
@@ -257,6 +606,6 @@ export function ModelConfigPage() {
           },
         ]}
       />
-    </SettingsDetailLayout>
+    </ModelSettingsLayout>
   );
 }

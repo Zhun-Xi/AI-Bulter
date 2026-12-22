@@ -9,6 +9,7 @@ export const MODEL_INPUT_TYPE_OPTIONS: { value: ModelInputType; label: string }[
   { value: "text", label: "文本" },
   { value: "image", label: "图片" },
   { value: "video", label: "视频" },
+  { value: "audio", label: "语音" },
   { value: "pdf", label: "PDF" },
 ];
 
@@ -86,10 +87,16 @@ export const MODEL_API_FORMAT_OPTIONS: {
   },
 ];
 
-/** 单个模型的默认设置：无覆盖、默认启用、只支持文本。 */
+/**
+ * 单个模型的默认设置：无覆盖、默认启用、只支持文本。
+ *
+ * 这里就是 5 层决策的**第 5 层安全值**——没有任何来源能确认时的兜底：
+ * 不发送思考参数、只支持文本输入、上下文窗口留空（继承厂商层 65536）。
+ * 思考默认关闭而不是打开：给不支持思考的模型塞字段会直接 400。
+ */
 export function createDefaultModelSetting(): ModelSetting {
   return {
-    supportsReasoning: true,
+    supportsReasoning: false,
     reasoningDialect: "none",
     reasoningEffort: null,
     enabled: true,

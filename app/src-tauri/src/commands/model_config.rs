@@ -9,16 +9,65 @@ use tauri::State;
 use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::llm::provider::{ChatMessage, ChatRequest};
+use crate::llm::model_metadata::{self, GatewayMetadata, ResolvedModelMetadata};
 use crate::llm::reasoning::{ALL_DIALECT_IDS, BUILTIN_REASONING_LEVELS};
 use crate::llm::secret_store::secret_ref_for_config;
 use crate::session::now_millis;
 use crate::store::model_config_store::{self, ModelConfigRow};
+use crate::store::model_metadata_store;
 use crate::store::models::{
-    ChatRole, ModelConfigInput, ModelConfigView, ModelSetting, TestModelResult,
+    ChatRole, ModelConfigHeader, ModelConfigInput, ModelConfigView, ModelSetting, TestModelResult,
 };
 
 /// 模型输入类型白名单，顺序即展示顺序。
-pub const ALL_INPUT_TYPES: [&str; 4] = ["text", "image", "video", "pdf"];
+pub const ALL_INPUT_TYPES: [&str; 5] = ["text", "image", "video", "audio", "pdf"];
+
+/// 归一化并校验自定义请求头：空白行自动过滤；启用项必须为合法 HTTP 头名/值。
+fn normalize_custom_headers(headers: Vec<ModelConfigHeader>) -> AppResult<Vec<ModelConfigHeader>> {
+    let mut normalized = Vec::new();
+    for entry in headers {
+        let key = entry.key.trim().to_string();
+        let value = entry.value.trim().to_string();
+        if key.is_empty() && value.is_empty() {
+            continue;
+        }
+        if entry.enabled {
+            if key.is_empty() {
+                return Err(AppError::InvalidInput("已启用的请求头键名不能为空".into()));
+            }
+            reqwest::header::HeaderName::from_bytes(key.as_bytes()).map_err(|_| {
+                AppError::InvalidInput(format!("请求头键名不合法：{key}"))
+            })?;
+            reqwest::header::HeaderValue::from_str(&value).map_err(|_| {
+                AppError::InvalidInput(format!("请求头「{key}」的值包含非法字符"))
+            })?;
+        }
+        normalized.push(ModelConfigHeader {
+            enabled: entry.enabled,
+            key,
+            value,
+        });
+    }
+    Ok(normalized)
+}
+
+fn resolve_request_headers(
+    state: &AppState,
+    provided: Option<Vec<ModelConfigHeader>>,
+    config_id: Option<&str>,
+) -> AppResult<Vec<ModelConfigHeader>> {
+    if let Some(headers) = provided {
+        return normalize_custom_headers(headers);
+    }
+    if let Some(config_id) = config_id.map(str::trim).filter(|value| !value.is_empty())
+        && let Some(row) = state
+            .db
+            .with_conn(|conn| model_config_store::find_model_config_row(conn, config_id))?
+    {
+        return Ok(row.custom_headers);
+    }
+    Ok(Vec::new())
+}
 
 /// 模型能力白名单。
 pub const ALL_MODEL_CAPABILITIES: [&str; 3] =
@@ -347,6 +396,24 @@ pub fn save_model_config(
             .map(|row| row.extra_params.clone())
             .unwrap_or_default(),
     };
+    let custom_headers = match input.custom_headers {
+        Some(entries) => normalize_custom_headers(entries)?,
+        None => existing
+            .as_ref()
+            .map(|row| row.custom_headers.clone())
+            .unwrap_or_default(),
+    };
+    let preset_id = match input.preset_id {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => existing.as_ref().and_then(|row| row.preset_id.clone()),
+    };
 
     let api_key = input
         .api_key
@@ -394,6 +461,8 @@ pub fn save_model_config(
             }),
         api_format,
         model_settings,
+        preset_id,
+        custom_headers,
         extra_params,
         created_at: existing.as_ref().map(|row| row.created_at).unwrap_or(now),
         updated_at: now,
@@ -571,10 +640,11 @@ pub async fn test_model_config(
         }
     };
 
-    let provider = crate::llm::create_provider(
+    let provider = crate::llm::create_provider_with_headers(
         &config.api_format,
         config.base_url.clone(),
         api_key,
+        config.custom_headers.clone(),
     )?;
     // 指定模型时按该模型自己的设置组装请求：温度取厂商层值，
     // 输出上限只取该模型的覆盖值，未覆盖时交给服务端默认。
@@ -632,9 +702,11 @@ pub async fn list_available_models(
     base_url: String,
     api_key: Option<String>,
     config_id: Option<String>,
+    custom_headers: Option<Vec<ModelConfigHeader>>,
 ) -> AppResult<Vec<String>> {
     let base_url = base_url.trim().to_string();
     validate_base_url(&base_url)?;
+    let headers = resolve_request_headers(&state, custom_headers, config_id.as_deref())?;
     let provided_key = api_key
         .as_deref()
         .map(str::trim)
@@ -662,6 +734,7 @@ pub async fn list_available_models(
     if let Some(api_key) = api_key {
         request = request.bearer_auth(api_key);
     }
+    request = crate::llm::apply_custom_headers(request, &headers);
     let response = request.send().await.map_err(|err| {
         // 与「测试模型」保持同一条中文转译路径：网络类错误给出
         // 「无法连接模型服务（host），请检查网络…」而不是裸 reqwest 英文。
@@ -752,9 +825,11 @@ pub async fn list_model_infos(
     base_url: String,
     api_key: Option<String>,
     config_id: Option<String>,
+    custom_headers: Option<Vec<ModelConfigHeader>>,
 ) -> AppResult<Vec<ModelInfo>> {
     let base_url = base_url.trim().to_string();
     validate_base_url(&base_url)?;
+    let headers = resolve_request_headers(&state, custom_headers, config_id.as_deref())?;
     let provided_key = api_key
         .as_deref()
         .map(str::trim)
@@ -782,6 +857,7 @@ pub async fn list_model_infos(
     if let Some(api_key) = api_key {
         request = request.bearer_auth(api_key);
     }
+    request = crate::llm::apply_custom_headers(request, &headers);
     let response = request.send().await.map_err(|err| {
         // 与「测试模型」保持同一条中文转译路径：网络类错误给出
         // 「无法连接模型服务（host），请检查网络…」而不是裸 reqwest 英文。
@@ -799,6 +875,50 @@ pub async fn list_model_infos(
         )));
     }
     parse_model_infos(&body)
+}
+
+/// 按 5 层优先级解析模型元信息（见 `llm::model_metadata` 的模块文档）。
+///
+/// 第 1 层「用户自定义」不在后端判断：调用方（设置对话框）只把结果填进用户
+/// 没碰过的字段。第 4 层的缓存读写在命令里完成，解析本身保持纯逻辑。
+///
+/// `allow_remote` 缺省为 `true`；传 `false` 可跳过云端探测（离线/隐私场景）。
+#[tauri::command]
+pub async fn resolve_model_metadata(
+    state: State<'_, AppState>,
+    model_id: String,
+    gateway: Option<GatewayMetadata>,
+    allow_remote: Option<bool>,
+) -> AppResult<ResolvedModelMetadata> {
+    let model_id = model_id.trim().to_string();
+    if model_id.is_empty() {
+        return Err(AppError::InvalidInput("模型名不能为空".into()));
+    }
+    let model_key = model_metadata::normalize_model_key(&model_id);
+    // 连接守卫不能跨 await，这里读到的缓存先取出来再放开。
+    let cached = state
+        .db
+        .with_conn(|conn| model_metadata_store::find_cached_model_metadata(conn, &model_key))?;
+
+    let resolution = model_metadata::resolve_model_metadata(
+        &model_id,
+        gateway.as_ref(),
+        cached.as_ref(),
+        allow_remote.unwrap_or(true),
+    )
+    .await;
+
+    if let Some(entry) = resolution.cache_entry {
+        // 写缓存失败不影响本次结果：它只是下次的加速手段。
+        if let Err(error) = state
+            .db
+            .with_conn(|conn| model_metadata_store::upsert_cached_model_metadata(conn, &entry))
+        {
+            tracing::warn!(model = %model_key, error = %error, "写入模型元信息缓存失败");
+        }
+    }
+
+    Ok(resolution.metadata)
 }
 
 /// 解析 OpenAI 兼容的 `{ "data": [{ "id": "..." }] }`，去重排序。

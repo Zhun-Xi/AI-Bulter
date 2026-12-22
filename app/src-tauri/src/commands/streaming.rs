@@ -35,6 +35,7 @@ struct ActiveModel {
     context_window: i64,
     reasoning: Option<ReasoningParams>,
     extra_params: serde_json::Map<String, serde_json::Value>,
+    custom_headers: Vec<crate::store::models::ModelConfigHeader>,
     /// 该模型是否声明支持图片输入；决定文档内嵌图片内联还是降级。
     allows_image: bool,
 }
@@ -118,6 +119,7 @@ fn resolve_active_model(
         context_window,
         reasoning,
         extra_params,
+        custom_headers: config.custom_headers,
         allows_image,
     })
 }
@@ -241,10 +243,11 @@ pub async fn send_message(
     )?;
     // 附件能力校验：前端已按模型声明过滤，这里是防绕过的最终裁决。
     validate_attachments_against_model(app_state, &model, &attachments)?;
-    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider(
+    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider_with_headers(
         &model.api_format,
         model.base_url.clone(),
         model.api_key.clone(),
+        model.custom_headers.clone(),
     )?);
     let summary_target = resolve_summary_model_target(app_state, &model, &provider);
 
@@ -434,10 +437,11 @@ pub async fn regenerate_message(
         model.as_deref(),
         reasoning_effort.as_deref(),
     )?;
-    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider(
+    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider_with_headers(
         &model.api_format,
         model.base_url.clone(),
         model.api_key.clone(),
+        model.custom_headers.clone(),
     )?);
     let summary_target = resolve_summary_model_target(app_state, &model, &provider);
 
@@ -497,10 +501,11 @@ fn resolve_summary_model_target(
     if let Some(config_id) = settings.summary_model_config_id.as_deref()
         && let Ok(summary_model) =
             resolve_active_model(state, Some(config_id), settings.summary_model.as_deref(), None)
-        && let Ok(summary_provider) = crate::llm::create_provider(
+        && let Ok(summary_provider) = crate::llm::create_provider_with_headers(
             &summary_model.api_format,
             summary_model.base_url.clone(),
             summary_model.api_key.clone(),
+            summary_model.custom_headers.clone(),
         )
     {
         return SummaryModelTarget {
@@ -628,6 +633,8 @@ mod tests {
             context_window: model_config_store::DEFAULT_CONTEXT_WINDOW,
             api_format: "chat".into(),
             model_settings,
+            preset_id: None,
+            custom_headers: vec![],
             extra_params: vec![],
             created_at: 1,
             updated_at: 1,
