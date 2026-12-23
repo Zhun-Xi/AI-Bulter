@@ -17,6 +17,7 @@ import {
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { MODEL_SETTINGS_TAB_BAR_CONFIG } from "@/app/shell/nav_entries";
 import { usePageChrome } from "@/app/shell/page_chrome";
+import { useRouteBack } from "@/app/navigation";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
@@ -66,7 +67,7 @@ function ModelSettingsLayout({
   children: ReactNode;
 }) {
   const is_narrow = useIsNarrow();
-  const navigate = useNavigate();
+  const goBack = useRouteBack();
 
   usePageChrome({
     header: {
@@ -80,8 +81,8 @@ function ModelSettingsLayout({
               label: "返回",
               icon: <ChevronLeft size={20} />,
               variant: "circle",
-              // 统一回到设置首页，避免切换底栏页签后返回键在页签间来回跳转。
-              onClick: () => navigate("/settings"),
+              // 退站内历史；从对话页的「去配置」进来时直接回到对话。
+              onClick: goBack,
             },
           ]
         : [],

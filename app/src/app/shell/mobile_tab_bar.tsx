@@ -28,6 +28,8 @@ export interface MobileTabBarProps {
   trailingEntry?: NavEntry | null;
   /** 是否在底栏与主内容区之间显示对比度增强渐变（默认 true）。 */
   scrim?: boolean;
+  /** 页签切换是否替换当前历史条目（默认 false）。见 `PageTabBarConfig.replaceHistory`。 */
+  replaceHistory?: boolean;
 }
 
 /** 触发横向拖选胶囊的最小位移阈值（px），避免轻点被误判成拖动。 */
@@ -99,6 +101,7 @@ export function MobileTabBar({
   entries = TAB_ENTRIES,
   trailingEntry = SETTINGS_ENTRY,
   scrim = true,
+  replaceHistory = false,
 }: MobileTabBarProps = {}) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -282,7 +285,7 @@ export function MobileTabBar({
       return;
     }
     event.preventDefault();
-    void navigate(to);
+    void navigate(to, replaceHistory ? { replace: true } : undefined);
   }
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>): void {
@@ -403,7 +406,7 @@ export function MobileTabBar({
 
     const targetEntry = entries[targetIdx];
     if (!cancelled && targetEntry && !isNavEntryActive(targetEntry, pathname)) {
-      void navigate(targetEntry.to);
+      void navigate(targetEntry.to, replaceHistory ? { replace: true } : undefined);
     }
 
     // 下一事件循环恢复点击，避免抬手瞬间的合成 click 误触。
@@ -549,6 +552,7 @@ export function PageTabBarHost() {
       entries={tab_bar.entries}
       trailingEntry={tab_bar.trailingEntry}
       scrim={tab_bar.scrim}
+      replaceHistory={tab_bar.replaceHistory}
     />
   );
 }

@@ -41,6 +41,7 @@ import {
 import { MODEL_SETTINGS_TAB_BAR_CONFIG } from "@/app/shell/nav_entries";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { usePageChrome } from "@/app/shell/page_chrome";
+import { navigateBack, useRouteBack } from "@/app/navigation";
 import { useAppStore } from "@/stores/app_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { ModelCardContent } from "@/features/chat/model_selector";
@@ -151,6 +152,7 @@ export function ProviderEditorPage({
 }: ProviderEditorPageProps = {}) {
   const { configId } = useParams<{ configId: string }>();
   const navigate = useNavigate();
+  const goBack = useRouteBack();
   const is_narrow = useIsNarrow();
   const pushToast = useAppStore((state) => state.pushToast);
 
@@ -262,7 +264,8 @@ export function ProviderEditorPage({
     });
     if (saved) {
       pushToast(is_create ? `已创建「${saved.name}」` : `已保存「${saved.name}」`);
-      navigate("/settings/model/providers");
+      // 保存后回到来源渠道：来源页若已在历史里就退回去，避免层叠；否则替换到列表页。
+      navigateBack(navigate, "/settings/model/providers");
     }
   }
 
@@ -278,7 +281,7 @@ export function ProviderEditorPage({
                 label: "返回",
                 icon: <ChevronLeft size={20} />,
                 variant: "circle",
-                onClick: () => navigate("/settings"),
+                onClick: goBack,
               },
             ]
           : []
@@ -288,7 +291,7 @@ export function ProviderEditorPage({
               label: "返回",
               icon: <ChevronLeft size={20} />,
               variant: is_narrow ? "circle" : "icon",
-              onClick: () => navigate("/settings/model/providers"),
+              onClick: goBack,
             },
           ],
       rightActions: [
@@ -535,7 +538,10 @@ export function ProviderEditorPage({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 px-4 pt-[var(--page-header-offset)]">
         <p className="text-[14px] text-fg-soft">未找到该供应商配置</p>
-        <Button variant="secondary" onClick={() => navigate("/settings/model/providers")}>
+        <Button
+          variant="secondary"
+          onClick={() => navigateBack(navigate, "/settings/model/providers")}
+        >
           返回来源渠道
         </Button>
       </div>
