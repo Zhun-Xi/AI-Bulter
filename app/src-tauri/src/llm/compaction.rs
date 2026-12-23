@@ -16,6 +16,7 @@ use crate::agent::agent_loop::AgentModel;
 use crate::error::{AppError, AppResult};
 use crate::llm::context_budget::{estimate_messages_tokens, estimate_text_tokens, BudgetThresholds};
 use crate::llm::prompt_builder::{self, MediaCapability};
+use crate::prompt::assembly::PromptContext;
 use crate::llm::provider::{ChatMessage, ChatProvider, ChatRequest};
 use crate::llm::stream_event::ContextCompactionKind;
 use crate::store::models::{ChatRole, ConversationNode};
@@ -148,11 +149,11 @@ pub async fn assemble_context(
     path: &[ConversationNode],
     force_summary: bool,
     recall_block: Option<&str>,
-    memory_enabled: bool,
+    prompt_context: &PromptContext,
     media_capability: MediaCapability,
 ) -> AppResult<ContextAssembly> {
     let mut messages =
-        prompt_builder::build_request_messages_with_capability(path, memory_enabled, media_capability);
+        prompt_builder::build_request_messages_with_capability(path, prompt_context, media_capability);
     // 召回块只进入本次请求的最新用户消息，节点与系统提示词保持不变。
     append_recall_to_latest_user(&mut messages, recall_block);
     let mut events = Vec::new();
@@ -688,7 +689,7 @@ mod tests {
             &path,
             false,
             None,
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
         .await
@@ -722,7 +723,7 @@ mod tests {
         let path = rounds_path(600, 200);
         // 系统提示词包含固定的记忆规则，按实际装配结果推算窗口，
         // 保证「触发摘要、但摘要后不再硬裁剪」的预算关系稳定。
-        let path_tokens = estimate_messages_tokens(&prompt_builder::build_request_messages(&path, true));
+        let path_tokens = estimate_messages_tokens(&prompt_builder::build_request_messages(&path, &PromptContext::from_memory_enabled(true)));
         let window = 4096 + path_tokens as i64;
         let assembly = assemble_context(
             &provider,
@@ -733,7 +734,7 @@ mod tests {
             &path,
             false,
             None,
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
         .await
@@ -785,7 +786,7 @@ mod tests {
             &path,
             false,
             None,
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
         .await
@@ -828,7 +829,7 @@ mod tests {
             &path,
             false,
             None,
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
             .await
@@ -842,7 +843,7 @@ mod tests {
             &path,
             false,
             None,
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
             .await
@@ -870,7 +871,7 @@ mod tests {
             &path,
             true,
             None,
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
         .await
@@ -914,7 +915,7 @@ mod tests {
             &path,
             false,
             None,
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
         .await
@@ -1010,7 +1011,7 @@ mod tests {
             &path,
             false,
             Some("【相关长期记忆】\n- 用户对花生过敏"),
-            true,
+            &PromptContext::from_memory_enabled(true),
             MediaCapability::FULL,
         )
         .await

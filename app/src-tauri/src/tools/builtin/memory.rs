@@ -15,12 +15,11 @@ use crate::prompt::section::{
     ORDER_TOOL_MEMORY_EXTRACTION, ORDER_TOOL_MEMORY_RECALL, ORDER_TOOL_MEMORY_SCHEDULE_LINK,
     ORDER_TOOL_MEMORY_USAGE, ORDER_TOOL_MEMORY_WRITING, PromptSection,
 };
+use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolDefinition, ToolOrigin,
+    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 use crate::tools::VisibleTools;
-
-pub const SERVER_ID: &str = "builtin-memory";
 
 /// 六个工具的定义。审批与收尾策略来自改造前散落在 `memory/mod.rs` 的分类函数：
 /// - 写类（add/update/delete）→ `stop_turn_on_success`
@@ -31,7 +30,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         .map(|info| {
             let tool_name = info.name.clone();
             let definition = ToolDefinition::new(
-                SERVER_ID,
+                crate::tools::definition::BuiltinProvider::Memory.server_id(),
                 &info.name,
                 &info.description,
                 info.parameters,
@@ -114,6 +113,22 @@ pub fn prompt_sections() -> Vec<PromptSection> {
 /// 单独暴露出来是因为它和上面 8 段互斥：有工具时不说「已停用」，没工具时不说用法。
 pub fn disabled_prompt() -> &'static str {
     persona::MEMORY_DISABLED_PROMPT
+}
+
+/// 统一执行入口：转交 `memory::builtin_mcp::execute`。
+pub fn execute_tool<'a>(
+    context: &'a mut BuiltinExecuteContext<'_>,
+    tool_name: &str,
+    arguments: serde_json::Value,
+) -> BuiltinExecuteFuture<'a> {
+    let memory = &context.state.memory;
+    let db = &context.state.db;
+    let memory_context = context.memory_context;
+    let tool_name = tool_name.to_string();
+    Box::pin(async move {
+        let text = builtin_mcp::execute(memory, db, memory_context, &tool_name, &arguments).await?;
+        Ok(ToolCallResult::success(text))
+    })
 }
 
 /// 该 provider 是否在给定可见工具集里出现。

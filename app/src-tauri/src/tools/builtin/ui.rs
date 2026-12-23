@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 
 use crate::prompt::section::PromptSection;
 use crate::store::models::MessageBlock;
+use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolDefinition, ToolOrigin,
+    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 
-pub const SERVER_ID: &str = "builtin-ui";
 pub const TOOL_SHOW_CARDS: &str = "show_cards";
 /// 向用户发送正文消息气泡；`intent` 为本轮聊天的整体行动意图。
 pub const TOOL_SEND_MESSAGE_TO_USER: &str = "send_message_to_user";
@@ -21,7 +21,7 @@ pub const TOOL_SEND_MESSAGE_TO_USER: &str = "send_message_to_user";
 pub fn tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition::new(
-            SERVER_ID,
+            crate::tools::definition::BuiltinProvider::Ui.server_id(),
             TOOL_SHOW_CARDS,
             "在主对话流中插入一张功能卡片（待办/日程卡片或记忆卡片），供用户直接查看与勾选。\
 由你先调用查询工具拿到真实 id，再把需要展示给用户的 id 列表传入 itemIds。",
@@ -57,7 +57,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         .with_approval(ToolApprovalSpec::SKIP)
         .with_search_hint("在对话流里插入待办、日程或记忆卡片"),
         ToolDefinition::new(
-            SERVER_ID,
+            crate::tools::definition::BuiltinProvider::Ui.server_id(),
             TOOL_SEND_MESSAGE_TO_USER,
             "发送消息给用户（向对话流发送一条正文气泡）。每次回复用户时请调用本工具发送正文；若需拆成多条气泡，可多次调用。intent 必须填写本轮聊天的整体行动意图。",
             json!({
@@ -87,8 +87,22 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
 
 /// UI 工具不贡献独立提示词段落：它们的用法已经写在 `TOOL_USAGE_PROMPT` 里，
 /// 且属于「跨工具行为约定」而非某个工具专属规则。本次重构不拆分那段文本。
-pub fn prompt_sections() -> [PromptSection; 0] {
-    []
+pub fn prompt_sections() -> Vec<PromptSection> {
+    Vec::new()
+}
+
+/// 统一执行入口：用上下文的当前时间，返回回执与待追加的消息块。
+pub fn execute_tool<'a>(
+    context: &'a mut BuiltinExecuteContext<'_>,
+    tool_name: &str,
+    arguments: Value,
+) -> BuiltinExecuteFuture<'a> {
+    let now_ms = context.now_ms;
+    let result = execute(tool_name, &arguments, now_ms);
+    Box::pin(async move {
+        let (reply, block) = result?;
+        Ok(ToolCallResult::success_with_block(reply, block))
+    })
 }
 
 /// 执行 UI 工具，返回「回填给模型的文本」与「要追加到助手消息里的块」。

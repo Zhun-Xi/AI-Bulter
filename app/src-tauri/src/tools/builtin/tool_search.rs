@@ -13,13 +13,13 @@ use serde_json::{Value, json};
 use crate::prompt::section::{
     ORDER_TOOL_DEFERRED_CATALOG, PromptSection,
 };
+use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolDefinition, ToolOrigin,
+    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 use crate::tools::registry::ToolRegistry;
 use crate::tools::VisibleTools;
 
-pub const SERVER_ID: &str = "builtin-tool-search";
 pub const TOOL_NAME: &str = "tool_search";
 /// 默认返回条数。
 pub const DEFAULT_LIMIT: usize = 5;
@@ -29,7 +29,7 @@ const MAX_LIMIT: usize = 20;
 pub fn tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition::new(
-            SERVER_ID,
+            crate::tools::definition::BuiltinProvider::ToolSearch.server_id(),
             TOOL_NAME,
             "加载按需工具的完整定义。按需工具默认只按名字出现在系统提示词里，\
 拿不到参数定义就无法调用；用本工具按关键词检索，命中后会给出完整 JSON Schema，\
@@ -294,6 +294,19 @@ pub fn should_expose(visible: &VisibleTools) -> bool {
     visible.has_deferred()
 }
 
+/// 统一执行入口：按参数检索并把命中项提升为本轮直接可见。
+pub fn execute_tool<'a>(
+    context: &'a mut BuiltinExecuteContext<'_>,
+    _tool_name: &str,
+    arguments: Value,
+) -> BuiltinExecuteFuture<'a> {
+    let result = execute(context.registry, &arguments);
+    Box::pin(async move {
+        let text = result?;
+        Ok(ToolCallResult::success(text))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,7 +336,7 @@ mod tests {
     fn definitions_are_skip_and_direct() {
         let definitions = tool_definitions();
         assert_eq!(definitions.len(), 1);
-        assert_eq!(definitions[0].model_name, "builtin-tool-search__tool_search");
+        assert_eq!(definitions[0].model_name, "builtin-tool_search__tool_search");
         assert_eq!(definitions[0].approval, ToolApprovalSpec::SKIP);
     }
 

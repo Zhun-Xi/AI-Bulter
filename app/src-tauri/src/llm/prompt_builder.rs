@@ -10,9 +10,8 @@
 use chrono::Local;
 
 use crate::memory::prompt::MEMORY_PROMPT_VERSION;
-use crate::prompt::assembly::{PromptInputs, render_system_prompt};
+use crate::prompt::assembly::{PromptContext, PromptInputs, render_system_prompt};
 use crate::store::models::{ChatRole, ConversationAttachment, ConversationNode};
-use crate::tools::VisibleTools;
 
 use super::provider::{ChatMessage, ChatMessageMedia};
 
@@ -22,31 +21,19 @@ pub const DEFAULT_PROMPT_VERSION: &str = MEMORY_PROMPT_VERSION;
 /// 身份与工具约定的权威定义在 `crate::prompt::persona`；这里重新导出以兼容既有引用。
 pub use crate::prompt::persona::{DEFAULT_SYSTEM_PROMPT, MEMORY_DISABLED_PROMPT, TOOL_USAGE_PROMPT};
 
-/// 拼接本次请求的系统提示词。
+/// 按可见工具集与外部 MCP 说明渲染系统提示词；供 `agent` 层在真实注册表下调用。
 ///
 /// 段落顺序与门控由 `crate::prompt::assembly` 决定；这里只提供日期并转交。
-/// `memory_enabled` 保留为参数是为了让调用方不必构造 `VisibleTools`，
-/// 内部按「记忆工具是否可见」等价映射。
-///
 /// 日期只精确到天：system 前缀逐分钟变化会击穿厂商的 prompt 前缀缓存。
-pub fn build_system_prompt(memory_enabled: bool) -> String {
-    let mut visible = VisibleTools::default();
-    if memory_enabled {
-        visible = visible.with_memory_tools();
-    }
-    render_system_prompt_for(&visible)
-}
-
-/// 按可见工具集渲染；供 `agent` 层在真实注册表下调用。
-pub fn render_system_prompt_for(visible: &VisibleTools) -> String {
+pub fn render_system_prompt_for(prompt_context: &PromptContext) -> String {
     let now = Local::now();
     let date = now.format("%Y-%m-%d").to_string();
     let weekday = weekday_zh(now.format("%A").to_string().as_str());
     render_system_prompt(&PromptInputs {
-        visible,
+        visible: &prompt_context.visible,
         date: &date,
         weekday,
-        mcp_instructions: &[],
+        mcp_instructions: &prompt_context.mcp_instructions,
     })
 }
 
@@ -66,7 +53,7 @@ fn weekday_zh(english: &str) -> &'static str {
 
 /// 无压缩装配入口：从活跃路径派生请求消息，首条固定为系统提示词。
 pub fn build_chat_messages(path_nodes: &[ConversationNode]) -> Vec<ChatMessage> {
-    build_request_messages(path_nodes, true)
+    build_request_messages(path_nodes, &PromptContext::from_memory_enabled(true))
 }
 
 /// 媒体能力：当前模型是否接受图片输入。
@@ -94,19 +81,19 @@ impl MediaCapability {
 /// - 内容为空的普通节点跳过（流式中的占位节点不进入请求）。
 pub fn build_request_messages(
     path_nodes: &[ConversationNode],
-    memory_enabled: bool,
+    prompt_context: &PromptContext,
 ) -> Vec<ChatMessage> {
-    build_request_messages_with_capability(path_nodes, memory_enabled, MediaCapability::FULL)
+    build_request_messages_with_capability(path_nodes, prompt_context, MediaCapability::FULL)
 }
 
 /// 带媒体能力的装配入口；模型不支持图片时文档内嵌图片降级为文本说明。
 pub fn build_request_messages_with_capability(
     path_nodes: &[ConversationNode],
-    memory_enabled: bool,
+    prompt_context: &PromptContext,
     capability: MediaCapability,
 ) -> Vec<ChatMessage> {
     let mut messages = Vec::with_capacity(path_nodes.len() + 1);
-    messages.push(system_message(memory_enabled));
+    messages.push(system_message(prompt_context));
 
     for node in path_nodes {
         if node.role == ChatRole::Assistant {
@@ -284,10 +271,10 @@ fn embedded_image_manifest(
     manifest
 }
 
-fn system_message(memory_enabled: bool) -> ChatMessage {
+fn system_message(prompt_context: &PromptContext) -> ChatMessage {
     ChatMessage {
         role: ChatRole::System,
-        content: Some(build_system_prompt(memory_enabled)),
+        content: Some(render_system_prompt_for(prompt_context)),
         media: Vec::new(),
         tool_calls: None,
         tool_call_id: None,
@@ -560,7 +547,7 @@ mod tests {
     /// 日期里的星期必须是中文：英文星期会让模型多做一层转换并出错。
     #[test]
     fn system_prompt_uses_chinese_weekday() {
-        let system = build_system_prompt(true);
+        let system = render_system_prompt_for(&PromptContext::from_memory_enabled(true));
         assert!(
             system.contains("周一")
                 || system.contains("周二")
@@ -594,7 +581,7 @@ mod tests {
 
     #[test]
     fn enabled_memory_prompt_contains_usage_rules_only() {
-        let system = build_system_prompt(true);
+        let system = render_system_prompt_for(&PromptContext::from_memory_enabled(true));
         assert!(system.contains("长期记忆使用规则"));
         assert!(system.contains("search_memory"));
         assert!(!system.contains(MEMORY_DISABLED_PROMPT));
@@ -603,7 +590,7 @@ mod tests {
 
     #[test]
     fn disabled_memory_prompt_contains_settings_hint_only() {
-        let system = build_system_prompt(false);
+        let system = render_system_prompt_for(&PromptContext::from_memory_enabled(false));
         assert!(system.contains("内置记忆库已停用"));
         assert!(system.contains("设置 → MCP"));
         assert!(!system.contains("长期记忆使用规则"));
@@ -626,7 +613,7 @@ mod tests {
     /// 任何增句、删句、改写、标点变化都会让本测试失败。
     #[test]
     fn enabled_prompt_equals_the_pre_refactor_concatenation() {
-        let system = build_system_prompt(true);
+        let system = render_system_prompt_for(&PromptContext::from_memory_enabled(true));
         let date_line = system
             .lines()
             .find(|line| line.starts_with("当前本地日期："))
@@ -645,7 +632,7 @@ mod tests {
     /// 记忆停用时的输出同样必须与改造前一致：身份 + 日期 + 工具约定 + 停用说明。
     #[test]
     fn disabled_prompt_equals_the_pre_refactor_concatenation() {
-        let system = build_system_prompt(false);
+        let system = render_system_prompt_for(&PromptContext::from_memory_enabled(false));
         let date_line = system
             .lines()
             .find(|line| line.starts_with("当前本地日期："))
@@ -657,6 +644,47 @@ mod tests {
         );
         assert_eq!(system, expected);
         assert!(!system.contains("【一、该记什么】"));
+    }
+
+    #[test]
+    fn prompt_context_with_mcp_instructions_appends_them() {
+        let context = PromptContext {
+            visible: crate::tools::VisibleTools::default().with_memory_tools(),
+            mcp_instructions: vec![crate::prompt::assembly::McpInstructions {
+                server_name: "remote".into(),
+                text: "服务器自述说明".into(),
+            }],
+        };
+        let system = render_system_prompt_for(&context);
+        assert!(system.contains("服务器自述说明"));
+    }
+
+    #[test]
+    fn deferred_tools_in_visible_context_render_catalog_section() {
+        let registry = crate::tools::ToolRegistry::new(vec![
+            crate::tools::builtin::tool_search::tool_definitions()
+                .into_iter()
+                .next()
+                .expect("tool_search 定义"),
+            crate::tools::ToolDefinition::new(
+                "github",
+                "create_issue",
+                "建 issue",
+                serde_json::json!({"type": "object"}),
+                crate::tools::ToolOrigin::Mcp,
+            )
+            .with_exposure(crate::tools::ToolExposure::Deferred),
+        ]);
+        let context = PromptContext {
+            visible: registry.visible_tools(),
+            mcp_instructions: Vec::new(),
+        };
+        let system = render_system_prompt_for(&context);
+        assert!(system.contains("按需工具"), "应出现按需工具目录段");
+        assert!(
+            system.contains("github__create_issue"),
+            "目录应列出按需工具名"
+        );
     }
 
     #[test]
@@ -694,7 +722,7 @@ mod tests {
             node("u1", ChatRole::User, "问"),
             node("a1", ChatRole::Assistant, "答"),
         ];
-        let messages = build_request_messages(&nodes, true);
+        let messages = build_request_messages(&nodes, &PromptContext::from_memory_enabled(true));
         assert_eq!(messages.len(), 3);
         assert!(messages[2].tool_calls.is_none());
         assert!(messages[2].tool_call_id.is_none());

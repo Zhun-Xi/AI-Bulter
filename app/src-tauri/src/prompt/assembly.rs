@@ -23,10 +23,36 @@ pub struct PromptInputs<'a> {
 }
 
 /// 一个 MCP 服务器贡献的 instructions。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpInstructions {
-    /// 服务器短名，用于段落名与归属标注。
+    /// 服务器命名空间（内部短名），用于段落名与归属标注。
     pub server_name: String,
     pub text: String,
+}
+
+/// 一次生成所需的提示词上下文：可见工具集 + 外部 MCP 自述说明。
+///
+/// 生产链路由 `agent` 层从本轮注册表与已连接服务器收集后传入；
+/// 测试与不关心工具细节的调用方可用 `from_memory_enabled` 走旧的二元语义。
+#[derive(Debug, Clone, Default)]
+pub struct PromptContext {
+    pub visible: VisibleTools,
+    pub mcp_instructions: Vec<McpInstructions>,
+}
+
+impl PromptContext {
+    /// 只按「记忆是否启用」构造：等价于假定六件记忆工具全在。
+    pub fn from_memory_enabled(memory_enabled: bool) -> Self {
+        let visible = if memory_enabled {
+            VisibleTools::default().with_memory_tools()
+        } else {
+            VisibleTools::default()
+        };
+        Self {
+            visible,
+            mcp_instructions: Vec::new(),
+        }
+    }
 }
 
 /// 拼接本次请求的 system 文本。
@@ -76,6 +102,14 @@ pub fn render_system_prompt(inputs: &PromptInputs<'_>) -> String {
 mod tests {
     use super::*;
     use crate::tools::{ToolDefinition, ToolOrigin, ToolRegistry};
+
+    #[test]
+    fn prompt_context_from_memory_enabled_toggles_memory_sections() {
+        let enabled = PromptContext::from_memory_enabled(true);
+        assert!(enabled.visible.has_provider(BuiltinProvider::Memory));
+        let disabled = PromptContext::from_memory_enabled(false);
+        assert!(!disabled.visible.has_provider(BuiltinProvider::Memory));
+    }
 
     fn memory_registry() -> ToolRegistry {
         ToolRegistry::new(vec![

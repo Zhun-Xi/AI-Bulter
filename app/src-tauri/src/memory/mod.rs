@@ -17,16 +17,3 @@ pub use service::{
     CreateMemoryInput, DeleteMemoryResult, EvidenceSearchHit, MemoryListQuery,
     MemorySearchOutcome, MemoryService, UpdateMemoryInput,
 };
-
-/// 内置记忆库的 MCP 服务器 id，与迁移预置条目保持一致。
-pub const BUILTIN_MEMORY_SERVER_ID: &str = "builtin-memory";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builtin_memory_server_id_matches_migration() {
-        assert_eq!(BUILTIN_MEMORY_SERVER_ID, "builtin-memory");
-    }
-}

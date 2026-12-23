@@ -426,8 +426,6 @@ export interface McpServerInput {
   name: string;
   transport: McpTransport;
   enabled?: boolean | null;
-  /** 外部服务器必填：1-32 位字母/数字/下划线/连字符。 */
-  serverName?: string | null;
   toolLoading?: McpToolLoading | null;
   toolTimeoutMs?: number | null;
   startupTimeoutMs?: number | null;

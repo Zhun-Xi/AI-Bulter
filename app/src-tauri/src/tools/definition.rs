@@ -26,35 +26,19 @@ pub enum BuiltinProvider {
 impl BuiltinProvider {
     /// `transport_json` 里的 `provider` 取值；与迁移预置条目一致。
     pub fn provider_str(self) -> &'static str {
-        match self {
-            BuiltinProvider::Memory => "memory",
-            BuiltinProvider::Schedule => "schedule",
-            BuiltinProvider::Ui => "ui",
-            BuiltinProvider::Echo => "echo",
-            BuiltinProvider::ToolSearch => "tool_search",
-        }
+        crate::tools::builtin::capability_of(self).provider_str
     }
 
-    /// 固定服务器 id；内置工具名以它为前缀（`builtin-memory__search_memory`）。
-    pub fn server_id(self) -> &'static str {
-        match self {
-            BuiltinProvider::Memory => "builtin-memory",
-            BuiltinProvider::Schedule => "builtin-schedule",
-            BuiltinProvider::Ui => "builtin-ui",
-            BuiltinProvider::Echo => "builtin-echo",
-            BuiltinProvider::ToolSearch => "builtin-tool-search",
-        }
+    /// 固定服务器 id（`builtin-<provider_str>`）；内置工具名以它为前缀。
+    pub fn server_id(self) -> String {
+        crate::tools::builtin::server_id_of(self.provider_str())
     }
 
     pub fn from_provider(provider: &str) -> Option<Self> {
-        match provider {
-            "memory" => Some(BuiltinProvider::Memory),
-            "schedule" => Some(BuiltinProvider::Schedule),
-            "ui" => Some(BuiltinProvider::Ui),
-            "echo" => Some(BuiltinProvider::Echo),
-            "tool_search" => Some(BuiltinProvider::ToolSearch),
-            _ => None,
-        }
+        crate::tools::builtin::BUILTIN_CAPABILITIES
+            .iter()
+            .find(|capability| capability.provider_str == provider)
+            .map(|capability| capability.provider)
     }
 
     /// 全部内置 provider；注册表与提示词装配按此顺序遍历，保证行为稳定。
@@ -71,10 +55,8 @@ impl BuiltinProvider {
     /// `ui` 与 `tool_search` 是产品形态本身，用户不该关掉；它们的暴露条件由
     /// `exposure` 与提示词段落门控决定，不走数据库开关。
     pub fn is_toggleable(self) -> bool {
-        matches!(
-            self,
-            BuiltinProvider::Memory | BuiltinProvider::Schedule | BuiltinProvider::Echo
-        )
+        crate::tools::builtin::capability_of(self).toggle_mode
+            == crate::tools::builtin::ToggleMode::Toggleable
     }
 }
 
@@ -294,6 +276,7 @@ mod tests {
         assert_eq!(BuiltinProvider::Schedule.server_id(), "builtin-schedule");
         assert_eq!(BuiltinProvider::Ui.server_id(), "builtin-ui");
         assert_eq!(BuiltinProvider::Echo.server_id(), "builtin-echo");
+        assert_eq!(BuiltinProvider::ToolSearch.server_id(), "builtin-tool_search");
         assert_eq!(BuiltinProvider::Memory.provider_str(), "memory");
         assert_eq!(
             BuiltinProvider::from_provider("memory"),

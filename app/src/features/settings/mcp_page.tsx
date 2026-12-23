@@ -402,7 +402,6 @@ function McpServerDialog({
   const [cwd, setCwd] = useState(
     initial?.transport.kind === "stdio" ? (initial.transport.cwd ?? "") : "",
   );
-  const [server_name, setServerName] = useState(initial?.serverName ?? "");
   const [tool_loading, setToolLoading] = useState<McpToolLoading>(
     initial?.toolLoading ?? "eager",
   );
@@ -419,13 +418,6 @@ function McpServerDialog({
     const errors: Record<string, string> = {};
     if (!name.trim()) {
       errors.name = "请填写服务器名称";
-    }
-    // 短名就是模型看到的工具名前缀，外部服务器必填。
-    const trimmed_server_name = server_name.trim();
-    if (!trimmed_server_name) {
-      errors.serverName = "请填写短名（工具名前缀）";
-    } else if (!/^[A-Za-z0-9_-]{1,32}$/.test(trimmed_server_name)) {
-      errors.serverName = "只能是 1-32 位字母、数字、下划线或连字符";
     }
     const tool_timeout_seconds = tool_timeout.trim() === "" ? null : Number(tool_timeout);
     if (tool_timeout_seconds !== null && (!Number.isFinite(tool_timeout_seconds) || tool_timeout_seconds <= 0)) {
@@ -483,7 +475,6 @@ function McpServerDialog({
       name: name.trim(),
       transport,
       enabled: initial?.enabled ?? true,
-      serverName: trimmed_server_name,
       toolLoading: tool_loading,
       toolTimeoutMs:
         tool_timeout_seconds === null ? null : Math.round(tool_timeout_seconds * 1000),
@@ -515,18 +506,6 @@ function McpServerDialog({
                 autoFocus={!is_narrow}
                 placeholder="例如：本地文件工具"
                 onChange={(event) => setName(event.target.value)}
-              />
-            </Field>
-
-            <Field
-              label="短名"
-              error={field_errors.serverName}
-              hint="模型的工具名前缀：mcp__<短名>__<工具名>。1-32 位字母/数字/下划线/连字符。"
-            >
-              <TextInput
-                value={server_name}
-                placeholder="例如 github"
-                onChange={(event) => setServerName(event.target.value)}
               />
             </Field>
 

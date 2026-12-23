@@ -6,20 +6,18 @@
 use serde_json::{Value, json};
 
 use crate::prompt::section::PromptSection;
+use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolDefinition, ToolOrigin,
+    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 
-pub const SERVER_ID: &str = "builtin-echo";
 pub const TOOL_NAME: &str = "echo";
-/// `transport_json` 里的 provider 取值。
-pub const PROVIDER: &str = "echo";
 
 /// 工具定义。
 pub fn tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition::new(
-            SERVER_ID,
+            crate::tools::definition::BuiltinProvider::Echo.server_id(),
             TOOL_NAME,
             "原样返回 text，用于联调工具调用链路",
             parameters(),
@@ -46,8 +44,21 @@ pub fn parameters() -> Value {
 }
 
 /// Echo 不贡献系统提示词段落。
-pub fn prompt_sections() -> [PromptSection; 0] {
-    []
+pub fn prompt_sections() -> Vec<PromptSection> {
+    Vec::new()
+}
+
+/// 统一执行入口：忽略上下文，按工具名与参数执行。
+pub fn execute_tool<'a>(
+    _context: &'a mut BuiltinExecuteContext<'_>,
+    tool_name: &str,
+    arguments: Value,
+) -> BuiltinExecuteFuture<'a> {
+    let result = execute(tool_name, &arguments);
+    Box::pin(async move {
+        let text = result?;
+        Ok(ToolCallResult::success(text))
+    })
 }
 
 /// 执行 Echo 工具。参数缺失或类型不符时返回可读错误，不 panic。

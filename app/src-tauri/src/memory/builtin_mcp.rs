@@ -15,7 +15,6 @@ use crate::memory::service::{
 use crate::memory::evidence::{EvidenceFileInput, EvidenceInput};
 use crate::store::db::Database;
 
-pub const PROVIDER: &str = "memory";
 
 pub const TOOL_SEARCH_MEMORY: &str = "search_memory";
 pub const TOOL_LIST_MEMORIES: &str = "list_memories";

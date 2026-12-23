@@ -108,8 +108,7 @@ pub async fn dispatch(
     }
 }
 
-/// 内置 provider 的分派。新增 provider 时这里的 `match` 会因穷尽性检查而编译失败，
-/// 强制补全——这是选枚举而非 trait object 的主要收益。
+/// 内置 provider 的分派：按登记表取该能力的统一执行入口，不再逐个 match。
 async fn execute_builtin(
     context: &DispatchContext<'_>,
     registry: &mut ToolRegistry,
@@ -118,43 +117,20 @@ async fn execute_builtin(
     arguments: Value,
     now_ms: i64,
 ) -> Result<ToolCallResult, String> {
-    match provider {
-        crate::tools::BuiltinProvider::Memory => {
-            let text = crate::memory::builtin_mcp::execute(
-                &context.state.memory,
-                &context.state.db,
-                context.memory_context,
-                &definition.tool_name,
-                &arguments,
-            )
-            .await?;
-            Ok(ToolCallResult::success(truncate_tool_result(text)))
-        }
-        crate::tools::BuiltinProvider::Schedule => {
-            let text = crate::schedule::builtin_mcp::execute(
-                &context.state.db,
-                &context.state.data_dir,
-                &definition.tool_name,
-                &arguments,
-            )?;
-            Ok(ToolCallResult::success(truncate_tool_result(text)))
-        }
-        crate::tools::BuiltinProvider::Ui => {
-            let (reply, block) = builtin::ui::execute(&definition.tool_name, &arguments, now_ms)?;
-            Ok(ToolCallResult::success_with_block(
-                truncate_tool_result(reply),
-                block,
-            ))
-        }
-        crate::tools::BuiltinProvider::Echo => {
-            let text = builtin::echo::execute(&definition.tool_name, &arguments)?;
-            Ok(ToolCallResult::success(truncate_tool_result(text)))
-        }
-        crate::tools::BuiltinProvider::ToolSearch => {
-            let text = builtin::tool_search::execute(registry, &arguments)?;
-            Ok(ToolCallResult::success(truncate_tool_result(text)))
-        }
-    }
+    let capability = builtin::capability_of(provider);
+    let mut execute_context = builtin::BuiltinExecuteContext {
+        state: context.state,
+        memory_context: context.memory_context,
+        registry,
+        now_ms,
+    };
+    let result = (capability.execute)(&mut execute_context, &definition.tool_name, arguments).await?;
+    Ok(ToolCallResult {
+        ok: result.ok,
+        content: truncate_tool_result(result.content),
+        is_error: result.is_error,
+        block: result.block,
+    })
 }
 
 /// 截断超长结果，避免一次工具输出吃掉整个上下文预算。
@@ -291,7 +267,7 @@ mod tests {
             memory_context: &memory_context(),
         };
         let definition = registry
-            .resolve("builtin-tool-search__tool_search")
+            .resolve("builtin-tool_search__tool_search")
             .expect("应存在")
             .clone();
         let result = dispatch(

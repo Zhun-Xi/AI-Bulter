@@ -12,12 +12,6 @@ use crate::error::{AppError, AppResult};
 use crate::store::mcp_store::McpServerRow;
 use crate::tools::BuiltinProvider;
 
-/// MCP 服务器名（模型可见工具名的命名空间）的合法字符与长度。
-///
-/// 抄 deepseek-harness 的 `SERVER_NAME_PATTERN`：它必须是稳定、可读、且能安全拼进
-/// `mcp__<server>__<tool>` 的短标识，因此不允许空格、点号与中文。
-pub const SERVER_NAME_PATTERN: &str = "^[A-Za-z0-9_-]{1,32}$";
-
 /// 工具加载策略。抄 deepseek-harness 的 `toolLoading`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolLoading {
@@ -108,9 +102,6 @@ pub struct McpServerInput {
     pub transport: McpTransport,
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// 工具名前缀；内置条目忽略该字段，外部服务器留空时由 id 兜底。
-    #[serde(default)]
-    pub server_name: Option<String>,
     #[serde(default)]
     pub tool_loading: Option<ToolLoading>,
     #[serde(default)]
@@ -202,24 +193,53 @@ impl McpServerRow {
     }
 }
 
-/// 校验服务器名：非空、字符集与长度合法。
+/// 内部短名的最大长度。
+pub const MAX_SERVER_NAME_LENGTH: usize = 32;
+
+/// 由显示名派生内部短名：小写化后只保留 ASCII 字母/数字/下划线/连字符，截到 32 位。
 ///
-/// 只在「不是内置条目」时调用；内置条目的命名空间由 `server_id` 固定给出。
-pub fn validate_server_name(server_name: &str) -> AppResult<String> {
-    let trimmed = server_name.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("MCP 服务器短名不能为空".into()));
-    }
-    let valid = trimmed.len() <= 32
-        && trimmed
+/// 显示名全是非法字符（如纯中文）时用 `server-<id 前 8 位>` 兜底；
+/// 与其它服务器的有效命名空间（`server_name` 缺省回退到 `id`）冲突时追加 `-2`、`-3`…
+///
+/// 只在新建外部服务器时调用；编辑时保留已落库的短名，改名不影响模型可见工具名与审批规则键。
+pub fn derive_server_name(
+    display_name: &str,
+    server_id: &str,
+    all_rows: &[McpServerRow],
+    existing_id: Option<&str>,
+) -> String {
+    let lowered = display_name.trim().to_lowercase();
+    let sanitized = crate::tools::naming::sanitize_tool_name(&lowered);
+    let base = if sanitized.chars().all(|character| character == '_' || character == '-') {
+        let id_prefix: String = server_id
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-');
-    if !valid {
-        return Err(AppError::InvalidInput(
-            "MCP 服务器短名只能包含字母、数字、下划线与连字符，且不超过 32 个字符".into(),
-        ));
+            .filter(|character| *character != '-')
+            .take(8)
+            .collect();
+        format!("server-{id_prefix}")
+    } else {
+        sanitized
+    };
+    let base: String = base.chars().take(MAX_SERVER_NAME_LENGTH).collect();
+    let taken: std::collections::HashSet<&str> = all_rows
+        .iter()
+        .filter(|row| Some(row.id.as_str()) != existing_id)
+        .map(|row| row.name_namespace())
+        .collect();
+    if !taken.contains(base.as_str()) {
+        return base;
     }
-    Ok(trimmed.to_string())
+    let mut index = 2;
+    loop {
+        let suffix = format!("-{index}");
+        let max_prefix = MAX_SERVER_NAME_LENGTH.saturating_sub(suffix.len());
+        let prefix: String = base.chars().take(max_prefix).collect();
+        let candidate = format!("{prefix}{suffix}");
+        if !taken.contains(candidate.as_str()) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 /// 校验传输配置本身，不涉及名称与数据库。
@@ -272,9 +292,10 @@ fn validate_timeouts(input: &McpServerInput) -> AppResult<()> {
     Ok(())
 }
 
-/// 校验保存请求：名称非空且唯一、短名合法且唯一、传输合法；内置条目只允许启停。
+/// 校验保存请求：名称非空且唯一、传输合法；内置条目只允许启停。
 ///
-/// `existing` 是同 id 的已有行，`all_rows` 用于名称与短名去重（会排除自身）。
+/// `existing` 是同 id 的已有行，`all_rows` 用于名称去重（会排除自身）。
+/// 内部短名不需要校验：它由后端从显示名派生，长度与字符集天然合法。
 pub fn validate_server_input(
     input: &McpServerInput,
     existing: Option<&McpServerRow>,
@@ -297,25 +318,6 @@ pub fn validate_server_input(
         )));
     }
 
-    if !input.transport.is_builtin() {
-        // 外部服务器必须有可读短名：它就是模型看到的工具名前缀。
-        let server_name = validate_server_name(
-            input
-                .server_name
-                .as_deref()
-                .unwrap_or_default(),
-        )?;
-        let duplicated_name = all_rows.iter().any(|row| {
-            Some(row.id.as_str()) != existing.map(|existing| existing.id.as_str())
-                && row.server_name.as_deref() == Some(server_name.as_str())
-        });
-        if duplicated_name {
-            return Err(AppError::InvalidInput(format!(
-                "MCP 服务器短名「{server_name}」已存在"
-            )));
-        }
-    }
-
     if let Some(existing) = existing
         && existing.is_builtin
     {
@@ -329,11 +331,6 @@ pub fn validate_server_input(
         if stored_transport != input.transport {
             return Err(AppError::InvalidInput(
                 "内置 MCP 服务器不允许修改传输方式".into(),
-            ));
-        }
-        if input.server_name.as_deref().is_some_and(|value| !value.trim().is_empty()) {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 服务器不允许设置短名".into(),
             ));
         }
         if input
@@ -385,7 +382,6 @@ mod tests {
             name: name.to_string(),
             transport,
             enabled: None,
-            server_name: None,
             tool_loading: None,
             tool_timeout_ms: None,
             startup_timeout_ms: None,
@@ -490,43 +486,50 @@ mod tests {
             url: "ftp://example.com/mcp".into(),
             headers: vec![],
         };
-        let mut request = input("远程服务器", transport);
-        request.server_name = Some("remote".into());
+        let request = input("远程服务器", transport);
         let err = validate_server_input(&request, None, &[]).expect_err("非法 url 应被拒绝");
         assert!(err.to_string().contains("http://"));
     }
 
     #[test]
-    fn external_server_requires_valid_server_name() {
-        let request = input("远程服务器", http_transport());
-        let err = validate_server_input(&request, None, &[]).expect_err("缺短名应被拒");
-        assert!(err.to_string().contains("短名"));
-
-        let mut bad = input("远程服务器", http_transport());
-        bad.server_name = Some("非法 名字".into());
-        assert!(validate_server_input(&bad, None, &[]).is_err());
-
-        let mut ok = input("远程服务器", http_transport());
-        ok.server_name = Some("my-server_1".into());
-        assert!(validate_server_input(&ok, None, &[]).is_ok());
+    fn derive_server_name_sanitizes_display_name() {
+        assert_eq!(
+            derive_server_name("GitHub Tools", "8f14e45f-ceea-467f-a8b1-9c1f0e5b2d3a", &[], None),
+            "github_tools"
+        );
+        assert_eq!(
+            derive_server_name("my-server_1", "id", &[], None),
+            "my-server_1"
+        );
+        assert_eq!(
+            derive_server_name("服务器", "8f14e45f-ceea-467f-a8b1-9c1f0e5b2d3a", &[], None),
+            "server-8f14e45f"
+        );
+        let long_name = "a".repeat(50);
+        let derived = derive_server_name(&long_name, "id", &[], None);
+        assert_eq!(derived.chars().count(), MAX_SERVER_NAME_LENGTH);
     }
 
     #[test]
-    fn duplicated_server_name_is_rejected() {
+    fn derive_server_name_resolves_collisions() {
         let mut existing = sample_row("srv-1", "已存在", false);
-        existing.server_name = Some("taken".into());
+        existing.server_name = Some("github".into());
         let rows = vec![existing];
 
-        let mut request = input("新服务器", http_transport());
-        request.server_name = Some("taken".into());
-        let err = validate_server_input(&request, None, &rows).expect_err("短名重复应被拒");
-        assert!(err.to_string().contains("taken"));
+        assert_eq!(
+            derive_server_name("github", "srv-2", &rows, None),
+            "github-2"
+        );
+        // 编辑自身时排除自己：保持原名。
+        assert_eq!(
+            derive_server_name("github", "srv-1", &rows, Some("srv-1")),
+            "github"
+        );
     }
 
     #[test]
     fn non_positive_timeouts_are_rejected() {
         let mut request = input("服务器", http_transport());
-        request.server_name = Some("srv".into());
         request.tool_timeout_ms = Some(0);
         assert!(validate_server_input(&request, None, &[]).is_err());
     }
@@ -534,8 +537,7 @@ mod tests {
     #[test]
     fn duplicated_name_is_rejected_but_self_is_excluded() {
         let rows = vec![sample_row("srv-1", "同名服务器", false)];
-        let mut request = input("同名服务器", http_transport());
-        request.server_name = Some("srv-1-name".into());
+        let request = input("同名服务器", http_transport());
         assert!(matches!(
             validate_server_input(&request, None, &rows),
             Err(AppError::InvalidInput(_))
@@ -543,7 +545,6 @@ mod tests {
 
         let mut update = input("同名服务器", http_transport());
         update.id = Some("srv-1".into());
-        update.server_name = Some("srv-1-name".into());
         assert!(validate_server_input(&update, Some(&rows[0]), &rows).is_ok());
     }
 
@@ -584,11 +585,6 @@ mod tests {
         let existing = sample_row("builtin-echo", "内置 Echo", true);
         let rows = vec![existing.clone()];
         let transport = parse_transport_json(&existing.transport_json).expect("解析失败");
-
-        let mut with_name = input("内置 Echo", transport.clone());
-        with_name.id = Some(existing.id.clone());
-        with_name.server_name = Some("echo".into());
-        assert!(validate_server_input(&with_name, Some(&existing), &rows).is_err());
 
         let mut with_timeout = input("内置 Echo", transport.clone());
         with_timeout.id = Some(existing.id.clone());

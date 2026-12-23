@@ -7,11 +7,10 @@
 
 use crate::prompt::section::PromptSection;
 use crate::schedule::builtin_mcp;
+use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolDefinition, ToolOrigin,
+    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
-
-pub const SERVER_ID: &str = "builtin-schedule";
 
 /// 六个工具的定义。审批与收尾策略来自改造前 `schedule/mod.rs` 的分类函数：
 /// - 写类（add/update/set_status/delete）→ `stop_turn_on_success`
@@ -22,7 +21,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         .map(|info| {
             let tool_name = info.name.clone();
             let definition = ToolDefinition::new(
-                SERVER_ID,
+                crate::tools::definition::BuiltinProvider::Schedule.server_id(),
                 &info.name,
                 &info.description,
                 info.parameters,
@@ -46,8 +45,23 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
 ///
 /// 返回空切片而不是省略函数：`builtin::prompt_sections()` 统一遍历所有 provider，
 /// 每个 provider 都必须回答「你有几段」，空答案也显式写出。
-pub fn prompt_sections() -> [PromptSection; 0] {
-    []
+pub fn prompt_sections() -> Vec<PromptSection> {
+    Vec::new()
+}
+
+/// 统一执行入口：转交 `schedule::builtin_mcp::execute`。
+pub fn execute_tool<'a>(
+    context: &'a mut BuiltinExecuteContext<'_>,
+    tool_name: &str,
+    arguments: serde_json::Value,
+) -> BuiltinExecuteFuture<'a> {
+    let db = &context.state.db;
+    let data_dir = &context.state.data_dir;
+    let result = builtin_mcp::execute(db, data_dir, tool_name, &arguments);
+    Box::pin(async move {
+        let text = result?;
+        Ok(ToolCallResult::success(text))
+    })
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ use tauri::State;
 use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::mcp::config::{
-    McpServerInput, McpServerTestResult, McpServerView, ToolLoading, transport_to_json,
-    validate_server_input,
+    McpServerInput, McpServerTestResult, McpServerView, ToolLoading, derive_server_name,
+    transport_to_json, validate_server_input,
 };
 use crate::session::now_millis;
 use crate::store::mcp_store::{self, McpServerRow};
@@ -47,17 +47,27 @@ pub fn save_mcp_server(
 
     let now = now_millis();
     let is_builtin = existing.as_ref().map(|row| row.is_builtin).unwrap_or(false);
+    let server_id = existing
+        .as_ref()
+        .map(|row| row.id.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let server_name = if is_builtin {
         // 内置条目的命名空间由 server_id 固定给出，不写短名。
         None
+    } else if let Some(existing) = existing.as_ref() {
+        // 编辑时保留已落库的短名（含旧数据的 None，继续按 id 回退），
+        // 改名不影响模型可见工具名与审批规则键。
+        existing.server_name.clone()
     } else {
-        Some(input.server_name.as_deref().map(str::trim).unwrap_or_default().to_string())
+        Some(derive_server_name(
+            input.name.trim(),
+            &server_id,
+            &all_rows,
+            None,
+        ))
     };
     let row = McpServerRow {
-        id: existing
-            .as_ref()
-            .map(|row| row.id.clone())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        id: server_id,
         name: input.name.trim().to_string(),
         transport_json: transport_to_json(&input.transport)?,
         enabled: input

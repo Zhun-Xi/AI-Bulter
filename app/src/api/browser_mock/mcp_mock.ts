@@ -85,6 +85,42 @@ function validateTransport(transport: McpTransport): void {
   }
 }
 
+/**
+ * 与后端 `derive_server_name` 一致：显示名小写化后只留字母/数字/下划线/连字符、≤32 位；
+ * 全是非法字符时用 `server-<id 前 8 位>` 兜底；与其它服务器的有效命名空间冲突时追加 `-2`、`-3`…
+ */
+function deriveServerName(
+  display_name: string,
+  server_id: string,
+  servers: McpServerView[],
+  existing_id: string | undefined,
+): string {
+  const sanitized = display_name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  const fallback_id = server_id.replace(/-/g, "").slice(0, 8);
+  const base =
+    /^[_-]*$/.test(sanitized) || sanitized === ""
+      ? `server-${fallback_id}`
+      : sanitized;
+  const trimmed = base.slice(0, 32);
+  const taken = new Set(
+    servers
+      .filter((server) => server.id !== existing_id)
+      .map((server) => server.serverName ?? server.id),
+  );
+  if (!taken.has(trimmed)) {
+    return trimmed;
+  }
+  let index = 2;
+  while (true) {
+    const suffix = `-${index}`;
+    const candidate = `${trimmed.slice(0, 32 - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+    index += 1;
+  }
+}
+
 function saveMcpServer(input: McpServerInput): McpServerView {
   const database = loadMockDatabase();
   const requested_id = input.id?.trim() || null;
@@ -102,25 +138,13 @@ function saveMcpServer(input: McpServerInput): McpServerView {
   validateTransport(input.transport);
 
   const is_builtin = existing?.isBuiltin ?? false;
-  // 短名就是模型看到的工具名前缀，外部服务器必填且唯一。
-  const server_name = is_builtin ? null : (input.serverName ?? "").trim();
-  if (!is_builtin) {
-    if (!server_name) {
-      throw createMockError("invalidInput", "MCP 服务器短名不能为空");
-    }
-    if (!/^[A-Za-z0-9_-]{1,32}$/.test(server_name)) {
-      throw createMockError(
-        "invalidInput",
-        "MCP 服务器短名只能包含字母、数字、下划线与连字符，且不超过 32 个字符",
-      );
-    }
-    const duplicated_name = database.mcp_servers.some(
-      (server) => server.id !== existing?.id && server.serverName === server_name,
-    );
-    if (duplicated_name) {
-      throw createMockError("invalidInput", `MCP 服务器短名「${server_name}」已存在`);
-    }
-  }
+  const server_id = existing?.id ?? generateId();
+  // 内部短名由显示名派生并此后固定；编辑时保留原值，改名不影响工具名。
+  const server_name = is_builtin
+    ? null
+    : existing
+      ? existing.serverName
+      : deriveServerName(name, server_id, database.mcp_servers, undefined);
 
   const duplicated = database.mcp_servers.some(
     (server) => server.id !== existing?.id && server.name.trim() === name,
@@ -140,7 +164,7 @@ function saveMcpServer(input: McpServerInput): McpServerView {
 
   const now = Date.now();
   const view: McpServerView = {
-    id: existing?.id ?? generateId(),
+    id: server_id,
     name,
     transport: input.transport,
     enabled: input.enabled ?? existing?.enabled ?? false,

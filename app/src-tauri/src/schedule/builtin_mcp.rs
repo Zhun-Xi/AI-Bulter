@@ -14,7 +14,6 @@ use crate::schedule::{
 };
 use crate::store::db::Database;
 
-pub const PROVIDER: &str = "schedule";
 
 pub const TOOL_SEARCH_SCHEDULES: &str = "search_schedules";
 pub const TOOL_LIST_SCHEDULE_OCCURRENCES: &str = "list_schedule_occurrences";

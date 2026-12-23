@@ -1,8 +1,9 @@
 //! 外部 MCP 工具桥接：把 `list_tools` 的结果转成注册表元素。
 //!
 //! 命名抄 ZCode `toMcpToolName` 与 deepseek-harness 的命名契约：
-//! `mcp__<server_name>__<tool>`，其中 `server_name` 是用户填写的短名（`^[A-Za-z0-9_-]{1,32}$`）。
-//! 这样模型看到的工具名可读、可检索，且与 server 的 uuid 解耦。
+//! `mcp__<server_name>__<tool>`，其中 `server_name` 由后端在新建时从显示名自动派生
+//! （合法字符、≤32 位、唯一、此后不变），用户不必填写。这样模型看到的工具名可读、可检索，
+//! 且与 server 的 uuid 解耦。
 //!
 //! `tool_loading` 决定 `exposure`：`on-demand` 服务器注册为 `Deferred`，
 //! 由 `tool_search` 按需提升（抄 DSH 的 `McpToolLoader`）。

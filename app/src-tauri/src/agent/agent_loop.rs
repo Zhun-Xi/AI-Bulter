@@ -497,11 +497,12 @@ async fn drive_agent_with_process(
         .map(|node| node.id.clone())
         .unwrap_or_default();
     let memory_context = build_memory_turn_context(conversation_id, &context);
-    // 记忆提示词走「本轮可见工具集」判定，与工具清单永远一致：
-    // 工具没暴露（停用/隐藏）时提示词不会承诺记忆能力。
-    let memory_enabled = registry
-        .visible_tools()
-        .has_provider(crate::tools::BuiltinProvider::Memory);
+    // 提示词段落门控与工具清单永远一致：传入本轮真实的可见工具集
+    // （记忆启用/停用、按需工具目录都据此决定），并附带已连接 MCP 服务器的自述说明。
+    let prompt_context = crate::prompt::PromptContext {
+        visible: registry.visible_tools(),
+        mcp_instructions: crate::agent::tool_assembly::collect_mcp_instructions(state).await,
+    };
     let recall_block = load_recall_block(state, &memory_context).await;
     // 媒体能力在一次运行内不变：先算好，避免每轮装配都查库。
     let media_capability = if model.allows_image {
@@ -518,7 +519,7 @@ async fn drive_agent_with_process(
         &context,
         false,
         recall_block.as_deref(),
-        memory_enabled,
+        &prompt_context,
         media_capability,
     )
     .await
@@ -602,7 +603,7 @@ async fn drive_agent_with_process(
                         &context,
                         true,
                         recall_block.as_deref(),
-                        memory_enabled,
+                        &prompt_context,
                         media_capability,
                     )
                     .await
@@ -751,7 +752,7 @@ fn resolve_round_overall_intent(
         .iter()
         .rev()
         .filter(|view| {
-            view.server_id == crate::tools::builtin::ui::SERVER_ID
+            view.server_id == crate::tools::definition::BuiltinProvider::Ui.server_id()
                 && view.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER
         })
         .find_map(|view| {
@@ -832,7 +833,7 @@ fn emit_final_overall_intent_summary(
             tool_calling: Some(ProcessToolCallDetail {
                 tool_call_id: None,
                 name: "assistant_text".to_string(),
-                server_id: Some(crate::tools::builtin::ui::SERVER_ID.to_string()),
+                server_id: Some(crate::tools::definition::BuiltinProvider::Ui.server_id()),
                 intent: Some(final_intent),
                 args: None,
                 result: None,
@@ -1283,7 +1284,7 @@ fn emit_assistant_text_chunk(
                 tool_calling: Some(ProcessToolCallDetail {
                     tool_call_id: None,
                     name: "assistant_text".to_string(),
-                    server_id: Some(crate::tools::builtin::ui::SERVER_ID.to_string()),
+                    server_id: Some(crate::tools::definition::BuiltinProvider::Ui.server_id()),
                     intent: explicit_intent,
                     args: None,
                     result: None,
@@ -1954,7 +1955,7 @@ mod tests {
 
     fn memory_tool_definition(tool_name: &str) -> ToolDefinition {
         let definition = ToolDefinition::new(
-            crate::memory::BUILTIN_MEMORY_SERVER_ID,
+            crate::tools::definition::BuiltinProvider::Memory.server_id(),
             tool_name,
             "",
             json!({ "type": "object" }),
@@ -3841,7 +3842,7 @@ mod tests {
 
         let provider = ScriptedRecordingProvider::new(vec![
             named_tool_round(
-                "builtin-tool-search__tool_search",
+                "builtin-tool_search__tool_search",
                 "call_search",
                 r#"{"query":"select:github__create_issue"}"#,
             ),
@@ -3893,12 +3894,21 @@ mod tests {
             !first_round.contains(&"github__create_issue".to_string()),
             "首轮不应声明按需工具：{first_round:?}"
         );
-        assert!(first_round.contains(&"builtin-tool-search__tool_search".to_string()));
+        assert!(first_round.contains(&"builtin-tool_search__tool_search".to_string()));
 
         let second_round = tool_names(&requests[1]);
         assert!(
             second_round.contains(&"github__create_issue".to_string()),
             "提升后下一轮必须声明目标工具：{second_round:?}"
         );
+
+        // 真实注册表的 VisibleTools 传进提示词：按需工具目录段必须出现并列出待加载工具。
+        let system = requests[0]
+            .messages
+            .first()
+            .and_then(|message| message.content.as_deref())
+            .expect("应有系统提示词");
+        assert!(system.contains("按需工具"), "系统提示词应含按需工具目录段");
+        assert!(system.contains("github__create_issue"));
     }
 }

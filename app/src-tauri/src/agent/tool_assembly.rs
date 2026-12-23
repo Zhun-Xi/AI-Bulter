@@ -7,6 +7,7 @@
 
 use crate::AppState;
 use crate::mcp::config::{ToolLoading, parse_transport_json};
+use crate::prompt::McpInstructions;
 use crate::store::mcp_store::{self, McpServerRow};
 use crate::tools::ToolRegistry;
 use crate::tools::builtin;
@@ -42,7 +43,7 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
             }
         };
 
-        // 内置条目：按 provider 取进程内定义，不建立连接。
+        // 内置条目：记录已启用的可开关 provider，不建立连接。
         if let Some(provider) = transport.builtin_provider() {
             if provider.is_toggleable() && !enabled_builtin.contains(&provider) {
                 enabled_builtin.push(provider);
@@ -63,15 +64,16 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
         }
     }
 
-    for provider in enabled_builtin {
-        definitions.extend(definitions_of(provider));
+    // 内置能力按统一登记表装载：AlwaysOn 无条件加入，Toggleable 按启用行加入。
+    for capability in builtin::BUILTIN_CAPABILITIES {
+        let should_load = match capability.toggle_mode {
+            builtin::ToggleMode::AlwaysOn => true,
+            builtin::ToggleMode::Toggleable => enabled_builtin.contains(&capability.provider),
+        };
+        if should_load {
+            definitions.extend((capability.tool_definitions)());
+        }
     }
-
-    // UI 与工具检索是产品形态本身，无条件暴露：
-    // - ui 工具让回复能分条、能出卡片；
-    // - tool_search 只在存在按需工具时才有意义，但定义恒在（其曝光由下面的步骤决定）。
-    definitions.extend(builtin::ui::tool_definitions());
-    definitions.extend(builtin::tool_search::tool_definitions());
 
     let mut registry = ToolRegistry::new(definitions);
 
@@ -86,20 +88,43 @@ pub async fn build_tool_registry(state: &AppState) -> ToolRegistry {
     registry
 }
 
-/// 某个内置 provider 的全部工具定义。
-fn definitions_of(provider: BuiltinProvider) -> Vec<ToolDefinition> {
-    match provider {
-        BuiltinProvider::Memory => builtin::memory::tool_definitions(),
-        BuiltinProvider::Schedule => builtin::schedule::tool_definitions(),
-        BuiltinProvider::Ui => builtin::ui::tool_definitions(),
-        BuiltinProvider::Echo => builtin::echo::tool_definitions(),
-        BuiltinProvider::ToolSearch => builtin::tool_search::tool_definitions(),
-    }
-}
-
 /// 一个外部服务器的工具是否应按需加载。
 pub fn server_tool_loading(row: &McpServerRow) -> ToolLoading {
     row.tool_loading_value()
+}
+
+/// 收集已启用外部 MCP 服务器的自述说明，供提示词装配使用。
+///
+/// 只读内存连接缓存（`build_tool_registry` 已对本轮启用服务器拉过目录，连接还在）；
+/// 未连接或没有说明的服务器直接跳过，不触发额外连接，不阻塞本轮请求。
+pub async fn collect_mcp_instructions(state: &AppState) -> Vec<McpInstructions> {
+    let rows = match state
+        .db
+        .with_conn(|conn| mcp_store::list_mcp_server_rows(conn))
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(error = %err, "读取 MCP 服务器配置失败，本轮不带 MCP 说明");
+            return Vec::new();
+        }
+    };
+    let mut instructions = Vec::new();
+    for row in rows.iter().filter(|row| row.enabled) {
+        let transport = match parse_transport_json(&row.transport_json) {
+            Ok(transport) => transport,
+            Err(_) => continue,
+        };
+        if transport.is_builtin() {
+            continue;
+        }
+        if let Some(text) = state.mcp.instructions(&row.id).await {
+            instructions.push(McpInstructions {
+                server_name: row.name_namespace().to_string(),
+                text,
+            });
+        }
+    }
+    instructions
 }
 
 #[cfg(test)]
@@ -153,7 +178,7 @@ mod tests {
         assert!(registry.resolve("builtin-echo__echo").is_none());
         assert!(
             registry
-                .resolve("builtin-tool-search__tool_search")
+                .resolve("builtin-tool_search__tool_search")
                 .expect("定义仍应注册")
                 .exposure
                 .is_direct()
@@ -230,5 +255,13 @@ mod tests {
                 .into_iter()
                 .all(|definition| definition.origin != ToolOrigin::Mcp)
         );
+    }
+
+    #[tokio::test]
+    async fn collect_mcp_instructions_returns_empty_without_connections() {
+        let state = test_state();
+        // 无任何外部服务器连接：不应尝试建连，也不应产出说明。
+        let instructions = collect_mcp_instructions(&state).await;
+        assert!(instructions.is_empty());
     }
 }

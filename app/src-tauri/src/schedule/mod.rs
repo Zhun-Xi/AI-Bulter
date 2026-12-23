@@ -14,9 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 
-/// 内置日程 MCP 的服务器 id，与迁移预置条目保持一致。
-pub const BUILTIN_SCHEDULE_SERVER_ID: &str = "builtin-schedule";
-
 pub const MINUTE_MS: i64 = 60_000;
 pub const HOUR_MS: i64 = 60 * MINUTE_MS;
 pub const DAY_MS: i64 = 24 * HOUR_MS;
