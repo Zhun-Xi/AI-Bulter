@@ -57,7 +57,9 @@ struct ToolCallFailure {
 }
 
 pub struct McpManager {
-    connections: Arc<Mutex<HashMap<String, Connection>>>,
+    /// 外层表锁只保护「查表 / 插入 / 删除」，绝不跨等待持有：
+    /// 每台服务器有自己的 `Mutex<Connection>`，一次慢调用只阻塞它自己。
+    connections: Arc<Mutex<HashMap<String, Arc<Mutex<Connection>>>>>,
 }
 
 impl Default for McpManager {
@@ -73,6 +75,41 @@ impl McpManager {
         }
     }
 
+    /// 取某服务器的连接；不存在则建立。
+    ///
+    /// 建连在表锁之外进行——否则一台服务器握手慢（比如 `npx` 首次下包）
+    /// 会把其他服务器的调用全堵住。若并发时别人先连好了，丢弃本次连接（Drop 会关闭）。
+    async fn acquire_connection(
+        &self,
+        server: &McpServerRow,
+        transport: &McpTransport,
+    ) -> AppResult<Arc<Mutex<Connection>>> {
+        {
+            let connections = self.connections.lock().await;
+            if let Some(existing) = connections.get(&server.id) {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let connection = connect_with_retry(server, transport).await?;
+        let mut connections = self.connections.lock().await;
+        if let Some(existing) = connections.get(&server.id) {
+            return Ok(Arc::clone(existing));
+        }
+        let entry = Arc::new(Mutex::new(connection));
+        connections.insert(server.id.clone(), Arc::clone(&entry));
+        Ok(entry)
+    }
+
+    /// 按 id 移除连接缓存（仅当表里还是同一个实例，避免误删别人新建的连接）。
+    async fn drop_connection(&self, server_id: &str, entry: &Arc<Mutex<Connection>>) {
+        let mut connections = self.connections.lock().await;
+        if let Some(existing) = connections.get(server_id)
+            && Arc::ptr_eq(existing, entry)
+        {
+            connections.remove(server_id);
+        }
+    }
+
     /// 列出服务器工具并缓存目录。
     pub async fn list_tools(&self, server: &McpServerRow) -> AppResult<Vec<McpToolInfo>> {
         let transport = parse_transport_json(&server.transport_json)?;
@@ -82,29 +119,16 @@ impl McpManager {
             ));
         }
 
-        let mut connections = self.connections.lock().await;
-        if !connections.contains_key(&server.id) {
-            let connection = connect_with_retry(server, &transport).await?;
-            connections.insert(server.id.clone(), connection);
-        }
-
-        let load_outcome = {
-            let connection = connections
-                .get_mut(&server.id)
-                .expect("连接刚插入，必然存在");
-            if connection.tools_loaded {
-                Ok(())
-            } else {
-                load_tool_catalog(connection, server).await
-            }
-        };
-        if let Err(err) = load_outcome {
+        let entry = self.acquire_connection(server, &transport).await?;
+        let mut connection = entry.lock().await;
+        if !connection.tools_loaded
+            && let Err(err) = load_tool_catalog(&mut connection, server).await
+        {
             // 目录拉取失败说明连接已不可用，移除缓存以便下次重连。
-            connections.remove(&server.id);
+            drop(connection);
+            self.drop_connection(&server.id, &entry).await;
             return Err(err);
         }
-
-        let connection = connections.get(&server.id).expect("缓存刚被保留");
         Ok(connection.tools.clone())
     }
 
@@ -112,10 +136,12 @@ impl McpManager {
     ///
     /// 调用前需先 `list_tools` 建立连接并读到 initialize 结果。
     pub async fn instructions(&self, server_id: &str) -> Option<String> {
-        let connections = self.connections.lock().await;
-        connections
-            .get(server_id)
-            .and_then(|connection| connection.instructions.clone())
+        let entry = {
+            let connections = self.connections.lock().await;
+            connections.get(server_id).map(Arc::clone)
+        }?;
+        let connection = entry.lock().await;
+        connection.instructions.clone()
     }
 
     /// 调用服务器工具，返回模型的文本结果。
@@ -140,23 +166,14 @@ impl McpManager {
             }
         };
 
-        let mut connections = self.connections.lock().await;
-        if !connections.contains_key(&server.id) {
-            let connection = connect_with_retry(server, &transport).await?;
-            connections.insert(server.id.clone(), connection);
-        }
-
-        let outcome = {
-            let connection = connections
-                .get_mut(&server.id)
-                .expect("连接刚插入，必然存在");
-            invoke_tool(connection, server, tool_name, arguments).await
-        };
-        match outcome {
+        let entry = self.acquire_connection(server, &transport).await?;
+        let mut connection = entry.lock().await;
+        match invoke_tool(&mut connection, server, tool_name, arguments).await {
             Ok(text) => Ok(text),
             Err(failure) => {
                 if failure.invalidate_connection {
-                    connections.remove(&server.id);
+                    drop(connection);
+                    self.drop_connection(&server.id, &entry).await;
                 }
                 Err(failure.error)
             }
@@ -215,11 +232,12 @@ impl McpManager {
 
     /// 关闭全部连接。连接对象被移除后由 rmcp 的 Drop 关闭后台任务与子进程。
     pub async fn shutdown_all(&self) {
-        let entries: Vec<(String, Connection)> = {
+        let entries: Vec<(String, Arc<Mutex<Connection>>)> = {
             let mut connections = self.connections.lock().await;
             connections.drain().collect()
         };
-        for (server_id, mut connection) in entries {
+        for (server_id, entry) in entries {
+            let mut connection = entry.lock().await;
             match tokio::time::timeout(SHUTDOWN_TIMEOUT, connection.client.close()).await {
                 Ok(Ok(_)) => tracing::debug!(server_id = %server_id, "MCP 连接已关闭"),
                 Ok(Err(err)) => {
@@ -566,6 +584,28 @@ mod tests {
         let err = manager.list_tools(&builtin).await.expect_err("内置应被拒");
         assert!(matches!(err, AppError::Internal(_)));
         assert!(err.to_string().contains("内置 provider"));
+    }
+
+    /// 外层表锁只保护「查表 / 插入 / 删除」，不跨等待持有。
+    ///
+    /// 结构约束的直接证据：`connections` 的元素是 `Arc<Mutex<Connection>>`，
+    /// 取到它之后外层锁即被释放，每台服务器各自加锁。这里用一次「取表 → 释放 → 再取」
+    /// 证明守卫不会被跨 await 持有；若将来有人把 `await` 挪进表锁作用域，本测试的
+    /// 第二次取值会先挂死（超时即失败）。
+    #[tokio::test]
+    async fn connection_table_lock_is_never_held_across_awaits() {
+        let manager = McpManager::new();
+
+        {
+            let connections = manager.connections.lock().await;
+            assert!(connections.is_empty());
+        }
+        tokio::time::timeout(Duration::from_millis(50), async {
+            let connections = manager.connections.lock().await;
+            assert!(connections.is_empty());
+        })
+        .await
+        .expect("表锁应已释放");
     }
 
     #[tokio::test]

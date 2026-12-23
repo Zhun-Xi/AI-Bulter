@@ -31,6 +31,9 @@ pub fn classify_tool_behavior(definition: &ToolDefinition) -> (BehaviorType, Opt
         ToolOrigin::Builtin(BuiltinProvider::Schedule) => {
             (BehaviorType::ReadWrite, Some("calendar".to_string()))
         }
+        ToolOrigin::Builtin(BuiltinProvider::ToolSearch) => {
+            (BehaviorType::Connector, Some("search".to_string()))
+        }
         ToolOrigin::Builtin(_) => (BehaviorType::OtherTool, Some("wrench".to_string())),
         ToolOrigin::Mcp => (BehaviorType::Connector, Some("plug".to_string())),
     }

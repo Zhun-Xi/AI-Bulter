@@ -536,14 +536,6 @@ async fn drive_agent_with_process(
     let mut in_flight: Vec<ChatMessage> = Vec::new();
     let mut context_retry_used = false;
 
-    let tool_specs = registry.specs_with_intent();
-    let tools = if tool_specs.is_empty() {
-        None
-    } else {
-        Some(tool_specs)
-    };
-    let tool_choice = tools.as_ref().map(|_| "auto".to_string());
-
     let mut rounds = 0usize;
     loop {
         if cancel.is_cancelled() {
@@ -552,14 +544,23 @@ async fn drive_agent_with_process(
         }
         let mut request_messages = assembled.messages.clone();
         request_messages.extend(in_flight.iter().cloned());
+        // 每轮重新投影 tools 段：`tool_search` 会在上一轮把命中工具提升为 Direct，
+        // 只算一次的话提升永远不生效（模型拿到了 schema 却调不到）。
+        let tool_specs = registry.specs_with_intent();
+        let tools = if tool_specs.is_empty() {
+            None
+        } else {
+            Some(tool_specs)
+        };
+        let tool_choice = tools.as_ref().map(|_| "auto".to_string());
         let request = ChatRequest {
             model: model.model.clone(),
             messages: request_messages,
             temperature: model.temperature,
             max_tokens: model.max_tokens,
             stream: true,
-            tools: tools.clone(),
-            tool_choice: tool_choice.clone(),
+            tools,
+            tool_choice,
             reasoning: model.reasoning.clone(),
             extra_params: model.extra_params.clone(),
         };
@@ -3523,5 +3524,140 @@ mod tests {
             "最终回复应提取并保存自定义发送 intent"
         );
         assert!(!stored.content.contains("<intent>"));
+    }
+
+    /// 记录请求并按脚本回放的提供方：用来断言「每轮重新投影 tools 段」。
+    struct ScriptedRecordingProvider {
+        requests: Mutex<Vec<ChatRequest>>,
+        steps: Mutex<VecDeque<ScriptStep>>,
+    }
+
+    impl ScriptedRecordingProvider {
+        fn new(steps: Vec<ScriptStep>) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                steps: Mutex::new(steps.into()),
+            }
+        }
+    }
+
+    impl ChatProvider for ScriptedRecordingProvider {
+        fn provider_id(&self) -> &'static str {
+            "scripted-recording"
+        }
+
+        fn send_stream(
+            &self,
+            request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<ChatEventStream>> + Send + '_>> {
+            self.requests.lock().expect("请求锁中毒").push(request);
+            Box::pin(async move {
+                let step = self
+                    .steps
+                    .lock()
+                    .expect("脚本锁中毒")
+                    .pop_front()
+                    .expect("脚本已耗尽");
+                match step {
+                    ScriptStep::Error(err) => Err(err),
+                    ScriptStep::Events(events) => {
+                        Ok(Box::pin(stream::iter(events)) as ChatEventStream)
+                    }
+                }
+            })
+        }
+
+        fn send_once(
+            &self,
+            _request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<String>> + Send + '_>> {
+            Box::pin(async move { Ok(String::new()) })
+        }
+    }
+
+    fn named_tool_round(model_name: &str, id: &str, arguments_json: &str) -> ScriptStep {
+        ScriptStep::Events(vec![
+            Ok(ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some(id.to_string()),
+                name: Some(model_name.to_string()),
+                arguments_fragment: Some(arguments_json.to_string()),
+            }),
+            Ok(ProviderEvent::Completed {
+                finish_reason: Some("tool_calls".to_string()),
+            }),
+        ])
+    }
+
+    /// `tool_search` 的「加载即提升」必须对下一轮请求生效。
+    ///
+    /// 回归点：`tools` 曾在循环外只算一次，提升只改注册表内部状态，
+    /// 于是模型拿到 schema 却调不到——这个测试锁住「每轮重新投影」。
+    #[tokio::test]
+    async fn tool_search_promotion_reaches_the_next_rounds_tools_segment() {
+        let state = test_state();
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+
+        let provider = ScriptedRecordingProvider::new(vec![
+            named_tool_round(
+                "builtin-tool-search__tool_search",
+                "call_search",
+                r#"{"query":"select:github__create_issue"}"#,
+            ),
+            text_round("已经找到工具了"),
+        ]);
+
+        let mut definitions = crate::tools::builtin::tool_search::tool_definitions();
+        definitions.push(
+            ToolDefinition::new(
+                "github",
+                "create_issue",
+                "建 issue",
+                serde_json::json!({"type": "object", "properties": {}}),
+                ToolOrigin::Mcp,
+            )
+            .with_exposure(crate::tools::ToolExposure::Deferred),
+        );
+        let mut registry = ToolRegistry::new(definitions);
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &mut registry,
+        )
+        .await;
+        assert_eq!(outcome.status, NodeStatus::Complete, "{}", outcome.content);
+
+        let requests = provider.requests.lock().expect("请求锁中毒");
+        assert_eq!(requests.len(), 2, "应有两轮请求：检索工具 + 最终回答");
+
+        let tool_names = |request: &ChatRequest| -> Vec<String> {
+            request
+                .tools
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect()
+        };
+
+        let first_round = tool_names(&requests[0]);
+        assert!(
+            !first_round.contains(&"github__create_issue".to_string()),
+            "首轮不应声明按需工具：{first_round:?}"
+        );
+        assert!(first_round.contains(&"builtin-tool-search__tool_search".to_string()));
+
+        let second_round = tool_names(&requests[1]);
+        assert!(
+            second_round.contains(&"github__create_issue".to_string()),
+            "提升后下一轮必须声明目标工具：{second_round:?}"
+        );
     }
 }
