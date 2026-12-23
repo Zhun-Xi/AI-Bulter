@@ -646,6 +646,19 @@ async fn drive_agent_with_process(
                             .map(|definition| definition.stop_turn_on_success)
                             .unwrap_or(false)
                     });
+                let send_message_only = !tool_calls.is_empty()
+                    && tool_calls.iter().all(|call| {
+                        registry
+                            .resolve(&call.name)
+                            .map(|definition| {
+                                definition.origin
+                                    == ToolOrigin::Builtin(crate::tools::BuiltinProvider::Ui)
+                                    && crate::tools::builtin::ui::is_send_message_tool(
+                                        &definition.tool_name,
+                                    )
+                            })
+                            .unwrap_or(false)
+                    });
                 let content_is_empty = content.trim().is_empty();
                 if !bypass_only || !content_is_empty {
                     outcome.content = content.clone();
@@ -706,6 +719,17 @@ async fn drive_agent_with_process(
                             ToolCallStatus::Denied | ToolCallStatus::Error
                         )
                     });
+                let has_failed_call = outcome
+                    .tool_calls
+                    .iter()
+                    .filter(|view| round_ids.contains(view.id.as_str()))
+                    .any(|view| view.status == ToolCallStatus::Error);
+                // 仅调用 send_message_to_user 且全部成功时直接结束本轮，避免强制二次请求诱导模型吐出
+                // 「已回复。」「（本轮回复已发出，无需其他操作）」或重复正文。
+                if send_message_only && !has_failed_call {
+                    outcome.status = NodeStatus::Complete;
+                    break;
+                }
                 if bypass_only && !content_is_empty && !has_unsettled_call {
                     outcome.status = NodeStatus::Complete;
                     break;
@@ -726,7 +750,113 @@ async fn drive_agent_with_process(
         summarizer.cancel_now();
     }
     drain_thinking_summaries(&mut summary_rx, sink, &mut outcome.process_items);
+    if outcome.status == NodeStatus::Complete {
+        emit_final_overall_intent_summary(round_id, &mut outcome, sink);
+    }
     outcome
+}
+
+fn resolve_round_overall_intent(
+    tool_calls: &[ToolCallView],
+    process_items: &[SummaryItem],
+) -> Option<String> {
+    // 优先使用 send_message_to_user（兼容历史 send_bubble）显式提交的整体行动意图（取最后一次）。
+    if let Some(intent) = tool_calls
+        .iter()
+        .rev()
+        .filter(|view| {
+            view.server_id == crate::tools::builtin::ui::SERVER_ID
+                && crate::tools::builtin::ui::is_send_message_tool(&view.tool_name)
+        })
+        .find_map(|view| {
+            view.intent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    {
+        return Some(intent);
+    }
+    // 其次回退到防御性解析出的正文显式意图（不含默认兜底文案）。
+    process_items
+        .iter()
+        .rev()
+        .filter(|item| item.source == SummarySource::AssistantText)
+        .find_map(|item| {
+            item.intent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+}
+
+/// 最终摘要态使用不带「正在」进行时前缀的动宾短语（例如「正在回复用户的测试消息」→「回复用户的测试消息」）。
+fn normalize_final_intent(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("正在") {
+        let cleaned = rest.trim();
+        if cleaned.chars().count() >= 2 {
+            return cleaned.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// 在轮次正常结束时追加（或复用末尾已匹配的）本轮整体行动意图，作为摘要行最终状态。
+fn emit_final_overall_intent_summary(
+    round_id: &str,
+    outcome: &mut RunOutcome,
+    sink: &dyn AgentEventSink,
+) {
+    if outcome.content.trim().is_empty()
+        && outcome.blocks.is_empty()
+        && outcome.process_items.is_empty()
+    {
+        return;
+    }
+    let final_intent = resolve_round_overall_intent(&outcome.tool_calls, &outcome.process_items)
+        .map(|raw| normalize_final_intent(&raw))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "已完成回复".to_string());
+    let already_final = outcome.process_items.last().is_some_and(|item| {
+        item.source == SummarySource::AssistantText && item.text.trim() == final_intent
+    });
+    if already_final {
+        return;
+    }
+    let final_content = if outcome.content.trim().is_empty() {
+        join_text_blocks(&outcome.blocks)
+    } else {
+        outcome.content.clone()
+    };
+    let final_item = SummaryItem {
+        id: format!("sum_final_{round_id}"),
+        round_id: round_id.to_string(),
+        text: final_intent.clone(),
+        behavior: BehaviorType::OutputText,
+        intent: Some(final_intent.clone()),
+        icon: Some("message-circle".to_string()),
+        source: SummarySource::AssistantText,
+        detail: Some(SummaryItemDetail {
+            thinking: None,
+            thinking_nav: Vec::new(),
+            main_content: (!final_content.trim().is_empty()).then_some(final_content),
+            tool_calling: Some(ProcessToolCallDetail {
+                tool_call_id: None,
+                name: "assistant_text".to_string(),
+                server_id: Some(crate::tools::builtin::ui::SERVER_ID.to_string()),
+                intent: Some(final_intent),
+                args: None,
+                result: None,
+                status: Some(ProcessToolStatus::Success),
+                error_message: None,
+            }),
+        }),
+        created_at: now_millis(),
+    };
+    upsert_summary_item(final_item, sink, &mut outcome.process_items);
 }
 
 fn upsert_summary_item(
@@ -1145,15 +1275,19 @@ fn emit_assistant_text_chunk(
             created_at,
         });
         let summary_id = format!("sum_{}", uuid::Uuid::new_v4());
-        let intent_text = pending_text_intent.take().unwrap_or_else(|| {
-            fallback_tool_intent(None, crate::tools::builtin::ui::TOOL_SEND_BUBBLE)
+        let explicit_intent = pending_text_intent
+            .take()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let summary_text = explicit_intent.clone().unwrap_or_else(|| {
+            fallback_tool_intent(None, crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER)
         });
         let summary_item = SummaryItem {
             id: summary_id.clone(),
             round_id: round_id.to_string(),
-            text: intent_text.clone(),
+            text: summary_text,
             behavior: BehaviorType::OutputText,
-            intent: Some(intent_text.clone()),
+            intent: explicit_intent.clone(),
             icon: Some("message-circle".to_string()),
             source: SummarySource::AssistantText,
             detail: Some(SummaryItemDetail {
@@ -1164,7 +1298,7 @@ fn emit_assistant_text_chunk(
                     tool_call_id: None,
                     name: "assistant_text".to_string(),
                     server_id: Some(crate::tools::builtin::ui::SERVER_ID.to_string()),
-                    intent: Some(intent_text),
+                    intent: explicit_intent,
                     args: None,
                     result: None,
                     status: Some(ProcessToolStatus::Running),
@@ -1345,7 +1479,7 @@ async fn run_tool_stage(
         // 气泡工具的摘要按「助手正文」归类，其余工具按「工具调用」归类。
         let is_bubble = definition.as_ref().is_some_and(|definition| {
             definition.origin == ToolOrigin::Builtin(crate::tools::BuiltinProvider::Ui)
-                && definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_BUBBLE
+                && crate::tools::builtin::ui::is_send_message_tool(&definition.tool_name)
         });
         let summary_source = if is_bubble {
             SummarySource::AssistantText
@@ -3407,11 +3541,17 @@ mod tests {
                 Ok(ProviderEvent::ReasoningDelta(
                     "先查一下用户今天的待办安排，再决定怎么展示。".to_string(),
                 )),
-                Ok(ProviderEvent::TextDelta(
-                    "<intent>正在先跟你打个招呼</intent>\n稍等噢，我看看。".to_string(),
-                )),
                 Ok(ProviderEvent::ToolCallDelta {
                     index: 0,
+                    id: Some("call_msg_1".to_string()),
+                    name: Some("builtin-ui__send_message_to_user".to_string()),
+                    arguments_fragment: Some(
+                        r#"{"content":"稍等噢，我看看。","intent":"正在帮你查看今日待办并给出建议"}"#
+                            .to_string(),
+                    ),
+                }),
+                Ok(ProviderEvent::ToolCallDelta {
+                    index: 1,
                     id: Some("call_echo".to_string()),
                     name: Some(ECHO_MODEL_NAME.to_string()),
                     arguments_fragment: Some(
@@ -3436,7 +3576,7 @@ mod tests {
                     finish_reason: Some("tool_calls".to_string()),
                 }),
             ]),
-            text_round("<intent>正在为你整理待办建议</intent>\n我看你还挺忙的，要不先从这个简单的入手？"),
+            text_round("<意图>正在为你整理待办建议</意图>\n我看你还挺忙的，要不先从这个简单的入手？"),
         ]);
         let sink = RecordingSink::default();
         let cancel = state
@@ -3504,9 +3644,9 @@ mod tests {
                 .iter()
                 .any(|item| item.source == SummarySource::AssistantText
                     && item.behavior == BehaviorType::OutputText
-                    && item.text == "正在先跟你打个招呼"
-                    && item.intent.as_deref() == Some("正在先跟你打个招呼")),
-            "首条直接回复应提取并保存自定义发送 intent"
+                    && item.text == "正在帮你查看今日待办并给出建议"
+                    && item.intent.as_deref() == Some("正在帮你查看今日待办并给出建议")),
+            "send_message_to_user 工具应保存本轮整体行动意图"
         );
         assert!(
             stored
@@ -3521,9 +3661,124 @@ mod tests {
                         .and_then(|d| d.tool_calling.as_ref())
                         .and_then(|tc| tc.intent.as_deref())
                         == Some("正在为你整理待办建议")),
-            "最终回复应提取并保存自定义发送 intent"
+            "直接回复中残留的 <意图> 标签应被剥离并进入摘要"
         );
+        let final_summary = stored
+            .process_items
+            .last()
+            .expect("完成轮次应包含最终摘要状态项");
+        assert_eq!(final_summary.source, SummarySource::AssistantText);
+        assert_eq!(final_summary.text, "帮你查看今日待办并给出建议");
         assert!(!stored.content.contains("<intent>"));
+        assert!(!stored.content.contains("<意图>"));
+    }
+
+    #[tokio::test]
+    async fn final_overall_intent_is_appended_after_tool_calls() {
+        let state = test_state();
+        enable_echo(&state);
+        allow_echo(&state);
+        let (conversation_id, node) =
+            conversation_with_streaming_node_text(&state, "帮我打个招呼并测试 echo");
+        let provider = FakeProvider::new(vec![
+            ScriptStep::Events(vec![
+                Ok(ProviderEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_msg".to_string()),
+                    name: Some("builtin-ui__send_message_to_user".to_string()),
+                    arguments_fragment: Some(
+                        r#"{"content":"你好！我来帮你跑一下工具测试。","intent":"正在向你问好并执行回显测试"}"#
+                            .to_string(),
+                    ),
+                }),
+                Ok(ProviderEvent::ToolCallDelta {
+                    index: 1,
+                    id: Some("call_echo".to_string()),
+                    name: Some(ECHO_MODEL_NAME.to_string()),
+                    arguments_fragment: Some(
+                        r#"{"text":"hi","intent":"正在执行回显测试工具"}"#.to_string(),
+                    ),
+                }),
+                Ok(ProviderEvent::Completed {
+                    finish_reason: Some("tool_calls".to_string()),
+                }),
+            ]),
+            ScriptStep::Events(vec![Ok(ProviderEvent::Completed {
+                finish_reason: Some("stop".to_string()),
+            })]),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-final-intent", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-final-intent",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("流程应成功");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.content, "你好！我来帮你跑一下工具测试。");
+        let last = stored.process_items.last().expect("应有最终摘要项");
+        assert_eq!(last.source, SummarySource::AssistantText);
+        assert_eq!(last.behavior, BehaviorType::OutputText);
+        assert_eq!(last.text, "向你问好并执行回显测试");
+        assert_eq!(last.intent.as_deref(), Some("向你问好并执行回显测试"));
+    }
+
+    #[tokio::test]
+    async fn send_message_only_round_ends_without_second_llm_request() {
+        let state = test_state();
+        let (conversation_id, node) =
+            conversation_with_streaming_node_text(&state, "还有两个鸡腿呢，好爽");
+        // 只准备 1 轮响应：若主循环错误地发起二次请求会直接触发脚本耗尽/失败。
+        let provider = FakeProvider::new(vec![ScriptStep::Events(vec![
+            Ok(ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some("call_msg_only".to_string()),
+                name: Some("builtin-ui__send_message_to_user".to_string()),
+                arguments_fragment: Some(
+                    r#"{"content":"那更值了！","intent":"正在回应午饭还有两个鸡腿"}"#.to_string(),
+                ),
+            }),
+            Ok(ProviderEvent::Completed {
+                finish_reason: Some("tool_calls".to_string()),
+            }),
+        ])]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-msg-only", &conversation_id)
+            .expect("注册失败");
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-msg-only",
+            node,
+            cancel,
+            &sink,
+        ))
+        .await
+        .expect("仅调用 send_message_to_user 应直接成功结束");
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Complete);
+        assert_eq!(stored.blocks.len(), 1);
+        assert_eq!(stored.content, "那更值了！");
+        let last = stored.process_items.last().expect("应有最终摘要项");
+        assert_eq!(last.text, "回应午饭还有两个鸡腿");
+        assert_eq!(last.source, SummarySource::AssistantText);
     }
 
     /// 记录请求并按脚本回放的提供方：用来断言「每轮重新投影 tools 段」。

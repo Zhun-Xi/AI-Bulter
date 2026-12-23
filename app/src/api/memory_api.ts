@@ -3,6 +3,7 @@ import type {
   EvidenceCleanupItem,
   MemoryCategory,
   MemoryDetail,
+  MemoryEmbeddingSource,
   MemoryEmbeddingStatus,
   MemoryEvidencePolicy,
   MemoryEvidenceUsage,
@@ -13,6 +14,7 @@ import type {
   MemorySource,
   MemoryStats,
   MemoryStatus,
+  TestMemoryEmbeddingResult,
 } from "@/types/domain";
 
 /** 手动新建的结果：`created=false` 表示命中同哈希既有记忆，未新增行。 */
@@ -152,12 +154,42 @@ export function saveMemorySettings(
   });
 }
 
+export interface SaveMemoryEmbeddingConfigParams {
+  source: MemoryEmbeddingSource;
+  modelConfigId?: string | null;
+  model?: string | null;
+}
+
 export function getMemoryEmbeddingStatus(): Promise<MemoryEmbeddingStatus> {
   return invokeCommand<MemoryEmbeddingStatus>("get_memory_embedding_status");
 }
 
 export function loadMemoryEmbedding(): Promise<MemoryEmbeddingStatus> {
   return invokeCommand<MemoryEmbeddingStatus>("load_memory_embedding");
+}
+
+export function saveMemoryEmbeddingConfig(
+  params: SaveMemoryEmbeddingConfigParams,
+): Promise<MemoryEmbeddingStatus> {
+  return invokeCommand<MemoryEmbeddingStatus>("save_memory_embedding_config", {
+    source: params.source,
+    modelConfigId: normalizeOptionalText(params.modelConfigId),
+    model: normalizeOptionalText(params.model),
+  });
+}
+
+export function testMemoryEmbedding(
+  params: SaveMemoryEmbeddingConfigParams,
+): Promise<TestMemoryEmbeddingResult> {
+  return invokeCommand<TestMemoryEmbeddingResult>("test_memory_embedding", {
+    source: params.source,
+    modelConfigId: normalizeOptionalText(params.modelConfigId),
+    model: normalizeOptionalText(params.model),
+  });
+}
+
+export function rebuildMemoryEmbeddings(force = false): Promise<MemoryEmbeddingStatus> {
+  return invokeCommand<MemoryEmbeddingStatus>("rebuild_memory_embeddings", { force });
 }
 
 /**

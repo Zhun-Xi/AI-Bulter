@@ -181,17 +181,41 @@ export function AppearancePage() {
 
           <div className="flex items-center justify-between gap-3 pt-1">
             <div className="min-w-0 flex-1">
-              <p className="text-[13.5px] font-medium text-fg">本轮结束后立即隐藏摘要行</p>
+              <p className="text-[13.5px] font-medium text-fg">结束后常驻显示摘要行</p>
               <p className="text-[12px] text-muted">
-                关闭后若最后一条摘要仍在切换周期内，会等播放完后再隐藏并归档。
+                开启后，回复结束仍保留本轮整体行动意图，点击可查看过程。
+              </p>
+            </div>
+            <Switch
+              checked={draft.keepSummaryBarAfterRoundEnd}
+              onCheckedChange={(checked) =>
+                setDraft((prev) => ({ ...prev, keepSummaryBarAfterRoundEnd: checked }))
+              }
+              aria_label="结束后常驻显示摘要行"
+            />
+          </div>
+
+          <div
+            className={cn(
+              "flex items-center justify-between gap-3 pt-1",
+              draft.keepSummaryBarAfterRoundEnd && "opacity-50",
+            )}
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-[13.5px] font-medium text-fg">
+                未常驻时立即隐藏摘要行
+              </p>
+              <p className="text-[12px] text-muted">
+                仅在未开启「结束后常驻显示摘要行」时生效；关闭后若最后一条仍在切换周期内，会先播完动画再隐藏并归档。
               </p>
             </div>
             <Switch
               checked={draft.hideSummaryImmediatelyOnRoundEnd}
+              disabled={draft.keepSummaryBarAfterRoundEnd}
               onCheckedChange={(checked) =>
                 setDraft((prev) => ({ ...prev, hideSummaryImmediatelyOnRoundEnd: checked }))
               }
-              aria-label="本轮结束后立即隐藏摘要行"
+              aria_label="未常驻时立即隐藏摘要行"
             />
           </div>
 

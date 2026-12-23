@@ -165,6 +165,8 @@ export interface SheetProps extends Omit<ComponentProps<"div">, "onClick"> {
   animate_height?: boolean;
   /** 桌面端最大宽度类名；默认 `max-w-[460px]`。 */
   desktop_width_class?: string;
+  /** 打开时是否自动聚焦首个控件；自动弹出的引导工作表可设为 false 避免关闭键出现焦点框。 */
+  auto_focus?: boolean;
   children: ReactNode;
 }
 
@@ -184,6 +186,7 @@ export function Sheet({
   close_on_mask_click = true,
   animate_height = true,
   desktop_width_class = "max-w-[460px]",
+  auto_focus,
   className,
   children,
   ...props
@@ -229,7 +232,7 @@ export function Sheet({
   const height_anim_ref = useRef<Animation | null>(null);
   const last_height_ref = useRef<number | null>(null);
 
-  useFocusTrap(content_ref, is_open && !is_stacked_under, !is_narrow);
+  useFocusTrap(content_ref, is_open && !is_stacked_under, auto_focus ?? !is_narrow);
   useScrollLock(is_open && stack_level === 0);
 
   // 动态内容高度平滑过渡：使用 layout 高度（offsetHeight），不受堆叠 scale 影响，
@@ -353,6 +356,7 @@ export function Sheet({
          */}
         <div
           ref={content_ref}
+          tabIndex={-1}
           style={{
             transform: is_stacked_under
               ? `translate3d(0, ${stacked_offset_y}px, 0) scale(${stacked_scale})`
@@ -365,7 +369,7 @@ export function Sheet({
             transitionDelay: is_stacked_under ? "0ms" : "45ms",
           }}
           className={cn(
-            "relative flex max-h-full flex-col overflow-hidden bg-surface will-change-transform motion-reduce:transition-none",
+            "relative flex max-h-full flex-col overflow-hidden bg-surface outline-none will-change-transform motion-reduce:transition-none",
             is_narrow
               ? "rounded-t-[26px] shadow-[0_-1px_0_rgba(255,255,255,0.6),0_-12px_40px_-10px_rgba(16,24,40,0.22)]"
               : "rounded-[24px] shadow-[0_0_0_0.5px_rgba(16,24,40,0.08),0_24px_64px_-20px_rgba(16,24,40,0.28)]",

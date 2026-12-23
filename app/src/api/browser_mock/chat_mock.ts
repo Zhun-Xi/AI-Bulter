@@ -657,6 +657,38 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
     process_items,
     final_intent,
   );
+  if (result.status === "complete") {
+    const overall_intent =
+      process_items
+        .slice()
+        .reverse()
+        .find((item) => item.source === "assistant_text" && item.intent?.trim())
+        ?.intent?.trim() || "已完成回复";
+    const last_item = process_items[process_items.length - 1];
+    if (!(last_item && last_item.source === "assistant_text" && last_item.text.trim() === overall_intent)) {
+      const final_item: SummaryItem = {
+        id: `sum_final_${assistant_node_id}`,
+        roundId: assistant_node_id,
+        text: overall_intent,
+        behavior: "输出文本",
+        intent: overall_intent,
+        icon: "message-circle",
+        source: "assistant_text",
+        detail: {
+          mainContent: result.content || undefined,
+          toolCalling: {
+            name: "assistant_text",
+            serverId: "builtin-ui",
+            intent: overall_intent,
+            status: "success",
+          },
+        },
+        createdAt: Date.now(),
+      };
+      process_items.push(final_item);
+      emitEvent(channel, { type: "summaryItemAdded", item: final_item });
+    }
+  }
   patchNode(record, assistant_node_id, {
     content: result.content,
     status: result.status,

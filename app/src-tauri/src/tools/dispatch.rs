@@ -257,7 +257,7 @@ mod tests {
             memory_context: &memory_context(),
         };
         let definition = registry
-            .resolve("builtin-ui__send_bubble")
+            .resolve("builtin-ui__send_message_to_user")
             .expect("应存在")
             .clone();
         let result = dispatch(

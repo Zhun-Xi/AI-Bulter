@@ -76,12 +76,36 @@ export function describeCollapsedStatus(status: MemoryEmbeddingStatus | null): {
   if (!status) {
     return null;
   }
+  if (status.source === "remote") {
+    if (status.state === "failed") {
+      return { text: "在线记忆模型异常，前往模型配置检查", tone: "danger" };
+    }
+    if (status.rebuild.state === "running") {
+      return {
+        text: `记忆向量重建中（${status.rebuild.processed}/${status.rebuild.total}）`,
+        tone: "normal",
+      };
+    }
+    if (status.mismatchedMemoryCount > 0) {
+      return {
+        text: `记忆模型已切换，${status.mismatchedMemoryCount} 条记忆待重建向量`,
+        tone: "normal",
+      };
+    }
+    if (status.state === "ready" && status.model) {
+      return {
+        text: `记忆模型 · ${status.providerName ? `${status.providerName} · ` : ""}${status.model}`,
+        tone: "normal",
+      };
+    }
+    return { text: "在线记忆模型未配置，前往模型配置选择", tone: "normal" };
+  }
   if (status.state === "failed") {
-    return { text: "向量模型加载失败，展开可重试", tone: "danger" };
+    return { text: "记忆模型加载失败，展开查看", tone: "danger" };
   }
   if (status.state === "loading") {
     if (status.phase === "loading") {
-      return { text: "向量模型加载中…", tone: "normal" };
+      return { text: "记忆模型加载中…", tone: "normal" };
     }
     const { done, total } = progressBytes(status);
     const percent = progressPercent(status);
@@ -89,18 +113,22 @@ export function describeCollapsedStatus(status: MemoryEmbeddingStatus | null): {
       total > 0
         ? `${formatMegabytes(done)}MB / ${formatMegabytes(total)}MB（${percent}%）`
         : "正在获取模型信息…";
-    return { text: `向量模型下载中 ${detail}`, tone: "normal" };
+    return { text: `记忆模型下载中 ${detail}`, tone: "normal" };
   }
-  // 措辞与展开面板的状态徽标保持一致，避免折叠行说「已缓存」、
-  // 面板说「未加载」看起来互相矛盾。
+  if (status.mismatchedMemoryCount > 0) {
+    return {
+      text: `${status.mismatchedMemoryCount} 条记忆待重建向量`,
+      tone: "normal",
+    };
+  }
   if (status.state === "notLoaded" && status.cacheReady) {
-    return { text: "向量模型已缓存（未加载），展开可加载", tone: "normal" };
+    return { text: "本地记忆模型已缓存（未加载）", tone: "normal" };
   }
   if (status.state === "notLoaded") {
-    return { text: "向量模型尚未下载，展开可准备", tone: "normal" };
+    return { text: "本地记忆模型尚未下载", tone: "normal" };
   }
   if (status.state === "ready") {
-    return { text: "向量模型已就绪", tone: "normal" };
+    return { text: "本地记忆模型已就绪", tone: "normal" };
   }
   return null;
 }

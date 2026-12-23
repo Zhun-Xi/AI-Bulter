@@ -38,8 +38,13 @@ export interface ModelConfigDrawerProps {
   model_id: string;
   existing_setting: ModelSetting | undefined;
   existing_models: string[];
-  on_save: (previous_id: string, next_id: string, setting: ModelSetting) => void;
-  on_remove?: (model_id: string) => void;
+  on_save: (
+    previous_id: string,
+    next_id: string,
+    setting: ModelSetting,
+  ) => void | boolean | Promise<void | boolean>;
+  on_remove?: (model_id: string) => void | boolean | Promise<void | boolean>;
+  is_saving?: boolean;
 }
 
 /**
@@ -55,6 +60,7 @@ export function ModelConfigDrawer({
   existing_models,
   on_save,
   on_remove,
+  is_saving = false,
 }: ModelConfigDrawerProps) {
   const is_edit = model_id !== "";
   const [draft_id, setDraftId] = useState(model_id);
@@ -116,7 +122,10 @@ export function ModelConfigDrawer({
     setCustomLevelOpen(false);
   }
 
-  function handleSave(): void {
+  async function handleSave(): Promise<void> {
+    if (is_saving) {
+      return;
+    }
     const trimmed_id = draft_id.trim();
     if (!trimmed_id) {
       setError("请填写模型 ID");
@@ -149,8 +158,10 @@ export function ModelConfigDrawer({
       reasoningEffort: setting.supportsReasoning ? setting.reasoningEffort : null,
     };
     setError(null);
-    on_save(model_id, trimmed_id, next_setting);
-    onOpenChange(false);
+    const result = await on_save(model_id, trimmed_id, next_setting);
+    if (result !== false) {
+      onOpenChange(false);
+    }
   }
 
   const all_levels = Array.from(
@@ -167,8 +178,8 @@ export function ModelConfigDrawer({
       title={is_edit ? "配置模型" : "新增模型"}
       desktop_width_class="max-w-[520px]"
       header_actions={
-        <Button size="sm" variant="primary" onClick={handleSave}>
-          保存
+        <Button size="sm" variant="primary" disabled={is_saving} onClick={() => void handleSave()}>
+          {is_saving ? "保存中…" : "保存"}
         </Button>
       }
     >
@@ -369,10 +380,15 @@ export function ModelConfigDrawer({
           {is_edit && on_remove ? (
             <Button
               variant="danger"
+              disabled={is_saving}
               className="mt-1 self-start"
               onClick={() => {
-                on_remove(model_id);
-                onOpenChange(false);
+                void (async () => {
+                  const result = await on_remove(model_id);
+                  if (result !== false) {
+                    onOpenChange(false);
+                  }
+                })();
               }}
             >
               <Trash2 size={14} />

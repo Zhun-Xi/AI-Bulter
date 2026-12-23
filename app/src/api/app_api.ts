@@ -9,6 +9,7 @@ export const DEFAULT_CHAT_PROCESS_SETTINGS: ChatProcessSettings = {
   thinkingSummaryWindowMs: 6_000,
   minSummaryShowMs: 300,
   hideSummaryImmediatelyOnRoundEnd: true,
+  keepSummaryBarAfterRoundEnd: false,
 };
 
 export function getAppMeta(): Promise<AppMeta> {

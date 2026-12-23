@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { FileText, Layers, RefreshCw } from "lucide-react";
 import type {
   ConversationNode,
@@ -8,6 +8,7 @@ import type {
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { formatGenerationError } from "@/shared/lib/generation_error";
+import { useLongPress } from "@/shared/lib/use_long_press";
 import { Button } from "@/ui/primitives/button";
 import { MarkdownContent } from "@/ui/primitives/markdown_content";
 import { AnimatedBubble } from "./animated_bubble";
@@ -32,6 +33,8 @@ export interface MessageItemProps {
   is_round_pending?: boolean;
   /** 占位于底部操作栏同高度槽位的常驻行为摘要行；摘要退场销毁后再显示操作按钮。 */
   summary_bar_slot?: ReactNode;
+  /** 轮次结束后常驻显示的静态摘要行；展示在操作栏上方，不影响消息操作入口。 */
+  persistent_summary_bar?: ReactNode;
   /** 当前展开「…」菜单的消息 id；同一时刻只允许一条。 */
   open_actions_node_id: string | null;
   on_actions_open_change: (node_id: string | null) => void;
@@ -54,6 +57,7 @@ export function MessageItem({
   on_view_process,
   is_round_pending = false,
   summary_bar_slot = null,
+  persistent_summary_bar = null,
   open_actions_node_id,
   on_actions_open_change,
 }: MessageItemProps) {
@@ -61,13 +65,41 @@ export function MessageItem({
   const is_assistant = node.role === "assistant";
   const is_streaming = node.status === "streaming";
   const round_pending = is_assistant && (is_streaming || is_round_pending || Boolean(summary_bar_slot));
-  const [was_round_pending, setWasRoundPending] = useState(round_pending);
-  if (round_pending && !was_round_pending) {
-    setWasRoundPending(true);
-  }
-  const should_reveal_actions = is_assistant && !round_pending && was_round_pending;
   const has_reasoning = is_assistant && (node.reasoningContent ?? "").trim().length > 0;
   const has_error_message = node.status === "error" && Boolean(node.errorMessage);
+  const [menu_anchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
+
+  function openMenuAt(x: number, y: number): void {
+    setMenuAnchor({ x, y });
+    on_actions_open_change(node.id);
+  }
+
+  const long_press = useLongPress({
+    on_long_press: (point) => openMenuAt(point.x, point.y),
+  });
+
+  const bubble_menu_handlers = {
+    onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("button, a, input, textarea")) {
+        return;
+      }
+      long_press.onPointerDown(event);
+    },
+    onPointerMove: long_press.onPointerMove,
+    onPointerUp: long_press.onPointerUp,
+    onPointerCancel: long_press.onPointerCancel,
+    onPointerLeave: long_press.onPointerLeave,
+    onContextMenu: (event: MouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("button, a, input, textarea")) {
+        return;
+      }
+      event.preventDefault();
+      long_press.onPointerCancel();
+      openMenuAt(event.clientX, event.clientY);
+    },
+  };
 
   // 结构化块列表：优先使用多气泡/功能卡片块；旧节点或未分段流式节点回退为单气泡。
   const blocks: MessageBlock[] = is_assistant ? resolveAssistantBlocks(node) : [];
@@ -112,6 +144,7 @@ export function MessageItem({
             clip_radius="22px 22px 8px 22px"
             className="rounded-[22px] rounded-br-[8px] bg-bubble-user text-bubble-user-fg"
             inner_class_name="px-4 py-2.5 text-[15px] leading-[1.7]"
+            {...bubble_menu_handlers}
           >
             <p className="whitespace-pre-wrap break-words">{node.content}</p>
           </AnimatedBubble>
@@ -126,6 +159,7 @@ export function MessageItem({
                   clip_radius="20px"
                   className="rounded-card bg-surface text-fg shadow-card"
                   inner_class_name="px-4 py-3 text-[15px] leading-[1.7]"
+                  {...bubble_menu_handlers}
                 >
                   <MarkdownContent
                     content={block.content}
@@ -157,6 +191,7 @@ export function MessageItem({
                 align="start"
                 className="rounded-card bg-surface text-fg shadow-card"
                 inner_class_name="px-4 py-3 text-[15px] leading-[1.7]"
+                {...bubble_menu_handlers}
               >
                 {!has_visible_blocks && !has_error_message ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -202,6 +237,7 @@ export function MessageItem({
             align="start"
             className="rounded-card bg-surface/70 text-muted"
             inner_class_name="px-3 py-2 text-[15px] leading-[1.7]"
+            {...bubble_menu_handlers}
           >
             {has_content ? (
               <p className="whitespace-pre-wrap break-words">{node.content}</p>
@@ -246,32 +282,46 @@ export function MessageItem({
             className="h-[var(--summary-bar-height)] w-full touch:min-h-11"
           />
         ) : !hide_empty_streaming_card ? (
-          <div
-            className={cn(
-              "flex min-h-[var(--summary-bar-height)] touch:min-h-11 flex-wrap items-center gap-1.5",
-              is_user && "justify-end",
-            )}
-          >
-            {node.origin === "edited_copy" || node.origin === "copied" ? (
-              <MessageTag>基于旧内容生成</MessageTag>
-            ) : null}
-            {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
-            {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
-            {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
-
-            <BranchSwitcher node_id={node.id} disabled={is_generating} />
-            <MessageActions
-              node={node}
-              is_menu_open={open_actions_node_id === node.id}
-              on_menu_open_change={(open) => on_actions_open_change(open ? node.id : null)}
-              is_generating={is_generating}
-              model_selection={model_selection}
-              on_view_process={is_assistant ? on_view_process : undefined}
-              reveal_on_mount={should_reveal_actions}
-              always_visible={is_assistant}
-            />
-          </div>
+          persistent_summary_bar ? (
+            <div className="flex min-h-[var(--summary-bar-height)] w-full touch:min-h-11 items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">{persistent_summary_bar}</div>
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 empty:hidden">
+                {node.origin === "edited_copy" || node.origin === "copied" ? (
+                  <MessageTag>基于旧内容生成</MessageTag>
+                ) : null}
+                {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
+                {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
+                {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
+                <BranchSwitcher node_id={node.id} disabled={is_generating} />
+              </div>
+            </div>
+          ) : (
+            <div
+              className={cn(
+                "flex w-full flex-wrap items-center gap-1.5 empty:hidden",
+                is_user && "justify-end",
+              )}
+            >
+              {node.origin === "edited_copy" || node.origin === "copied" ? (
+                <MessageTag>基于旧内容生成</MessageTag>
+              ) : null}
+              {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
+              {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
+              {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
+              <BranchSwitcher node_id={node.id} disabled={is_generating} />
+            </div>
+          )
         ) : null}
+
+        <MessageActions
+          node={node}
+          is_menu_open={open_actions_node_id === node.id}
+          on_menu_open_change={(open) => on_actions_open_change(open ? node.id : null)}
+          anchor_point={menu_anchor}
+          is_generating={is_generating}
+          model_selection={model_selection}
+          on_view_process={is_assistant ? on_view_process : undefined}
+        />
       </div>
     </div>
   );

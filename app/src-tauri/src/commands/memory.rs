@@ -8,9 +8,10 @@ use tauri::State;
 use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::memory::models::{
-    EvidenceCleanupItem, MemoryCategory, MemoryDetail, MemoryEmbeddingStatus, MemoryEvidencePolicy,
-    MemoryListResult, MemoryRecord, MemorySearchHit, MemorySettings, MemorySource, MemoryStats,
-    MemoryStatus,
+    EvidenceCleanupItem, MemoryCategory, MemoryDetail, MemoryEmbeddingConfig,
+    MemoryEmbeddingSource, MemoryEmbeddingStatus, MemoryEvidencePolicy, MemoryListResult,
+    MemoryRecord, MemorySearchHit, MemorySettings, MemorySource, MemoryStats, MemoryStatus,
+    TestMemoryEmbeddingResult,
 };
 use crate::memory::service::{
     CreateMemoryInput, DeleteMemoryResult, MemoryListQuery, UpdateMemoryInput,
@@ -209,12 +210,12 @@ pub fn save_memory_settings(
 
 #[tauri::command]
 pub fn get_memory_embedding_status(state: State<'_, AppState>) -> MemoryEmbeddingStatus {
-    state.memory.embedding_status()
+    state.memory.embedding_status(&state.db)
 }
 
 #[tauri::command]
 pub async fn load_memory_embedding(state: State<'_, AppState>) -> AppResult<MemoryEmbeddingStatus> {
-    Ok(state.memory.load_embedding().await)
+    Ok(state.memory.load_embedding(&state.db).await)
 }
 
 /// 从压缩包或目录导入向量模型（离线场景：从电脑拷贝到手机）。
@@ -232,7 +233,61 @@ pub async fn import_memory_embedding(
             source.display()
         )));
     }
-    state.memory.import_embedding_model(source).await
+    state.memory.import_embedding_model(&state.db, source).await
+}
+
+/// 保存记忆词嵌入模型配置（本地内置或在线服务商）。
+#[tauri::command]
+pub fn save_memory_embedding_config(
+    state: State<'_, AppState>,
+    source: String,
+    model_config_id: Option<String>,
+    model: Option<String>,
+) -> AppResult<MemoryEmbeddingStatus> {
+    let parsed_source = MemoryEmbeddingSource::from_str(&source)
+        .ok_or_else(|| AppError::InvalidInput(format!("无效的记忆模型来源：{source}")))?;
+    state.memory.save_embedding_config(
+        &state.db,
+        MemoryEmbeddingConfig {
+            source: parsed_source,
+            model_config_id: normalize_optional(model_config_id),
+            model: normalize_optional(model),
+        },
+    )
+}
+
+/// 测试词嵌入模型连通性与向量维度。
+#[tauri::command]
+pub async fn test_memory_embedding(
+    state: State<'_, AppState>,
+    source: String,
+    model_config_id: Option<String>,
+    model: Option<String>,
+) -> AppResult<TestMemoryEmbeddingResult> {
+    let parsed_source = MemoryEmbeddingSource::from_str(&source)
+        .ok_or_else(|| AppError::InvalidInput(format!("无效的记忆模型来源：{source}")))?;
+    state
+        .memory
+        .test_embedding(
+            &state.db,
+            &state.secrets,
+            parsed_source,
+            normalize_optional(model_config_id),
+            normalize_optional(model),
+        )
+        .await
+}
+
+/// 用当前生效的词嵌入模型重建历史记忆向量。
+#[tauri::command]
+pub async fn rebuild_memory_embeddings(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> AppResult<MemoryEmbeddingStatus> {
+    state
+        .memory
+        .rebuild_embeddings(&state.db, force.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]

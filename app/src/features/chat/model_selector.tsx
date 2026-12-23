@@ -12,12 +12,17 @@ import type { ModelConfigView, ModelReasoningEffort, ModelSetting } from "@/type
 import { inferModelDefaults } from "@/api/model_config_api";
 import { cn } from "@/shared/lib/cn";
 import { readModelEffort } from "@/shared/lib/model_effort_preference";
+import { useLongPress } from "@/shared/lib/use_long_press";
 import {
   findHighestLevel,
   findReasoningLevelLabel,
   formatContextWindowLabel,
   normalizeModelSetting,
 } from "@/shared/lib/model_setting";
+import { useAppStore } from "@/stores/app_store";
+import { useModelConfigStore } from "@/stores/model_config_store";
+import { ModelConfigDrawer } from "@/features/settings/model_config_drawer";
+import { toInput } from "@/features/settings/new_provider_dialog";
 import { MarqueeText } from "@/ui/primitives/marquee_text";
 import { SegmentedControl } from "@/ui/primitives/segmented_control";
 import { Sheet } from "@/ui/primitives/sheet";
@@ -42,7 +47,11 @@ export interface ModelSelectorProps {
   /** 是否显示面板底部的思考深度分段按钮（默认 true）。 */
   show_reasoning?: boolean;
   /** 自定义触发器；传入时替换输入条默认触发按钮，仍复用同一套选择器弹层。 */
-  render_trigger?: (props: { open: boolean; on_click: () => void }) => ReactNode;
+  render_trigger?: (props: {
+    open: boolean;
+    on_click: () => void;
+    on_long_press: () => void;
+  }) => ReactNode;
   /** 紧凑形态（手机输入胶囊内）。 */
   compact?: boolean;
   /** 紧凑形态下是否已展开文字；非紧凑形态忽略。 */
@@ -235,6 +244,7 @@ export interface ModelPickerCardProps {
   config: ModelConfigView | null;
   model: string | null;
   on_click: () => void;
+  on_long_press?: () => void;
   aria_expanded?: boolean;
   aria_label?: string;
   empty_title?: string;
@@ -243,11 +253,12 @@ export interface ModelPickerCardProps {
   className?: string;
 }
 
-/** 全宽已选模型卡片（图 4 样式，无分栏，右侧为 `>` 箭头）。 */
+/** 全宽已选模型卡片（图 4 样式，无分栏，右侧为 `>` 箭头；支持长按唤起模型编辑抽屉）。 */
 export function ModelPickerCard({
   config,
   model,
   on_click,
+  on_long_press,
   aria_expanded,
   aria_label,
   empty_title = "未选择模型",
@@ -255,6 +266,12 @@ export function ModelPickerCard({
   is_loading = false,
   className,
 }: ModelPickerCardProps) {
+  const can_long_press = Boolean(config && model && on_long_press && !is_loading);
+  const long_press = useLongPress({
+    disabled: !can_long_press,
+    on_long_press: () => on_long_press?.(),
+  });
+
   return (
     <button
       type="button"
@@ -263,9 +280,20 @@ export function ModelPickerCard({
       aria-label={
         aria_label ?? (config && model ? `选择模型，当前：${config.name} ${model}` : empty_title)
       }
-      onClick={on_click}
+      onPointerDown={long_press.onPointerDown}
+      onPointerMove={long_press.onPointerMove}
+      onPointerUp={long_press.onPointerUp}
+      onPointerCancel={long_press.onPointerCancel}
+      onPointerLeave={long_press.onPointerLeave}
+      onContextMenu={long_press.onContextMenu}
+      onClick={() => {
+        if (long_press.consumeLongPressClick()) {
+          return;
+        }
+        on_click();
+      }}
       className={cn(
-        "flex w-full min-w-0 flex-col justify-between gap-2.5 rounded-[12px] bg-fg/[0.045] p-3 text-left",
+        "flex w-full min-w-0 select-none flex-col justify-between gap-2.5 rounded-[12px] bg-fg/[0.045] p-3 text-left",
         "transition-[background-color,transform] duration-[var(--duration-quick)] ease-[var(--ease-out)]",
         "hover:bg-fg/[0.075] active:bg-fg/[0.11] fine:active:scale-[0.99] motion-reduce:transition-none",
         className,
@@ -315,6 +343,19 @@ export function ModelSelector({
   const [is_provider_sheet_open, setProviderSheetOpen] = useState(false);
   /** 正在浏览的厂商；模型列表与思考深度区跟随这个厂商。 */
   const [browsing_config_id, setBrowsingConfigId] = useState<string | null>(null);
+  /** 长按模型卡片唤起的编辑抽屉目标。 */
+  const [editing_target, setEditingTarget] = useState<{
+    config_id: string;
+    model_id: string;
+  } | null>(null);
+
+  const is_saving_config = useModelConfigStore((state) => state.is_saving);
+  const save_config = useModelConfigStore((state) => state.save);
+  const pushToast = useAppStore((state) => state.pushToast);
+
+  const editing_config = editing_target
+    ? (configs.find((config) => config.id === editing_target.config_id) ?? null)
+    : null;
 
   const selected_config =
     configs.find((config) => config.id === selection.config_id) ??
@@ -476,6 +517,63 @@ export function ModelSelector({
     display_tier === 1 && Boolean(selected_config && selected_model);
   const show_effort_in_trigger = display_tier <= 2 && Boolean(effort_label);
 
+  async function handleSaveEditedModel(
+    config: ModelConfigView,
+    previous_id: string,
+    next_id: string,
+    next_setting: ModelSetting,
+  ): Promise<boolean> {
+    const models = config.models.map((item) => (item === previous_id ? next_id : item));
+    const model_settings = { ...config.modelSettings };
+    if (previous_id !== next_id) {
+      delete model_settings[previous_id];
+    }
+    model_settings[next_id] = next_setting;
+    const saved = await save_config({
+      ...toInput(config),
+      id: config.id,
+      models,
+      model: models[0] ?? "",
+      modelSettings: model_settings,
+    });
+    if (!saved) {
+      return false;
+    }
+    if (selection.config_id === config.id && selection.model === previous_id && previous_id !== next_id) {
+      on_selection_change({ ...selection, model: next_id });
+    }
+    pushToast(`已保存模型 ${next_id}`);
+    return true;
+  }
+
+  async function handleRemoveEditedModel(
+    config: ModelConfigView,
+    model_id: string,
+  ): Promise<boolean> {
+    const models = config.models.filter((item) => item !== model_id);
+    const model_settings = { ...config.modelSettings };
+    delete model_settings[model_id];
+    const saved = await save_config({
+      ...toInput(config),
+      id: config.id,
+      models,
+      model: config.model === model_id ? (models[0] ?? "") : config.model,
+      modelSettings: model_settings,
+    });
+    if (!saved) {
+      return false;
+    }
+    if (selection.config_id === config.id && selection.model === model_id) {
+      on_selection_change({
+        config_id: models.length > 0 ? config.id : null,
+        model: models[0] ?? null,
+        reasoning_effort: null,
+      });
+    }
+    pushToast(`已移除模型 ${model_id}`);
+    return true;
+  }
+
   return (
     <div
       ref={slot_ref}
@@ -485,7 +583,15 @@ export function ModelSelector({
       )}
     >
       {render_trigger ? (
-        render_trigger({ open, on_click: () => handleOpenChange(!open) })
+        render_trigger({
+          open,
+          on_click: () => handleOpenChange(!open),
+          on_long_press: () => {
+            if (selected_config && selected_model) {
+              setEditingTarget({ config_id: selected_config.id, model_id: selected_model });
+            }
+          },
+        })
       ) : (
         <>
           {/* 隐藏测量层：精确测量第 1 档与第 2 档的自然宽度，决定当前展示层级。 */}
@@ -630,44 +736,20 @@ export function ModelSelector({
                         const setting = findModelSetting(browsing_config, model);
 
                         return (
-                          <button
+                          <SelectableModelGridCard
                             key={model}
-                            ref={(el) => {
+                            card_ref={(el) => {
                               model_card_refs.current[model] = el;
                             }}
-                            type="button"
-                            role="radio"
-                            aria-checked={is_committed}
-                            onClick={() => handleSelectModel(browsing_config, model)}
-                            className={cn(
-                              "group flex min-w-0 flex-col justify-between gap-2.5 rounded-[12px] p-2.5 text-left",
-                              "transition-[background-color,color,scale,box-shadow] duration-[var(--duration-quick)] ease-[var(--ease-out)]",
-                              "active:scale-[0.97] motion-reduce:transition-none",
-                              is_committed
-                                ? "bg-accent text-accent-fg shadow-[0_2px_10px_-3px_color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
-                                : "bg-fg/[0.045] text-fg hover:bg-fg/[0.075] active:bg-fg/[0.11]",
-                              !setting.enabled && !is_committed && "opacity-55",
-                            )}
-                          >
-                            <ModelCardContent
-                              config={browsing_config}
-                              model={model}
-                              is_committed={is_committed}
-                              trailing={
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    "inline-flex size-[17px] shrink-0 items-center justify-center rounded-[5px] transition-colors",
-                                    is_committed
-                                      ? "bg-white/25 text-accent-fg"
-                                      : "border border-fg/18 bg-transparent",
-                                  )}
-                                >
-                                  {is_committed ? <Check size={11} strokeWidth={3} /> : null}
-                                </span>
-                              }
-                            />
-                          </button>
+                            config={browsing_config}
+                            model={model}
+                            is_committed={is_committed}
+                            enabled={setting.enabled}
+                            on_select={() => handleSelectModel(browsing_config, model)}
+                            on_long_press={() =>
+                              setEditingTarget({ config_id: browsing_config.id, model_id: model })
+                            }
+                          />
                         );
                       })}
                     </div>
@@ -813,7 +895,105 @@ export function ModelSelector({
           ) : null}
         </div>
       </Sheet>
+      {/* 三级堆叠 Sheet：长按模型卡片直接编辑该模型 */}
+      <ModelConfigDrawer
+        open={editing_config !== null && editing_target !== null}
+        onOpenChange={(next_open) => {
+          if (!next_open) {
+            setEditingTarget(null);
+          }
+        }}
+        model_id={editing_target?.model_id ?? ""}
+        existing_setting={
+          editing_config && editing_target
+            ? editing_config.modelSettings[editing_target.model_id]
+            : undefined
+        }
+        existing_models={editing_config?.models ?? []}
+        is_saving={is_saving_config}
+        on_save={(previous_id, next_id, next_setting) => {
+          if (!editing_config) {
+            return false;
+          }
+          return handleSaveEditedModel(editing_config, previous_id, next_id, next_setting);
+        }}
+        on_remove={(model_id) => {
+          if (!editing_config) {
+            return false;
+          }
+          return handleRemoveEditedModel(editing_config, model_id);
+        }}
+      />
     </div>
+  );
+}
+
+function SelectableModelGridCard({
+  card_ref,
+  config,
+  model,
+  is_committed,
+  enabled,
+  on_select,
+  on_long_press,
+}: {
+  card_ref: (el: HTMLButtonElement | null) => void;
+  config: ModelConfigView;
+  model: string;
+  is_committed: boolean;
+  enabled: boolean;
+  on_select: () => void;
+  on_long_press: () => void;
+}) {
+  const long_press = useLongPress({ on_long_press });
+
+  return (
+    <button
+      ref={card_ref}
+      type="button"
+      role="radio"
+      aria-checked={is_committed}
+      onPointerDown={long_press.onPointerDown}
+      onPointerMove={long_press.onPointerMove}
+      onPointerUp={long_press.onPointerUp}
+      onPointerCancel={long_press.onPointerCancel}
+      onPointerLeave={long_press.onPointerLeave}
+      onContextMenu={long_press.onContextMenu}
+      onClick={() => {
+        if (long_press.consumeLongPressClick()) {
+          return;
+        }
+        on_select();
+      }}
+      className={cn(
+        "group flex min-w-0 select-none flex-col justify-between gap-2.5 rounded-[12px] p-2.5 text-left",
+        "transition-[background-color,color,scale,box-shadow] duration-[var(--duration-quick)] ease-[var(--ease-out)]",
+        "active:scale-[0.97] motion-reduce:transition-none",
+        is_committed
+          ? "bg-accent text-accent-fg shadow-[0_2px_10px_-3px_color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
+          : "bg-fg/[0.045] text-fg hover:bg-fg/[0.075] active:bg-fg/[0.11]",
+        !enabled && !is_committed && "opacity-55",
+      )}
+    >
+      <ModelCardContent
+        config={config}
+        model={model}
+        is_committed={is_committed}
+        trailing={
+          <span
+            aria-hidden="true"
+            className={cn(
+              "inline-flex size-[17px] shrink-0 items-center justify-center rounded-[5px] transition-colors",
+              is_committed
+                ? "bg-white/25 text-accent-fg"
+                : "border border-fg/18 bg-transparent",
+            )}
+          >
+            {is_committed ? <Check size={11} strokeWidth={3} /> : null}
+          </span>
+        }
+      />
+    </button>
   );
 }
 

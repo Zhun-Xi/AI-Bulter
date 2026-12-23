@@ -1,4 +1,4 @@
-//! 内置 UI provider：`show_cards` / `send_bubble` 两个交互工具。
+//! 内置 UI provider：`show_cards` / `send_message_to_user` 两个交互工具。
 //!
 //! 这两个工具不读写业务数据，只驱动界面：插入功能卡片、发送独立正文气泡。
 //! 它们是产品形态本身，因此**不进 `mcp_servers` 表、不可关闭**，恒 `Direct`、
@@ -14,7 +14,15 @@ use crate::tools::definition::{
 
 pub const SERVER_ID: &str = "builtin-ui";
 pub const TOOL_SHOW_CARDS: &str = "show_cards";
+/// 向用户发送正文消息气泡；`intent` 为本轮聊天的整体行动意图。
+pub const TOOL_SEND_MESSAGE_TO_USER: &str = "send_message_to_user";
+/// 历史工具名兼容常量；新请求仅暴露 [`TOOL_SEND_MESSAGE_TO_USER`]。
 pub const TOOL_SEND_BUBBLE: &str = "send_bubble";
+
+/// 判断是否为「向用户发送消息」类 UI 工具（含历史名 `send_bubble`）。
+pub fn is_send_message_tool(tool_name: &str) -> bool {
+    tool_name == TOOL_SEND_MESSAGE_TO_USER || tool_name == TOOL_SEND_BUBBLE
+}
 
 /// 两个工具的定义。始终自动放行，不触发审批弹窗。
 pub fn tool_definitions() -> Vec<ToolDefinition> {
@@ -57,18 +65,18 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         .with_search_hint("在对话流里插入待办、日程或记忆卡片"),
         ToolDefinition::new(
             SERVER_ID,
-            TOOL_SEND_BUBBLE,
-            "向用户发送一条独立正文气泡；需要把长回复拆成更轻松的多条气泡，或在调用工具前后自然过渡时使用。",
+            TOOL_SEND_MESSAGE_TO_USER,
+            "发送消息给用户（向对话流发送一条正文气泡）。每次回复用户时请调用本工具发送正文；若需拆成多条气泡，可多次调用。intent 必须填写本轮聊天的整体行动意图。",
             json!({
                 "type": "object",
                 "properties": {
                     "content": {
                         "type": "string",
-                        "description": "发送给用户的正文气泡内容（支持 Markdown）"
+                        "description": "正文内容（支持 Markdown）"
                     },
                     "intent": {
                         "type": "string",
-                        "description": "用简短自然的中文一句话说明你在给用户发什么消息，如「正在先给你回个招呼」「正在为你整理建议」"
+                        "description": "意图文本：本轮聊天的整体行动意图，用简短自然的中文动宾短语概括，不要加「正在」等进行时前缀，如「回复用户的测试消息」「整理今天的待办并给出建议」「回答问题并询问后续需求」"
                     }
                 },
                 "required": ["content", "intent"],
@@ -77,7 +85,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             ToolOrigin::Builtin(BuiltinProvider::Ui),
         )
         .with_approval(ToolApprovalSpec::SKIP)
-        .with_search_hint("把长回复拆成多条正文气泡发送"),
+        .with_search_hint("向用户发送正文消息气泡"),
     ]
 }
 
@@ -147,7 +155,8 @@ pub fn execute(
             .to_string();
             Ok((reply, block))
         }
-        TOOL_SEND_BUBBLE => {
+        name if is_send_message_tool(name) => {
+            // `intent` 已由 `run_tool_stage` 通过 `extract_and_strip_intent` 提前提取并剥离。
             let content = object
                 .get("content")
                 .and_then(Value::as_str)
@@ -160,7 +169,11 @@ pub fn execute(
                 content,
                 created_at: now_ms,
             };
-            let reply = json!({ "ok": true }).to_string();
+            let reply = json!({
+                "ok": true,
+                "note": "消息已展示给用户，无需确认或重复。"
+            })
+            .to_string();
             Ok((reply, block))
         }
         other => Err(format!("未知的交互工具: {other}")),
@@ -185,6 +198,22 @@ mod tests {
                 crate::tools::ToolExposure::Direct
             );
         }
+    }
+
+    #[test]
+    fn send_message_to_user_requires_content_and_intent_in_schema() {
+        let definitions = tool_definitions();
+        let send_message = definitions
+            .iter()
+            .find(|definition| definition.tool_name == TOOL_SEND_MESSAGE_TO_USER)
+            .expect("应包含 send_message_to_user 工具");
+        let required = send_message.parameters["required"]
+            .as_array()
+            .expect("schema 应含 required");
+        assert!(required.iter().any(|value| value == "content"));
+        assert!(required.iter().any(|value| value == "intent"));
+        assert!(is_send_message_tool(TOOL_SEND_MESSAGE_TO_USER));
+        assert!(is_send_message_tool(TOOL_SEND_BUBBLE));
     }
 
     #[test]
@@ -213,13 +242,16 @@ mod tests {
     }
 
     #[test]
-    fn send_bubble_requires_content() {
-        assert!(execute(TOOL_SEND_BUBBLE, &json!({}), 0).is_err());
-        let (_, block) = execute(TOOL_SEND_BUBBLE, &json!({"content": "在的"}), 5).expect("应成功");
+    fn send_message_requires_content() {
+        assert!(execute(TOOL_SEND_MESSAGE_TO_USER, &json!({}), 0).is_err());
+        let (_, block) =
+            execute(TOOL_SEND_MESSAGE_TO_USER, &json!({"content": "在的"}), 5).expect("应成功");
         match block {
             MessageBlock::Text { content, .. } => assert_eq!(content, "在的"),
             other => panic!("应为 Text，实际 {other:?}"),
         }
+        // 历史名仍可执行，避免旧协议回放/模型幻觉时直接报错。
+        assert!(execute(TOOL_SEND_BUBBLE, &json!({"content": "旧名"}), 6).is_ok());
     }
 
     #[test]

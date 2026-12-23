@@ -315,6 +315,68 @@ pub fn update_memory_status_row(
     ensure_memory_affected(affected, id)
 }
 
+/// 统计总记忆数与使用其他词嵌入模型生成的记忆条数，用于提醒用户重建向量索引。
+pub fn count_memories_embedding_mismatch(
+    conn: &Connection,
+    active_model_id: &str,
+) -> AppResult<(i64, i64)> {
+    let (total, mismatched) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN embedding_model != ?1 THEN 1 ELSE 0 END), 0) \
+         FROM memories",
+        [active_model_id],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    Ok((total, mismatched))
+}
+
+/// 拉取待重建向量的 `(id, content)`；传入 `exclude_model_id` 时仅返回由其他模型生成的记忆。
+pub fn list_memories_for_reindex(
+    conn: &Connection,
+    exclude_model_id: Option<&str>,
+) -> AppResult<Vec<(String, String)>> {
+    let mut rows_out = Vec::new();
+    match exclude_model_id {
+        Some(model_id) => {
+            let mut stmt = conn.prepare(
+                "SELECT id, content FROM memories WHERE embedding_model != ?1 ORDER BY updated_at DESC, id ASC",
+            )?;
+            let mapped = stmt.query_map([model_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for item in mapped {
+                rows_out.push(item?);
+            }
+        }
+        None => {
+            let mut stmt = conn.prepare(
+                "SELECT id, content FROM memories ORDER BY updated_at DESC, id ASC",
+            )?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for item in mapped {
+                rows_out.push(item?);
+            }
+        }
+    }
+    Ok(rows_out)
+}
+
+/// 仅刷新记忆的向量列（不修改内容、时间戳或历史记录）。
+pub fn update_memory_embedding_row(
+    conn: &Connection,
+    id: &str,
+    embedding: &[u8],
+    embedding_model: &str,
+    embedding_dim: i64,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE memories SET embedding = ?2, embedding_model = ?3, embedding_dim = ?4 WHERE id = ?1",
+        params![id, embedding, embedding_model, embedding_dim],
+    )?;
+    Ok(())
+}
+
 pub fn delete_memory_row(conn: &Connection, id: &str) -> AppResult<()> {
     let affected = conn.execute("DELETE FROM memories WHERE id = ?1", [id])?;
     ensure_memory_affected(affected, id)

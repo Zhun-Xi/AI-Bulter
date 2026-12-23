@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { Copy, Ellipsis, Layers, Pencil, RefreshCw, Trash } from "lucide-react";
+import { Copy, Layers, Pencil, RefreshCw, Trash } from "lucide-react";
 import type { ConversationNode } from "@/types/domain";
-import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
@@ -15,21 +14,19 @@ import {
   DialogFooter,
   DialogHeader,
 } from "@/ui/primitives/dialog";
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/ui/primitives/menu";
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator } from "@/ui/primitives/menu";
 import type { ChatModelSelection } from "./model_selector";
 
 export interface MessageActionsProps {
   node: ConversationNode;
   is_menu_open: boolean;
   on_menu_open_change: (open: boolean) => void;
+  /** 右键或长按触发菜单时的视口坐标。 */
+  anchor_point: { x: number; y: number } | null;
   is_generating: boolean;
   model_selection: ChatModelSelection;
   /** 仅助手消息注入：打开“查看过程”抽屉。 */
   on_view_process?: () => void;
-  /** 是否在轮次刚结束（摘要退场）时播放 scale(0→1) 淡入动画。 */
-  reveal_on_mount?: boolean;
-  /** 是否常显（助手消息轮次结束后保持可见，避免淡入完成又退回 opacity-0）。 */
-  always_visible?: boolean;
 }
 
 /** 收集节点可复制的正文（多气泡按空行拼接，旧节点退回 content）。 */
@@ -44,16 +41,15 @@ function collectCopyableText(node: ConversationNode): string {
   return node.content;
 }
 
-/** 消息的「…」菜单：查看过程、复制、编辑、重新生成、删除。 */
+/** 消息上下文菜单（右键或长按气泡弹出）：查看过程、复制、编辑、重新生成、删除。 */
 export function MessageActions({
   node,
   is_menu_open,
   on_menu_open_change,
+  anchor_point,
   is_generating,
   model_selection,
   on_view_process,
-  reveal_on_mount = false,
-  always_visible = false,
 }: MessageActionsProps) {
   const is_narrow = useIsNarrow();
   const pushToast = useAppStore((state) => state.pushToast);
@@ -125,21 +121,7 @@ export function MessageActions({
   return (
     <>
       <Menu open={is_menu_open} onOpenChange={on_menu_open_change}>
-        <MenuTrigger
-          aria-label="消息操作"
-          title="消息操作"
-          className={cn(
-            "inline-flex size-7 touch:size-11 items-center justify-center rounded-full text-muted",
-            "transition-opacity hover:bg-hover hover:text-fg",
-            always_visible
-              ? "opacity-100"
-              : "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
-            reveal_on_mount && "message-actions-reveal",
-          )}
-        >
-          <Ellipsis size={14} />
-        </MenuTrigger>
-        <MenuContent align={node.role === "user" ? "end" : "start"}>
+        <MenuContent anchor_point={anchor_point} align={node.role === "user" ? "end" : "start"}>
           {is_assistant && on_view_process ? (
             <MenuItem onSelect={on_view_process}>
               <Layers size={15} />

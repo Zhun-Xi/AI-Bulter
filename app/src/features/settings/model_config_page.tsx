@@ -1,11 +1,31 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronLeft, Cpu, Ellipsis, HelpCircle, Pencil, Plug, PlusCircle, Star, Trash2 } from "lucide-react";
+import {
+  Brain,
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  Download,
+  Ellipsis,
+  FolderArchive,
+  FolderOpen,
+  HelpCircle,
+  Loader2,
+  Pencil,
+  Plug,
+  PlusCircle,
+  RefreshCw,
+  SlidersHorizontal,
+  Star,
+  Trash2,
+} from "lucide-react";
 import type {
+  MemoryEmbeddingSource,
   ModelConfigView,
   ThinkingSummaryStrategy,
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { progressPercent } from "@/shared/lib/embedding_progress";
 import {
   readNewSessionModelPreference,
   writeFixedDefaultModel,
@@ -20,20 +40,28 @@ import { usePageChrome } from "@/app/shell/page_chrome";
 import { useRouteBack } from "@/app/navigation";
 import { useAppStore } from "@/stores/app_store";
 import { useChatStore } from "@/stores/chat_store";
+import { useMemoryEmbeddingStore } from "@/stores/memory_embedding_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import {
   ModelPickerCard,
   ModelSelector,
   type ChatModelSelection,
 } from "@/features/chat/model_selector";
-import { ProviderBrandIcon } from "@/features/chat/model_brand_icons";
+import { ModelBrandIcon, ProviderBrandIcon } from "@/features/chat/model_brand_icons";
 import { Alert } from "@/ui/primitives/alert";
 import { Button } from "@/ui/primitives/button";
 import { Collapse } from "@/ui/primitives/collapse";
 import { EmptyState } from "@/ui/primitives/feedback";
+import { MarqueeText } from "@/ui/primitives/marquee_text";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/primitives/menu";
 import { SegmentedControl } from "@/ui/primitives/segmented_control";
 import { GroupLabel, Surface } from "@/ui/primitives/surface";
+import { Switch } from "@/ui/primitives/switch";
+import {
+  describeLocalEmbeddingBadge,
+  LocalEmbeddingSheet,
+  RemoteEmbeddingPickerSheet,
+} from "./memory_embedding_sheets";
 import { isPresetProviderConfig } from "./provider_editor_page";
 
 type SummaryModelMode = "follow" | "fixed";
@@ -52,6 +80,11 @@ const SUMMARY_STRATEGY_OPTIONS: { value: ThinkingSummaryStrategy; label: string 
 const SUMMARY_MODEL_MODE_OPTIONS: { value: SummaryModelMode; label: string }[] = [
   { value: "follow", label: "跟随聊天模型" },
   { value: "fixed", label: "固定默认" },
+];
+
+const MEMORY_EMBEDDING_SOURCE_OPTIONS: { value: MemoryEmbeddingSource; label: string }[] = [
+  { value: "local", label: "本地内置" },
+  { value: "remote", label: "在线服务商" },
 ];
 
 const SUMMARY_HELP_TEXT = "使用思考摘要，可以提升模型思考过程的等待体验";
@@ -176,8 +209,9 @@ function StrategyHelpButton() {
   );
 }
 
-/** 页签 1：选用模型（新会话默认模型 + 思考摘要模型配置）。 */
+/** 页签 1：选用模型（新会话默认模型 + 思考摘要模型配置 + 记忆模型）。 */
 export function ModelConfigPage() {
+  const pushToast = useAppStore((state) => state.pushToast);
   const configs = useModelConfigStore((state) => state.configs);
   const effective_config_id = useModelConfigStore((state) => state.effective_config_id);
   const is_configs_loading = useModelConfigStore((state) => state.is_loading);
@@ -187,16 +221,37 @@ export function ModelConfigPage() {
   const refreshProcessSettings = useChatStore((state) => state.refreshProcessSettings);
   const updateProcessSettings = useChatStore((state) => state.updateProcessSettings);
 
+  const embedding_status = useMemoryEmbeddingStore((state) => state.status);
+  const is_rebuilding_embeddings = useMemoryEmbeddingStore((state) => state.is_rebuilding);
+  const refreshEmbedding = useMemoryEmbeddingStore((state) => state.refresh);
+  const saveEmbeddingConfig = useMemoryEmbeddingStore((state) => state.saveConfig);
+  const rebuildEmbeddings = useMemoryEmbeddingStore((state) => state.rebuildEmbeddings);
+
   const [session_pref, setSessionPref] = useState<NewSessionModelPreference>(() =>
     readNewSessionModelPreference(),
   );
   const [draft_settings, setDraftSettings] = useState(process_settings);
   const [wants_fixed_summary, setWantsFixedSummary] = useState(false);
+  const [wants_remote_memory, setWantsRemoteMemory] = useState(false);
+  const [is_local_sheet_open, setLocalSheetOpen] = useState(false);
+  const [is_remote_sheet_open, setRemoteSheetOpen] = useState(false);
 
   useEffect(() => {
     void refreshConfigs();
     void refreshProcessSettings();
-  }, [refreshConfigs, refreshProcessSettings]);
+    void refreshEmbedding();
+  }, [refreshConfigs, refreshProcessSettings, refreshEmbedding]);
+
+  useEffect(() => {
+    if (
+      embedding_status?.localState !== "loading" ||
+      embedding_status.phase !== "downloading"
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => void refreshEmbedding(), 1200);
+    return () => window.clearInterval(timer);
+  }, [embedding_status?.localState, embedding_status?.phase, refreshEmbedding]);
 
   useEffect(() => {
     setDraftSettings(process_settings);
@@ -271,6 +326,10 @@ export function ModelConfigPage() {
     void persistProcessSettings({ ...draft_settings, thinkingSummaryStrategy: strategy });
   }
 
+  function handleKeepSummaryBarChange(checked: boolean): void {
+    void persistProcessSettings({ ...draft_settings, keepSummaryBarAfterRoundEnd: checked });
+  }
+
   function handleSummaryModeChange(mode: SummaryModelMode): void {
     if (mode === "follow") {
       setWantsFixedSummary(false);
@@ -305,6 +364,64 @@ export function ModelConfigPage() {
     });
   }
 
+  const saved_memory_source: MemoryEmbeddingSource = embedding_status?.source ?? "local";
+  const memory_mode: MemoryEmbeddingSource =
+    saved_memory_source === "remote" || wants_remote_memory ? "remote" : "local";
+
+  function handleMemoryModeChange(mode: MemoryEmbeddingSource): void {
+    if (mode === "local") {
+      setWantsRemoteMemory(false);
+      if (saved_memory_source !== "local") {
+        void saveEmbeddingConfig({ source: "local" }).then((updated) => {
+          if (updated) {
+            pushToast("已切换为本地内置记忆模型");
+          }
+        });
+      }
+      return;
+    }
+    setWantsRemoteMemory(true);
+    // 首次切到在线来源且尚未选定模型时，直接打开选择工作表减少一次点击。
+    if (saved_memory_source !== "remote") {
+      setRemoteSheetOpen(true);
+    }
+  }
+
+  const local_badge = describeLocalEmbeddingBadge(embedding_status);
+  const local_is_downloading =
+    embedding_status?.localState === "loading" && embedding_status.phase === "downloading";
+  const local_percent = embedding_status ? progressPercent(embedding_status) : 0;
+  const local_model_name = embedding_status?.localModel || "multilingual-e5-small";
+  const local_dim = embedding_status?.localDim || 384;
+
+  const remote_provider =
+    embedding_status?.source === "remote" && embedding_status.providerConfigId
+      ? (configs.find((item) => item.id === embedding_status.providerConfigId) ?? null)
+      : null;
+  const remote_model_name =
+    embedding_status?.source === "remote" && embedding_status.model
+      ? embedding_status.model
+      : null;
+  const remote_dim =
+    embedding_status?.source === "remote" && embedding_status.dim > 0
+      ? embedding_status.dim
+      : null;
+  const remote_is_failed =
+    embedding_status?.source === "remote" && embedding_status.state === "failed";
+
+  const rebuild_info = embedding_status?.rebuild;
+  const is_rebuild_running =
+    is_rebuilding_embeddings || rebuild_info?.state === "running";
+  const mismatched_count = embedding_status?.mismatchedMemoryCount ?? 0;
+  const show_rebuild_bar =
+    is_rebuild_running ||
+    rebuild_info?.state === "failed" ||
+    mismatched_count > 0;
+  const rebuild_percent =
+    rebuild_info && rebuild_info.total > 0
+      ? Math.min(100, Math.round((rebuild_info.processed / rebuild_info.total) * 100))
+      : 0;
+
   const is_waiting_models = is_configs_loading && configs.length === 0;
 
   return (
@@ -323,7 +440,7 @@ export function ModelConfigPage() {
             selection={session_selection}
             on_selection_change={handleSessionModelChange}
             show_manage_configs={false}
-            render_trigger={({ open, on_click }) => (
+            render_trigger={({ open, on_click, on_long_press }) => (
               <ModelPickerCard
                 config={session_resolved.config}
                 model={session_resolved.model}
@@ -332,6 +449,7 @@ export function ModelConfigPage() {
                 empty_title="尚未配置模型"
                 empty_hint="可前往底部「新增来源」添加服务商"
                 on_click={on_click}
+                on_long_press={on_long_press}
               />
             )}
           />
@@ -377,7 +495,7 @@ export function ModelConfigPage() {
                     on_selection_change={handleSummaryModelChange}
                     show_manage_configs={false}
                     show_reasoning={false}
-                    render_trigger={({ open, on_click }) => (
+                    render_trigger={({ open, on_click, on_long_press }) => (
                       <ModelPickerCard
                         config={summary_resolved.config}
                         model={summary_resolved.model}
@@ -386,6 +504,7 @@ export function ModelConfigPage() {
                         empty_title="尚未配置模型"
                         empty_hint="可前往底部「新增来源」添加服务商"
                         on_click={on_click}
+                        on_long_press={on_long_press}
                       />
                     )}
                   />
@@ -393,13 +512,238 @@ export function ModelConfigPage() {
               </Collapse>
             </div>
           </Collapse>
+
+          <div className="mt-3.5 flex items-center justify-between gap-3 border-t border-line pt-3.5">
+            <div className="min-w-0 flex-1 px-0.5">
+              <p className="text-[12.5px] font-medium text-fg">结束后常驻显示摘要行</p>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-fg-soft">
+                开启后，回复结束仍保留本轮整体行动意图，点击可查看过程。
+              </p>
+            </div>
+            <Switch
+              checked={draft_settings.keepSummaryBarAfterRoundEnd}
+              onCheckedChange={handleKeepSummaryBarChange}
+              aria_label="结束后常驻显示摘要行"
+            />
+          </div>
         </Surface>
       </section>
+
+      <section className="flex flex-col gap-2">
+        <GroupLabel>记忆模型</GroupLabel>
+        <Surface className="flex flex-col gap-3 p-3.5">
+          <SegmentedControl
+            aria_label="记忆模型来源"
+            options={MEMORY_EMBEDDING_SOURCE_OPTIONS}
+            value={memory_mode}
+            onChange={handleMemoryModeChange}
+          />
+
+          {memory_mode === "local" ? (
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={is_local_sheet_open}
+              onClick={() => setLocalSheetOpen(true)}
+              className={cn(
+                "flex w-full min-w-0 select-none flex-col justify-between gap-2.5 rounded-[12px] bg-fg/[0.045] p-3 text-left",
+                "transition-[background-color,transform] duration-[var(--duration-quick)] ease-[var(--ease-out)]",
+                "hover:bg-fg/[0.075] active:bg-fg/[0.11] fine:active:scale-[0.99] motion-reduce:transition-none",
+              )}
+            >
+              <div className="flex w-full min-w-0 items-center gap-1.5">
+                <Brain size={16} className="shrink-0 text-accent" aria-hidden="true" />
+                <MarqueeText
+                  text={local_model_name}
+                  className="text-[14px] font-medium leading-tight text-fg"
+                />
+                <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
+              </div>
+
+              <div className="flex min-h-[20px] w-full flex-wrap items-center gap-1.5">
+                <span className="inline-flex h-5 items-center justify-center rounded-full bg-fg/[0.07] px-1.5 text-[10.5px] font-medium leading-none tabular-nums text-fg-soft">
+                  {local_dim} 维
+                </span>
+                <span
+                  className={cn(
+                    "inline-flex h-5 items-center justify-center rounded-full px-1.5 text-[10.5px] font-medium leading-none",
+                    local_badge.tone === "success" && "bg-accent-soft text-accent",
+                    local_badge.tone === "accent" && "bg-accent-soft text-accent",
+                    local_badge.tone === "danger" && "bg-danger-soft text-danger",
+                    local_badge.tone === "neutral" && "bg-fg/[0.07] text-fg-soft",
+                  )}
+                >
+                  {local_badge.label}
+                </span>
+                <span className="ml-auto min-w-0 truncate text-[11.5px] text-fg-soft">
+                  本地离线
+                </span>
+              </div>
+
+              {local_is_downloading ? (
+                <div className="h-1 w-full overflow-hidden rounded-pill bg-fg/[0.08]">
+                  <div
+                    className={cn(
+                      "h-full rounded-pill bg-accent",
+                      local_percent > 0 ? "transition-[width] duration-200" : "transition-none",
+                    )}
+                    style={{ width: `${local_percent}%` }}
+                  />
+                </div>
+              ) : null}
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={is_remote_sheet_open}
+              onClick={() => setRemoteSheetOpen(true)}
+              className={cn(
+                "flex w-full min-w-0 select-none flex-col justify-between gap-2.5 rounded-[12px] bg-fg/[0.045] p-3 text-left",
+                "transition-[background-color,transform] duration-[var(--duration-quick)] ease-[var(--ease-out)]",
+                "hover:bg-fg/[0.075] active:bg-fg/[0.11] fine:active:scale-[0.99] motion-reduce:transition-none",
+              )}
+            >
+              {remote_model_name ? (
+                <>
+                  <div className="flex w-full min-w-0 items-center gap-1.5">
+                    <ModelBrandIcon
+                      model={remote_model_name}
+                      size={16}
+                      className="inline-flex shrink-0 items-center justify-center"
+                    />
+                    <MarqueeText
+                      text={remote_model_name}
+                      className="text-[14px] font-medium leading-tight text-fg"
+                    />
+                    <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
+                  </div>
+                  <div className="flex min-h-[20px] w-full flex-wrap items-center gap-1.5">
+                    {remote_dim ? (
+                      <span className="inline-flex h-5 items-center justify-center rounded-full bg-fg/[0.07] px-1.5 text-[10.5px] font-medium leading-none tabular-nums text-fg-soft">
+                        {remote_dim} 维
+                      </span>
+                    ) : (
+                      <span className="inline-flex h-5 items-center justify-center rounded-full bg-fg/[0.07] px-1.5 text-[10.5px] font-medium leading-none text-fg-soft">
+                        词嵌入
+                      </span>
+                    )}
+                    <span
+                      className={cn(
+                        "inline-flex h-5 items-center justify-center rounded-full px-1.5 text-[10.5px] font-medium leading-none",
+                        remote_is_failed
+                          ? "bg-danger-soft text-danger"
+                          : "bg-accent-soft text-accent",
+                      )}
+                    >
+                      {remote_is_failed ? "配置异常" : "已选用"}
+                    </span>
+                    <span className="ml-auto min-w-0 truncate text-[11.5px] text-fg-soft">
+                      {remote_provider?.name ?? embedding_status?.providerName ?? "在线服务商"}
+                    </span>
+                  </div>
+                  {remote_is_failed && embedding_status?.error ? (
+                    <p className="text-[12px] leading-relaxed text-danger">
+                      {embedding_status.error}
+                    </p>
+                  ) : null}
+                </>
+              ) : (
+                <div className="flex w-full items-center justify-between gap-2 py-1">
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate text-[14px] font-medium text-fg">
+                      选择在线词嵌入模型
+                    </span>
+                    <span className="truncate text-[12px] text-muted">
+                      {configs.length === 0
+                        ? "请先前往底部「新增来源」添加服务商"
+                        : "从已配置服务商中选择 /embeddings 模型"}
+                    </span>
+                  </span>
+                  <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
+                </div>
+              )}
+            </button>
+          )}
+
+          <Collapse open={show_rebuild_bar}>
+            <div className="flex flex-col gap-2 border-t border-line pt-3">
+              {is_rebuild_running ? (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-[12.5px] text-fg">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 size={13} className="animate-spin text-accent" />
+                      正在重建记忆向量
+                    </span>
+                    <span className="tabular-nums text-fg-soft">
+                      {rebuild_info?.processed ?? 0}/{rebuild_info?.total ?? mismatched_count}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-pill bg-fg/[0.08]">
+                    <div
+                      className="h-full rounded-pill bg-accent transition-[width] duration-200"
+                      style={{ width: `${rebuild_percent}%` }}
+                    />
+                  </div>
+                </>
+              ) : rebuild_info?.state === "failed" ? (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="min-w-0 flex-1 text-[12px] leading-relaxed text-danger">
+                    {rebuild_info.error ?? "重建记忆向量失败"}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void rebuildEmbeddings(false)}
+                  >
+                    重试重建
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="min-w-0 flex-1 text-[12px] leading-relaxed text-fg-soft">
+                    有 <span className="font-medium tabular-nums text-fg">{mismatched_count}</span> 条既有记忆由其他模型生成，重建向量后可参与当前模型的语义检索。
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="shrink-0"
+                    onClick={() => void rebuildEmbeddings(false)}
+                  >
+                    <RefreshCw size={13} />
+                    重建向量
+                  </Button>
+                </div>
+              )}
+            </div>
+          </Collapse>
+        </Surface>
+      </section>
+
+      <LocalEmbeddingSheet
+        open={is_local_sheet_open}
+        onOpenChange={setLocalSheetOpen}
+        status={embedding_status}
+      />
+
+      <RemoteEmbeddingPickerSheet
+        open={is_remote_sheet_open}
+        onOpenChange={(next_open) => {
+          setRemoteSheetOpen(next_open);
+          if (!next_open && saved_memory_source !== "remote") {
+            setWantsRemoteMemory(false);
+          }
+        }}
+        configs={configs}
+        current_config_id={embedding_status?.providerConfigId ?? null}
+        current_model={embedding_status?.source === "remote" ? embedding_status.model : null}
+        on_saved={() => setWantsRemoteMemory(false)}
+      />
     </ModelSettingsLayout>
   );
 }
 
-/** 页签 2：来源渠道（按预设服务商与自定义分组，点击卡片进入编辑页）。 */
+/** 页签 2：来源渠道（按预设服务商、自定义与本地内置分组，点击卡片进入编辑或管理）。 */
 export function ModelProvidersPage() {
   const navigate = useNavigate();
   const pushToast = useAppStore((state) => state.pushToast);
@@ -412,13 +756,33 @@ export function ModelProvidersPage() {
   const setDefault = useModelConfigStore((state) => state.setDefault);
   const test = useModelConfigStore((state) => state.test);
 
+  const embedding_status = useMemoryEmbeddingStore((state) => state.status);
+  const refreshEmbedding = useMemoryEmbeddingStore((state) => state.refresh);
+  const loadLocalEmbedding = useMemoryEmbeddingStore((state) => state.loadLocal);
+  const importLocalEmbedding = useMemoryEmbeddingStore((state) => state.importLocal);
+  const is_triggering_local = useMemoryEmbeddingStore((state) => state.is_triggering_local);
+  const is_importing_local = useMemoryEmbeddingStore((state) => state.is_importing_local);
+
   const [deleting, setDeleting] = useState<ModelConfigView | null>(null);
   const [is_deleting, setIsDeleting] = useState(false);
   const [testing_config_id, setTestingConfigId] = useState<string | null>(null);
+  const [is_local_sheet_open, setLocalSheetOpen] = useState(false);
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    void refreshEmbedding();
+  }, [refresh, refreshEmbedding]);
+
+  useEffect(() => {
+    if (
+      embedding_status?.localState !== "loading" ||
+      embedding_status.phase !== "downloading"
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => void refreshEmbedding(), 1200);
+    return () => window.clearInterval(timer);
+  }, [embedding_status?.localState, embedding_status?.phase, refreshEmbedding]);
 
   async function handleDeleteConfig(): Promise<void> {
     if (!deleting || is_deleting) {
@@ -462,6 +826,97 @@ export function ModelProvidersPage() {
 
   const preset_configs = configs.filter((config) => isPresetProviderConfig(config));
   const custom_configs = configs.filter((config) => !isPresetProviderConfig(config));
+  const local_badge = describeLocalEmbeddingBadge(embedding_status);
+  const local_is_busy =
+    embedding_status?.localState === "loading" || is_triggering_local || is_importing_local;
+  const local_status_class =
+    local_badge.tone === "success"
+      ? "text-success"
+      : local_badge.tone === "danger"
+        ? "text-danger"
+        : local_badge.tone === "accent"
+          ? "text-accent"
+          : "text-fg-soft";
+  const local_action_label =
+    embedding_status?.localState === "ready"
+      ? "重新加载"
+      : embedding_status?.localState === "failed"
+        ? "重试加载"
+        : embedding_status?.cacheReady
+          ? "加载模型"
+          : "下载并加载";
+
+  function renderLocalEmbeddingSourceCard() {
+    return (
+      <section className="flex flex-col gap-2">
+        <GroupLabel>本地内置</GroupLabel>
+        <Surface className="flex items-center gap-1 overflow-hidden pr-1.5">
+          <button
+            type="button"
+            onClick={() => setLocalSheetOpen(true)}
+            className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
+          >
+            <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-accent-soft text-accent">
+              <Brain size={15} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-[15px] font-medium text-fg">本地向量引擎</span>
+                <span className="shrink-0 rounded-pill bg-fg/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-fg-soft">
+                  词嵌入
+                </span>
+                {embedding_status?.source === "local" ? (
+                  <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-accent">
+                    当前使用
+                  </span>
+                ) : null}
+              </span>
+              <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-fg-soft">
+                <span className="tabular-nums">1 个模型</span>
+                <span className={cn("font-medium", local_status_class)}>{local_badge.label}</span>
+              </span>
+            </span>
+          </button>
+
+          <Menu>
+            <MenuTrigger
+              aria-label="本地向量引擎 更多操作"
+              className="inline-flex size-9 touch:size-11 shrink-0 items-center justify-center rounded-full text-fg-soft transition-colors hover:bg-hover hover:text-fg"
+            >
+              <Ellipsis size={17} />
+            </MenuTrigger>
+            <MenuContent align="end">
+              <MenuItem onSelect={() => setLocalSheetOpen(true)}>
+                <SlidersHorizontal size={15} />
+                管理模型
+              </MenuItem>
+              <MenuItem
+                disabled={local_is_busy}
+                onSelect={() => void loadLocalEmbedding()}
+              >
+                <Download size={15} />
+                {local_action_label}
+              </MenuItem>
+              <MenuItem
+                disabled={local_is_busy}
+                onSelect={() => void importLocalEmbedding("zip")}
+              >
+                <FolderArchive size={15} />
+                从 zip 导入
+              </MenuItem>
+              <MenuItem
+                disabled={local_is_busy}
+                onSelect={() => void importLocalEmbedding("folder")}
+              >
+                <FolderOpen size={15} />
+                从文件夹导入
+              </MenuItem>
+            </MenuContent>
+          </Menu>
+        </Surface>
+      </section>
+    );
+  }
 
   function renderProviderCard(config: ModelConfigView) {
     const result = test_results[config.id];
@@ -586,6 +1041,14 @@ export function ModelProvidersPage() {
           ) : null}
         </>
       )}
+
+      {renderLocalEmbeddingSourceCard()}
+
+      <LocalEmbeddingSheet
+        open={is_local_sheet_open}
+        onOpenChange={setLocalSheetOpen}
+        status={embedding_status}
+      />
 
       <Alert
         open={deleting !== null}

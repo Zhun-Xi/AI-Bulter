@@ -3,6 +3,7 @@ import type {
   EvidenceCleanupItem,
   MemoryCategory,
   MemoryDetail,
+  MemoryEmbeddingSource,
   MemoryEmbeddingStatus,
   MemoryEvidenceDetail,
   MemoryEvidenceRef,
@@ -16,6 +17,7 @@ import type {
   MemorySource,
   MemoryStats,
   MemoryStatus,
+  TestMemoryEmbeddingResult,
 } from "@/types/domain";
 import type { CreateMemoryResult } from "@/api/memory_api";
 import {
@@ -68,6 +70,21 @@ const PREVIEW_EMBEDDING_STATUS: MemoryEmbeddingStatus = {
   overallDownloadedBytes: 0,
   overallTotalBytes: 0,
   overallPercent: 100,
+  source: "local",
+  providerConfigId: null,
+  providerName: null,
+  localState: "ready",
+  localModel: "multilingual-e5-small",
+  localDim: 384,
+  localError: null,
+  mismatchedMemoryCount: 0,
+  totalMemoryCount: 0,
+  rebuild: {
+    state: "idle",
+    processed: 0,
+    total: 0,
+    error: null,
+  },
 };
 
 /**
@@ -81,22 +98,31 @@ type PreviewEmbeddingState = "notLoaded" | "downloading" | "ready";
 const PREVIEW_DOWNLOAD_STEPS = 12;
 let preview_embedding_state: PreviewEmbeddingState = "notLoaded";
 let preview_download_step = 0;
+let preview_embedding_source: MemoryEmbeddingSource = "local";
+let preview_remote_config_id: string | null = null;
+let preview_remote_model: string | null = null;
+let preview_remote_dim = 1536;
+let preview_mismatched_count = 0;
 
 /** 当前预览状态对应的 DTO。 */
 function buildPreviewEmbeddingStatus(): MemoryEmbeddingStatus {
+  const database = loadMockDatabase();
+  const total_memory_count = database.memories.length;
+
+  let local_part: MemoryEmbeddingStatus;
   if (preview_embedding_state === "ready") {
-    return { ...PREVIEW_EMBEDDING_STATUS };
-  }
-  if (preview_embedding_state === "downloading") {
+    local_part = { ...PREVIEW_EMBEDDING_STATUS };
+  } else if (preview_embedding_state === "downloading") {
     const percent = Math.min(
       99,
       Math.round((preview_download_step / PREVIEW_DOWNLOAD_STEPS) * 100),
     );
     const total_bytes = 465 * 1024 * 1024;
     const done_bytes = Math.round((total_bytes * percent) / 100);
-    return {
+    local_part = {
       ...PREVIEW_EMBEDDING_STATUS,
       state: "loading",
+      localState: "loading",
       cacheReady: false,
       phase: "downloading",
       filesDone: Math.min(4, Math.floor((percent / 100) * 5)),
@@ -109,22 +135,52 @@ function buildPreviewEmbeddingStatus(): MemoryEmbeddingStatus {
       overallTotalBytes: total_bytes,
       overallPercent: percent,
     };
+  } else {
+    local_part = {
+      ...PREVIEW_EMBEDDING_STATUS,
+      state: "notLoaded",
+      localState: "notLoaded",
+      cacheReady: false,
+      phase: "idle",
+      filesDone: 0,
+      filesTotal: 5,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      currentFile: null,
+      percent: 0,
+      overallDownloadedBytes: 0,
+      overallTotalBytes: 0,
+      overallPercent: 0,
+    };
   }
-  return {
-    ...PREVIEW_EMBEDDING_STATUS,
-    state: "notLoaded",
-    cacheReady: false,
-    phase: "idle",
-    filesDone: 0,
-    filesTotal: 5,
-    downloadedBytes: 0,
-    totalBytes: 0,
-    currentFile: null,
-    percent: 0,
-    overallDownloadedBytes: 0,
-    overallTotalBytes: 0,
-    overallPercent: 0,
-  };
+
+  local_part.totalMemoryCount = total_memory_count;
+  local_part.mismatchedMemoryCount = Math.min(preview_mismatched_count, total_memory_count);
+
+  if (preview_embedding_source === "remote") {
+    const provider = preview_remote_config_id
+      ? (database.model_configs.find((item) => item.id === preview_remote_config_id) ?? null)
+      : null;
+    return {
+      ...local_part,
+      source: "remote",
+      providerConfigId: preview_remote_config_id,
+      providerName: provider?.name ?? null,
+      model: preview_remote_model ?? "",
+      dim: preview_remote_dim,
+      state: !preview_remote_config_id || !preview_remote_model
+        ? "notLoaded"
+        : !provider
+          ? "failed"
+          : "ready",
+      error:
+        preview_remote_config_id && !provider
+          ? "所选服务商已删除，请重新选择记忆模型或切回本地内置模型"
+          : null,
+    };
+  }
+
+  return local_part;
 }
 
 /** 推进下载：每次被轮询时进一步，走到末尾即就绪。 */
@@ -726,6 +782,78 @@ function startPreviewEmbeddingDownload(): MemoryEmbeddingStatus {
   return buildPreviewEmbeddingStatus();
 }
 
+function savePreviewEmbeddingConfig(args: MockArgs): MemoryEmbeddingStatus {
+  const source = readRequiredText(args, "source").trim();
+  if (source !== "local" && source !== "remote") {
+    throw createMockError("invalidInput", `无效的记忆模型来源：${source}`);
+  }
+  const database = loadMockDatabase();
+  const prev_key =
+    preview_embedding_source === "local"
+      ? "local"
+      : `${preview_remote_config_id ?? ""}:${preview_remote_model ?? ""}`;
+  if (source === "remote") {
+    const config_id = readOptionalString(args, "modelConfigId");
+    const model = readOptionalString(args, "model");
+    if (!config_id || !model) {
+      throw createMockError("invalidInput", "请选择服务商和词嵌入模型");
+    }
+    const provider = database.model_configs.find((item) => item.id === config_id);
+    if (!provider) {
+      throw createMockError("notFound", `模型服务商 ${config_id} 不存在`);
+    }
+    preview_embedding_source = "remote";
+    preview_remote_config_id = config_id;
+    preview_remote_model = model;
+    preview_remote_dim = model.includes("large") ? 3072 : model.includes("bge") ? 1024 : 1536;
+  } else {
+    preview_embedding_source = "local";
+  }
+  const next_key =
+    preview_embedding_source === "local"
+      ? "local"
+      : `${preview_remote_config_id ?? ""}:${preview_remote_model ?? ""}`;
+  if (prev_key !== next_key && database.memories.length > 0) {
+    preview_mismatched_count = database.memories.length;
+  }
+  return buildPreviewEmbeddingStatus();
+}
+
+function testPreviewMemoryEmbedding(args: MockArgs): TestMemoryEmbeddingResult {
+  const source = readRequiredText(args, "source").trim();
+  if (source === "local") {
+    return {
+      ok: preview_embedding_state === "ready",
+      message: preview_embedding_state === "ready" ? "本地向量模型可用" : "本地向量模型尚未加载",
+      latencyMs: 12,
+      dim: preview_embedding_state === "ready" ? 384 : null,
+    };
+  }
+  const model = readOptionalString(args, "model") ?? preview_remote_model ?? "text-embedding-3-small";
+  const dim = model.includes("large") ? 3072 : model.includes("bge") ? 1024 : 1536;
+  return {
+    ok: true,
+    message: `词嵌入接口可用（${dim} 维）`,
+    latencyMs: 142,
+    dim,
+  };
+}
+
+function rebuildPreviewMemoryEmbeddings(): MemoryEmbeddingStatus {
+  const database = loadMockDatabase();
+  preview_mismatched_count = 0;
+  const status = buildPreviewEmbeddingStatus();
+  return {
+    ...status,
+    rebuild: {
+      state: "completed",
+      processed: database.memories.length,
+      total: database.memories.length,
+      error: null,
+    },
+  };
+}
+
 function listPendingEvidenceCleanups(): EvidenceCleanupItem[] {
   const database = loadMockDatabase();
   return database.memory_evidence_cleanup
@@ -819,6 +947,9 @@ export const memory_command_handlers: Record<string, MockHandler> = {
   save_memory_settings: (args) => saveMemorySettings(args),
   get_memory_embedding_status: () => getMemoryEmbeddingStatus(),
   load_memory_embedding: () => startPreviewEmbeddingDownload(),
+  save_memory_embedding_config: (args) => savePreviewEmbeddingConfig(args),
+  test_memory_embedding: (args) => testPreviewMemoryEmbedding(args),
+  rebuild_memory_embeddings: () => rebuildPreviewMemoryEmbeddings(),
   open_evidence_folder: () => openEvidenceFolder(),
   list_pending_evidence_cleanups: () => listPendingEvidenceCleanups(),
   resolve_evidence_cleanup: (args) => {

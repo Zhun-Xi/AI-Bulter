@@ -14,7 +14,7 @@ use crate::tools::definition::{BuiltinProvider, ToolDefinition, ToolOrigin};
 pub fn classify_tool_behavior(definition: &ToolDefinition) -> (BehaviorType, Option<String>) {
     match definition.origin {
         ToolOrigin::Builtin(BuiltinProvider::Ui) => {
-            if definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_BUBBLE {
+            if crate::tools::builtin::ui::is_send_message_tool(&definition.tool_name) {
                 (BehaviorType::OutputText, Some("message-circle".to_string()))
             } else {
                 (BehaviorType::OtherTool, Some("layout-grid".to_string()))
@@ -48,7 +48,9 @@ pub fn fallback_tool_intent(definition: Option<&ToolDefinition>, tool_name: &str
         && definition.origin == ToolOrigin::Builtin(BuiltinProvider::Ui)
     {
         return match name {
-            crate::tools::builtin::ui::TOOL_SEND_BUBBLE => "正在向你写入发送消息".to_string(),
+            name if crate::tools::builtin::ui::is_send_message_tool(name) => {
+                "正在向你写入发送消息".to_string()
+            }
             crate::tools::builtin::ui::TOOL_SHOW_CARDS => "正在为你整理展示卡片".to_string(),
             _ => "正在准备界面内容".to_string(),
         };
@@ -82,7 +84,7 @@ mod tests {
     #[test]
     fn builtin_ui_tools_map_to_presentation_kinds() {
         let registry = ToolRegistry::new(builtin::ui::tool_definitions());
-        let bubble = registry.resolve("builtin-ui__send_bubble").expect("应存在");
+        let bubble = registry.resolve("builtin-ui__send_message_to_user").expect("应存在");
         let (behavior, icon) = classify_tool_behavior(bubble);
         assert_eq!(behavior, BehaviorType::OutputText);
         assert_eq!(icon.as_deref(), Some("message-circle"));

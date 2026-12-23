@@ -108,6 +108,7 @@ export function AppShell() {
         on_download={() => void embedding_prompt.handleDownload()}
         on_skip={(remember) => void embedding_prompt.handleSkip(remember)}
         on_imported={embedding_prompt.handleImported}
+        on_close={embedding_prompt.closePrompt}
       />
 
       <EmbeddingEnablePrompt

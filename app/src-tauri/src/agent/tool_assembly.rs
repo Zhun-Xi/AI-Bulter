@@ -149,7 +149,7 @@ mod tests {
         assert_eq!(registry.len(), 15);
         assert!(registry.resolve("builtin-memory__search_memory").is_some());
         assert!(registry.resolve("builtin-schedule__add_schedule").is_some());
-        assert!(registry.resolve("builtin-ui__send_bubble").is_some());
+        assert!(registry.resolve("builtin-ui__send_message_to_user").is_some());
         assert!(registry.resolve("builtin-echo__echo").is_none());
         assert!(
             registry

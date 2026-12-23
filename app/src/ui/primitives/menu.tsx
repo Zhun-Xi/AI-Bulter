@@ -105,13 +105,15 @@ export interface MenuContentProps {
   align?: MenuAlign;
   /** 优先出现在触发点的哪一侧；空间不够时自动翻转。 */
   side?: MenuSide;
+  /** 可选锚点坐标（用于右键/长按弹出菜单，传入后优先按该点定位）。 */
+  anchor_point?: { x: number; y: number } | null;
   className?: string;
   /** 面板最小宽度（px）。 */
   min_width?: number;
 }
 
 /**
- * 菜单面板：按触发点的位置定位，空间不够时自动翻转。
+ * 菜单面板：按触发点或传入坐标定位，空间不够时自动翻转。
  *
  * `transform-origin` 锚在触发点一侧，所以缩放动画是「从触发点长出来」，
  * 而不是从面板中心凭空出现。
@@ -120,6 +122,7 @@ export function MenuContent({
   children,
   align = "end",
   side = "bottom",
+  anchor_point = null,
   className,
   min_width = 176,
 }: MenuContentProps) {
@@ -136,20 +139,47 @@ export function MenuContent({
     max_height: number;
   } | null>(null);
 
+  const anchor_x = anchor_point?.x ?? null;
+  const anchor_y = anchor_point?.y ?? null;
+
   useLayoutEffect(() => {
     if (!is_open) {
       setPosition(null);
       return;
     }
     const trigger = trigger_ref.current;
-    if (!trigger) {
-      return;
-    }
-    const trigger_rect = trigger.getBoundingClientRect();
     const viewport_width = window.innerWidth;
     const viewport_height = window.innerHeight;
     const panel_width = Math.max(min_width, panel_ref.current?.offsetWidth ?? min_width);
     const panel_height = panel_ref.current?.offsetHeight ?? 0;
+
+    if (anchor_x !== null && anchor_y !== null) {
+      const space_below = viewport_height - anchor_y - VIEWPORT_PADDING;
+      const space_above = anchor_y - VIEWPORT_PADDING;
+      const place_above = panel_height > space_below && space_above > space_below;
+      const place_left = anchor_x + panel_width + VIEWPORT_PADDING > viewport_width;
+      const left = place_left ? anchor_x - panel_width : anchor_x;
+      const top = place_above ? anchor_y - panel_height : anchor_y;
+
+      setPosition({
+        top: Math.max(
+          VIEWPORT_PADDING,
+          Math.min(top, Math.max(VIEWPORT_PADDING, viewport_height - panel_height - VIEWPORT_PADDING)),
+        ),
+        left: Math.max(
+          VIEWPORT_PADDING,
+          Math.min(left, Math.max(VIEWPORT_PADDING, viewport_width - panel_width - VIEWPORT_PADDING)),
+        ),
+        origin: `${place_left ? "right" : "left"} ${place_above ? "bottom" : "top"}`,
+        max_height: Math.max(160, place_above ? space_above : space_below),
+      });
+      return;
+    }
+
+    if (!trigger) {
+      return;
+    }
+    const trigger_rect = trigger.getBoundingClientRect();
 
     const space_below = viewport_height - trigger_rect.bottom - MENU_OFFSET - VIEWPORT_PADDING;
     const space_above = trigger_rect.top - MENU_OFFSET - VIEWPORT_PADDING;
@@ -173,7 +203,7 @@ export function MenuContent({
       origin: `${align === "end" ? "right" : "left"} ${place_above ? "bottom" : "top"}`,
       max_height: Math.max(160, place_above ? space_above : space_below),
     });
-  }, [is_open, align, side, min_width, trigger_ref]);
+  }, [is_open, align, side, min_width, trigger_ref, anchor_x, anchor_y]);
 
   // 点面板外关闭；滚动与缩放时跟随触发点（重新定位比固定坐标更稳）。
   useEffect(() => {
