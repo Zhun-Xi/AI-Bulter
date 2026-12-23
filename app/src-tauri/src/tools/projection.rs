@@ -24,7 +24,7 @@ pub fn to_spec(definition: &ToolDefinition) -> ToolSpec {
 /// 在基础投影之上注入可选 `intent` 参数。
 ///
 /// 所有工具（含外部 MCP）都会被注入，由执行前统一剥离，因此不会污染服务器的真实 Schema。
-/// 工具若已自行声明 `intent`（`show_cards` / `send_bubble`），保持原声明不动。
+/// 工具若已自行声明 `intent`（`show_cards` / `send_message_to_user`），保持原声明不动。
 pub fn to_spec_with_intent(definition: &ToolDefinition) -> ToolSpec {
     ToolSpec {
         name: definition.model_name.clone(),

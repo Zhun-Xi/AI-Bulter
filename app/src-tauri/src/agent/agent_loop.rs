@@ -636,31 +636,17 @@ async fn drive_agent_with_process(
                 if let Some(block) = text_block {
                     outcome.blocks.push(block);
                 }
-                // 终态工具（`stop_turn_on_success`）：正文非空时执行完直接结束本轮，
-                // 不再请求模型；正文为空时执行后继续生成正式回答，且不覆盖已有正文。
-                // 声明来自工具定义本身，调用方不再按 server_id 判断。
-                let bypass_only = !tool_calls.is_empty()
+                // 终态工具（`stop_turn_on_success`）声明在 ToolDefinition 上，调用方不按
+                // server_id 或工具名分支。
+                let stop_turn_only = !tool_calls.is_empty()
                     && tool_calls.iter().all(|call| {
                         registry
                             .resolve(&call.name)
                             .map(|definition| definition.stop_turn_on_success)
                             .unwrap_or(false)
                     });
-                let send_message_only = !tool_calls.is_empty()
-                    && tool_calls.iter().all(|call| {
-                        registry
-                            .resolve(&call.name)
-                            .map(|definition| {
-                                definition.origin
-                                    == ToolOrigin::Builtin(crate::tools::BuiltinProvider::Ui)
-                                    && crate::tools::builtin::ui::is_send_message_tool(
-                                        &definition.tool_name,
-                                    )
-                            })
-                            .unwrap_or(false)
-                    });
-                let content_is_empty = content.trim().is_empty();
-                if !bypass_only || !content_is_empty {
+                let round_content_non_empty = !content.trim().is_empty();
+                if !stop_turn_only || round_content_non_empty {
                     outcome.content = content.clone();
                 }
                 outcome.reasoning.push_str(&reasoning);
@@ -681,6 +667,7 @@ async fn drive_agent_with_process(
                 in_flight.push(assistant_message.clone());
                 outcome.protocol_messages.push(assistant_message);
 
+                let blocks_before_stage = outcome.blocks.len();
                 let stage = run_tool_stage(
                     state,
                     registry,
@@ -719,18 +706,17 @@ async fn drive_agent_with_process(
                             ToolCallStatus::Denied | ToolCallStatus::Error
                         )
                     });
-                let has_failed_call = outcome
-                    .tool_calls
-                    .iter()
-                    .filter(|view| round_ids.contains(view.id.as_str()))
-                    .any(|view| view.status == ToolCallStatus::Error);
-                // 仅调用 send_message_to_user 且全部成功时直接结束本轮，避免强制二次请求诱导模型吐出
-                // 「已回复。」「（本轮回复已发出，无需其他操作）」或重复正文。
-                if send_message_only && !has_failed_call {
-                    outcome.status = NodeStatus::Complete;
-                    break;
-                }
-                if bypass_only && !content_is_empty && !has_unsettled_call {
+                // 终态工具（`stop_turn_on_success`）成功即收尾：本轮已产出面向用户的文本
+                // （模型正文，或工具产生的文本块，例如 send_message_to_user），且没有被拒/失败的调用。
+                // 正文与文本块都为空时继续请求模型生成正式回答；失败/被拒时必须回灌模型补回执。
+                let produced_text_block = outcome.blocks[blocks_before_stage..].iter().any(|block| {
+                    matches!(
+                        block,
+                        MessageBlock::Text { content, .. } if !content.trim().is_empty()
+                    )
+                });
+                let has_user_text = round_content_non_empty || produced_text_block;
+                if stop_turn_only && has_user_text && !has_unsettled_call {
                     outcome.status = NodeStatus::Complete;
                     break;
                 }
@@ -760,13 +746,13 @@ fn resolve_round_overall_intent(
     tool_calls: &[ToolCallView],
     process_items: &[SummaryItem],
 ) -> Option<String> {
-    // 优先使用 send_message_to_user（兼容历史 send_bubble）显式提交的整体行动意图（取最后一次）。
+    // 优先使用 send_message_to_user 显式提交的整体行动意图（取最后一次）。
     if let Some(intent) = tool_calls
         .iter()
         .rev()
         .filter(|view| {
             view.server_id == crate::tools::builtin::ui::SERVER_ID
-                && crate::tools::builtin::ui::is_send_message_tool(&view.tool_name)
+                && view.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER
         })
         .find_map(|view| {
             view.intent
@@ -1476,12 +1462,12 @@ async fn run_tool_stage(
             Some(definition) => classify_tool_behavior(definition),
             None => (BehaviorType::Connector, Some("plug".to_string())),
         };
-        // 气泡工具的摘要按「助手正文」归类，其余工具按「工具调用」归类。
-        let is_bubble = definition.as_ref().is_some_and(|definition| {
+        // 消息工具的摘要按「助手正文」归类，其余工具按「工具调用」归类。
+        let is_message_tool = definition.as_ref().is_some_and(|definition| {
             definition.origin == ToolOrigin::Builtin(crate::tools::BuiltinProvider::Ui)
-                && crate::tools::builtin::ui::is_send_message_tool(&definition.tool_name)
+                && definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER
         });
-        let summary_source = if is_bubble {
+        let summary_source = if is_message_tool {
             SummarySource::AssistantText
         } else {
             SummarySource::ToolCalling

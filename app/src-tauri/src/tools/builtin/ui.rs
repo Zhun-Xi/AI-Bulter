@@ -16,13 +16,6 @@ pub const SERVER_ID: &str = "builtin-ui";
 pub const TOOL_SHOW_CARDS: &str = "show_cards";
 /// 向用户发送正文消息气泡；`intent` 为本轮聊天的整体行动意图。
 pub const TOOL_SEND_MESSAGE_TO_USER: &str = "send_message_to_user";
-/// 历史工具名兼容常量；新请求仅暴露 [`TOOL_SEND_MESSAGE_TO_USER`]。
-pub const TOOL_SEND_BUBBLE: &str = "send_bubble";
-
-/// 判断是否为「向用户发送消息」类 UI 工具（含历史名 `send_bubble`）。
-pub fn is_send_message_tool(tool_name: &str) -> bool {
-    tool_name == TOOL_SEND_MESSAGE_TO_USER || tool_name == TOOL_SEND_BUBBLE
-}
 
 /// 两个工具的定义。始终自动放行，不触发审批弹窗。
 pub fn tool_definitions() -> Vec<ToolDefinition> {
@@ -85,6 +78,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             ToolOrigin::Builtin(BuiltinProvider::Ui),
         )
         .with_approval(ToolApprovalSpec::SKIP)
+        // 消息即最终答复：本轮只调用了它且成功送达时直接收尾，
+        // 不再请求模型追加「已回复」之类的确认文本。
+        .with_stop_turn_on_success(true)
         .with_search_hint("向用户发送正文消息气泡"),
     ]
 }
@@ -155,7 +151,7 @@ pub fn execute(
             .to_string();
             Ok((reply, block))
         }
-        name if is_send_message_tool(name) => {
+        TOOL_SEND_MESSAGE_TO_USER => {
             // `intent` 已由 `run_tool_stage` 通过 `extract_and_strip_intent` 提前提取并剥离。
             let content = object
                 .get("content")
@@ -192,12 +188,21 @@ mod tests {
             assert_eq!(definition.server_id, "builtin-ui");
             assert_eq!(definition.approval, ToolApprovalSpec::SKIP);
             assert!(!definition.approval.needs_approval);
-            assert!(!definition.stop_turn_on_success);
             assert_eq!(
                 definition.exposure,
                 crate::tools::ToolExposure::Direct
             );
         }
+        let cards = definitions
+            .iter()
+            .find(|definition| definition.tool_name == TOOL_SHOW_CARDS)
+            .expect("应包含 show_cards");
+        assert!(!cards.stop_turn_on_success);
+        let message = definitions
+            .iter()
+            .find(|definition| definition.tool_name == TOOL_SEND_MESSAGE_TO_USER)
+            .expect("应包含 send_message_to_user");
+        assert!(message.stop_turn_on_success, "消息工具成功即收尾本轮");
     }
 
     #[test]
@@ -212,8 +217,6 @@ mod tests {
             .expect("schema 应含 required");
         assert!(required.iter().any(|value| value == "content"));
         assert!(required.iter().any(|value| value == "intent"));
-        assert!(is_send_message_tool(TOOL_SEND_MESSAGE_TO_USER));
-        assert!(is_send_message_tool(TOOL_SEND_BUBBLE));
     }
 
     #[test]
@@ -250,8 +253,6 @@ mod tests {
             MessageBlock::Text { content, .. } => assert_eq!(content, "在的"),
             other => panic!("应为 Text，实际 {other:?}"),
         }
-        // 历史名仍可执行，避免旧协议回放/模型幻觉时直接报错。
-        assert!(execute(TOOL_SEND_BUBBLE, &json!({"content": "旧名"}), 6).is_ok());
     }
 
     #[test]

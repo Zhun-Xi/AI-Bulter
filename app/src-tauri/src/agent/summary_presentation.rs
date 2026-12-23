@@ -14,7 +14,7 @@ use crate::tools::definition::{BuiltinProvider, ToolDefinition, ToolOrigin};
 pub fn classify_tool_behavior(definition: &ToolDefinition) -> (BehaviorType, Option<String>) {
     match definition.origin {
         ToolOrigin::Builtin(BuiltinProvider::Ui) => {
-            if crate::tools::builtin::ui::is_send_message_tool(&definition.tool_name) {
+            if definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER {
                 (BehaviorType::OutputText, Some("message-circle".to_string()))
             } else {
                 (BehaviorType::OtherTool, Some("layout-grid".to_string()))
@@ -48,7 +48,7 @@ pub fn fallback_tool_intent(definition: Option<&ToolDefinition>, tool_name: &str
         && definition.origin == ToolOrigin::Builtin(BuiltinProvider::Ui)
     {
         return match name {
-            name if crate::tools::builtin::ui::is_send_message_tool(name) => {
+            crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER => {
                 "正在向你写入发送消息".to_string()
             }
             crate::tools::builtin::ui::TOOL_SHOW_CARDS => "正在为你整理展示卡片".to_string(),

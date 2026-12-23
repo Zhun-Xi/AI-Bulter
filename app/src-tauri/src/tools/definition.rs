@@ -247,7 +247,7 @@ pub struct ToolCallResult {
     pub ok: bool,
     pub content: String,
     pub is_error: bool,
-    /// 部分内置工具（`show_cards` / `send_bubble`）在回填模型文本之外还会产出
+    /// 部分内置工具（`show_cards` / `send_message_to_user`）在回填模型文本之外还会产出
     /// 一个待追加到助手消息里的消息块。不是工具的东西一律为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<crate::store::models::MessageBlock>,
