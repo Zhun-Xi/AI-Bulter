@@ -13,6 +13,7 @@ import {
   renameConversationFolder,
   toggleConversationPinned,
 } from "@/api/conversation_api";
+import { isTauriEnv } from "@/api/transport";
 import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { useAppStore, readErrorMessage } from "@/stores/app_store";
 
@@ -210,3 +211,18 @@ export const useSessionStore = create<SessionState>()((set, get) => {
     },
   };
 });
+
+const CONVERSATION_TITLE_UPDATED_EVENT = "conversation-title-updated";
+
+if (isTauriEnv()) {
+  // 后台自动话题命名完成：静默刷新会话列表，侧栏与聊天页/历史页标题随之更新。
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) =>
+      listen(CONVERSATION_TITLE_UPDATED_EVENT, () => {
+        void useSessionStore.getState().refresh();
+      }),
+    )
+    .catch(() => {
+      // 事件监听不可用时忽略；切换会话/窗口重新聚焦仍会刷新列表。
+    });
+}

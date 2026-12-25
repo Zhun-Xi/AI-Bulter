@@ -4,7 +4,7 @@ import {
   ChevronRight,
   Folder,
   FolderPlus,
-  MessageCircleDashed,
+  HatGlasses,
   MessageCirclePlus,
   Pencil,
   Trash2,
@@ -21,10 +21,12 @@ import { TextInput } from "@/ui/primitives/input";
 import { Alert } from "@/ui/primitives/alert";
 import { Menu, MenuContent, MenuItem, MenuSeparator } from "@/ui/primitives/menu";
 import { SearchField } from "@/ui/primitives/search_field";
+import { Tooltip } from "@/ui/primitives/tooltip";
 import { FLIP_ITEM_ATTRIBUTE, useFlipList } from "@/ui/motion/use_flip_list";
 import { ConversationItem } from "./conversation_item";
 import { SidebarFormSheet } from "./sidebar_form_sheet";
 import { SidebarRowMenuTrigger } from "./sidebar_row_action";
+import { SIDEBAR_GUTTER_X, SIDEBAR_ROW_X } from "./sidebar_geometry";
 
 export interface SessionSidebarProps {
   /** 点击导航项后的收尾动作（关闭抽屉/覆盖层）。 */
@@ -170,45 +172,41 @@ function SessionSidebarImpl({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-col gap-2 px-3 pb-2 pt-3">
+      <div className={cn("flex shrink-0 flex-col gap-2 pb-2 pt-3", SIDEBAR_GUTTER_X)}>
         {show_header ? (
           <>
-            <Button
-              variant="tonal"
-              className="w-full justify-start gap-2"
-              onClick={handleNewSession}
-            >
-              <MessageCirclePlus size={14} />
-              新建会话
-            </Button>
-            {/*
-             * 临时会话是「新建什么」的一个变体，不是另一个动作。
-             * 它只在草稿页上有意义（点了才会以临时模式开新会话），
-             * 所以不再挤占主按钮的文案与图标。
-             */}
-            {is_draft_page ? (
-              <button
-                type="button"
-                aria-pressed={draft_mode === "temp"}
-                onClick={toggleTempMode}
-                className={cn(
-                  "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
-                  draft_mode === "temp"
-                    ? "text-accent"
-                    : "text-muted hover:bg-hover hover:text-fg-soft",
-                )}
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="tonal"
+                className="min-w-0 flex-1 justify-start gap-2"
+                onClick={handleNewSession}
               >
-                <MessageCircleDashed size={14} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate">临时会话（不保存）</span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    draft_mode === "temp" ? "bg-accent" : "bg-transparent",
-                  )}
-                />
-              </button>
-            ) : null}
+                <MessageCirclePlus size={14} />
+                新建会话
+              </Button>
+              {/*
+               * 临时会话是「新建什么」的一个变体，不是另一个动作：
+               * 它只在草稿页上有意义，收成主按钮右侧的单图标钮，
+               * 用「帽子眼镜」图标表示不保存的临时模式，悬停弹出文字提示。
+               */}
+              {is_draft_page ? (
+                <Tooltip label="临时会话" align="end">
+                  <IconButton
+                    label="临时会话"
+                    title={undefined}
+                    size="md"
+                    aria-pressed={draft_mode === "temp"}
+                    onClick={toggleTempMode}
+                    className={cn(
+                      draft_mode === "temp" &&
+                        "bg-accent-soft text-accent hover:bg-accent/15 hover:text-accent",
+                    )}
+                  >
+                    <HatGlasses size={16} aria-hidden="true" />
+                  </IconButton>
+                </Tooltip>
+              ) : null}
+            </div>
           </>
         ) : null}
         <SearchField
@@ -217,11 +215,11 @@ function SessionSidebarImpl({
           aria_label="搜索会话"
           placeholder="搜索会话"
         />
-        <div className="flex items-center justify-between px-1">
+        <div className={cn("flex items-center justify-between", SIDEBAR_ROW_X)}>
           <span className="text-[11.5px] font-medium text-muted">会话历史</span>
           <IconButton
             label="新建文件夹"
-            size="sm"
+            size="xs"
             onClick={() => {
               setNewFolderName("");
               setCreateFolderOpen(true);
@@ -232,7 +230,7 @@ function SessionSidebarImpl({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
+      <div className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain pb-3", SIDEBAR_GUTTER_X)}>
         {is_searching ? (
           <SessionGroup
             title="搜索结果"
@@ -391,10 +389,10 @@ function SessionGroup({
   }
   return (
     <div className="mb-2">
-      <p className="px-2.5 pb-1 text-[11.5px] font-medium text-muted">{title}</p>
+      <p className={cn("pb-1 text-[11.5px] font-medium text-muted", SIDEBAR_ROW_X)}>{title}</p>
       <div ref={list_ref} className="flex flex-col gap-0.5">
         {conversations.length === 0 ? (
-          <p className="px-2.5 py-2 text-[12.5px] text-muted">{empty_text}</p>
+          <p className={cn("py-2 text-[12.5px] text-muted", SIDEBAR_ROW_X)}>{empty_text}</p>
         ) : (
           conversations.map((conversation) => (
             <div key={conversation.id} {...{ [FLIP_ITEM_ATTRIBUTE]: conversation.id }}>
@@ -433,12 +431,15 @@ function FolderGroup({
   const list_ref = useFlipList<HTMLDivElement>([conversations]);
   return (
     <div className="mb-2">
-      <div className="group flex items-center gap-1">
+      <div className="group relative flex items-center gap-1">
         <button
           type="button"
           aria-expanded={!is_collapsed}
           onClick={on_toggle}
-          className="flex min-w-0 flex-1 touch:min-h-11 items-center gap-1.5 rounded-control px-2.5 py-1 text-left text-[11.5px] font-medium text-muted transition-colors hover:text-fg"
+          className={cn(
+            "flex min-w-0 flex-1 touch:min-h-11 items-center gap-1.5 rounded-control py-1 text-left text-[11.5px] font-medium text-muted transition-colors hover:text-fg",
+            SIDEBAR_ROW_X,
+          )}
         >
           <ChevronRight
             size={13}
@@ -449,15 +450,28 @@ function FolderGroup({
           />
           <Folder size={13} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{folder.name}</span>
-          <span className="shrink-0 tabular-nums">{conversations.length}</span>
+          {/*
+           * 计数占住行尾 28px 槽、贴内容右缘；悬停时渐隐，把同一槽位让给「…」。
+           * 两者叠在同一位置，不再用不可见按钮把计数推左 28px。
+           */}
+          <span
+            className={cn(
+              "min-w-7 shrink-0 text-right tabular-nums transition-opacity duration-[var(--duration-instant)]",
+              "md:fine:group-hover:opacity-0 md:fine:group-focus-within:opacity-0",
+            )}
+          >
+            {conversations.length}
+          </span>
         </button>
         <Menu>
           <SidebarRowMenuTrigger
             label={`文件夹操作：${folder.name}`}
             onPointerDown={(event) => event.stopPropagation()}
             className={cn(
-              "transition-opacity",
-              "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
+              "absolute right-2.5 top-1/2 -translate-y-1/2 transition-opacity",
+              "opacity-0 focus-visible:opacity-100 group-hover:opacity-100",
+              // 触控 / 窄屏没有悬停：入口常显并回到行内流式占位，不叠在计数上。
+              "touch:static touch:right-auto touch:top-auto touch:translate-y-0 touch:mr-2.5 touch:opacity-100",
             )}
           />
           <MenuContent align="end">

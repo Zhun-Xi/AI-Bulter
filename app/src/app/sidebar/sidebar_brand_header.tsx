@@ -1,6 +1,7 @@
 import app_icon_url from "@/assets/app_icon.png";
 import { PanelLeftClose } from "lucide-react";
 import { IconButton } from "@/ui/primitives/button";
+import { SIDEBAR_TOP_ROW_X } from "./sidebar_geometry";
 
 export interface SidebarBrandHeaderProps {
   toggle_label: string;
@@ -13,12 +14,13 @@ export interface SidebarBrandHeaderProps {
  */
 export function SidebarBrandHeader({ toggle_label, on_toggle }: SidebarBrandHeaderProps) {
   return (
-    <div className="flex shrink-0 items-center gap-2 px-3 pt-3">
+    <div className={`flex shrink-0 items-center gap-2 pt-3 ${SIDEBAR_TOP_ROW_X}`}>
       <img src={app_icon_url} alt="" className="size-7 rounded-lg" />
       <span className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-fg">
         AI-Bulter
       </span>
-      <IconButton label={toggle_label} size="sm" onClick={on_toggle}>
+      {/* xs(28px) 与行尾「…」按钮同尺寸，悬停常显的图标右缘才能落在同一条线上。 */}
+      <IconButton label={toggle_label} size="xs" onClick={on_toggle}>
         <PanelLeftClose size={16} />
       </IconButton>
     </div>

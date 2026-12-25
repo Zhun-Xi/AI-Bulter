@@ -582,16 +582,7 @@ export function ChatPage() {
             ref={composer_overlay_ref}
             className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
           >
-            {/* 底部对比度增强渐变：存在消息内容时铺在主内容区与悬浮输入栏之间。 */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[calc(100%+28px)]"
-              style={{
-                background:
-                  "linear-gradient(to top, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0) 100%)",
-              }}
-            />
-            <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-6">
+            <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-3">
               <div className="pointer-events-auto">
                 <ChatComposer {...composer_binding} on_send={handleSend} />
               </div>

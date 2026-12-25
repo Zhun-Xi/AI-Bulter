@@ -2,6 +2,7 @@
 //!
 //! - `app_open_day_has_items`：数据中的 `occurrences` 非空；可选 `firstOpenOnly` 与本地时间窗 `[from, to)`。
 //! - `gap_before_next`：当前不在任何事件中、下一项是 `nextKind`、且 `0 < startAt - now <= lead`。
+//! - `ongoing_or_upcoming_event`：当前有 `nextKind` 事件进行中，或下一项是 `nextKind` 且即将开始。
 //!
 //! 输入 `now_ms` 由求值入口统一注入，不读取真实当前时间，便于单测固定边界。
 
@@ -112,6 +113,51 @@ fn evaluate_gap_before_next(
     delta > 0 && delta <= lead_ms
 }
 
+fn evaluate_ongoing_or_upcoming_event(
+    data: &HashMap<String, Value>,
+    data_key: &str,
+    next_kind: &str,
+    max_lead_minutes: u32,
+    now_ms: i64,
+) -> bool {
+    let Some(result) = data.get(data_key) else {
+        return false;
+    };
+    // 进行中的当前事件：kind 匹配且 startAt <= now < endAt。
+    if let Some(current) = result.get("currentEvent").filter(|value| !value.is_null())
+        && current.get("kind").and_then(Value::as_str) == Some(next_kind)
+        && current
+            .get("startAt")
+            .and_then(Value::as_i64)
+            .is_some_and(|start_at| start_at <= now_ms)
+        && current
+            .get("endAt")
+            .and_then(Value::as_i64)
+            .is_some_and(|end_at| now_ms < end_at)
+    {
+        return true;
+    }
+    // 否则只能在没有事件进行中时，命中提前量内的下一场同类型事件。
+    if result.get("insideEvent").and_then(Value::as_bool) != Some(false) {
+        return false;
+    }
+    let Some(next) = result
+        .get("nextEvent")
+        .filter(|value| !value.is_null())
+    else {
+        return false;
+    };
+    if next.get("kind").and_then(Value::as_str) != Some(next_kind) {
+        return false;
+    }
+    let Some(start_at) = next.get("startAt").and_then(Value::as_i64) else {
+        return false;
+    };
+    let delta = start_at.saturating_sub(now_ms);
+    let lead_ms = i64::from(max_lead_minutes).saturating_mul(MINUTE_MS);
+    delta > 0 && delta <= lead_ms
+}
+
 /// 对单条规则条件求值。数据键缺失或数据结构不符合约定时返回 false（由调用方记录诊断）。
 pub fn evaluate_condition(
     condition: &ProactiveCondition,
@@ -137,6 +183,17 @@ pub fn evaluate_condition(
             next_kind,
             max_lead_minutes,
         } => evaluate_gap_before_next(
+            data,
+            data_key,
+            next_kind,
+            *max_lead_minutes,
+            now_ms,
+        ),
+        ProactiveCondition::OngoingOrUpcomingEvent {
+            data_key,
+            next_kind,
+            max_lead_minutes,
+        } => evaluate_ongoing_or_upcoming_event(
             data,
             data_key,
             next_kind,
@@ -395,6 +452,99 @@ mod tests {
         assert!(!evaluate_condition(
             &condition,
             &next_data("next", false, Some(over_lead)),
+            now,
+            false
+        ));
+    }
+
+    #[test]
+    fn ongoing_or_upcoming_event_prefers_running_event_then_falls_back_to_next() {
+        let now = local_ms(2027, 1, 5, 10, 0, 0);
+        let condition = ProactiveCondition::OngoingOrUpcomingEvent {
+            data_key: "next".into(),
+            next_kind: "event".into(),
+            max_lead_minutes: 60,
+        };
+        let ongoing = json!({
+            "kind": "event",
+            "startAt": now - 30 * MINUTE_MS,
+            "endAt": now + 30 * MINUTE_MS,
+        });
+        let next_soon = json!({
+            "kind": "event",
+            "startAt": now + 20 * MINUTE_MS,
+            "endAt": now + 80 * MINUTE_MS,
+        });
+        let next_later = json!({
+            "kind": "event",
+            "startAt": now + 90 * MINUTE_MS,
+            "endAt": now + 150 * MINUTE_MS,
+        });
+        let payload = |current: Value, inside: bool, next: Value| {
+            let mut data = HashMap::new();
+            data.insert(
+                "next".to_string(),
+                json!({
+                    "now": now,
+                    "insideEvent": inside,
+                    "currentEvent": current,
+                    "nextEvent": next,
+                }),
+            );
+            data
+        };
+
+        // 进行中事件命中（即使还有下一场事件）。
+        assert!(evaluate_condition(
+            &condition,
+            &payload(ongoing.clone(), true, next_later.clone()),
+            now,
+            false
+        ));
+
+        // 当前事件已结束（endAt <= now）不算进行中；在事件中时也不回退到下一场。
+        let ended = json!({
+            "kind": "event",
+            "startAt": now - 60 * MINUTE_MS,
+            "endAt": now,
+        });
+        assert!(!evaluate_condition(
+            &condition,
+            &payload(ended, true, next_soon.clone()),
+            now,
+            false
+        ));
+
+        // 不在事件中：下一场在提前量内命中。
+        assert!(evaluate_condition(
+            &condition,
+            &payload(Value::Null, false, next_soon.clone()),
+            now,
+            false
+        ));
+        // 超出提前量 / 类型不符不命中。
+        assert!(!evaluate_condition(
+            &condition,
+            &payload(Value::Null, false, next_later),
+            now,
+            false
+        ));
+        let todo = json!({ "kind": "todo", "startAt": now + 10 * MINUTE_MS });
+        assert!(!evaluate_condition(
+            &condition,
+            &payload(Value::Null, false, todo),
+            now,
+            false
+        ));
+        // 当前事件类型不符时不算进行中；即使 next 合法，insideEvent=true 也不回退。
+        let todo_now = json!({
+            "kind": "todo",
+            "startAt": now - 10 * MINUTE_MS,
+            "endAt": now + 10 * MINUTE_MS,
+        });
+        assert!(!evaluate_condition(
+            &condition,
+            &payload(todo_now, true, next_soon),
             now,
             false
         ));

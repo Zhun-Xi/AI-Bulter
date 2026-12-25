@@ -22,7 +22,10 @@ import { buildActivePath } from "@/shared/lib/branch";
 import { generateId } from "@/shared/lib/id";
 import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
-import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
+import {
+  ElasticScrollView,
+  type LayerCommitDetail,
+} from "@/ui/primitives/elastic_scroll";
 import {
   ChatColumnWidthProvider,
   type ChatColumnWidthStore,
@@ -60,9 +63,17 @@ const EMPTY_MODEL_SELECTION: ChatModelSelection = {
   reasoning_effort: null,
 };
 
+/** 相邻用户 prompt 间隔达到 10 分钟即视为非连续对话，插入时间 + 话题分段标签。 */
+const HISTORY_CONTINUITY_GAP_MS = 10 * 60 * 1000;
+/** 分段标签自身高度估算（mt-3 + 两行 20px 文本 + mb-5），仅用于虚拟列表未测量前占位。 */
+const HISTORY_SEGMENT_LABEL_HEIGHT = 72;
+
 /** 未测量项的估算高度（含行间距 20px）。 */
 function estimate_history_item_height(item: HistoryItemDescriptor): number {
-  return item.node.role === "user" ? 96 : 196;
+  if (item.node.role === "user") {
+    return item.segment_label ? 96 + HISTORY_SEGMENT_LABEL_HEIGHT : 96;
+  }
+  return 196;
 }
 
 /** 快照快照中若存在待审批但节点工具轨迹尚未落盘，补一张占位审批卡（与 chat_store 同语义）。 */
@@ -445,6 +456,9 @@ export function HistoryPage() {
   const items = useMemo<HistoryItemDescriptor[]>(() => {
     const flat: HistoryItemDescriptor[] = [];
     const has_live_bound = Boolean(live_bound_title_id && live_bound_rounds);
+    // 连续性的锚点用上一条用户 prompt 的时间：助手节点创建时间与所属 prompt 相同，
+    // 且不会因编辑/重新生成而变化，能稳定表达「两句话间隔了多久」。
+    let previous_user_prompt_at: number | null = null;
     for (const round of merged_rounds) {
       const conversation_id = round.conversationId;
       const is_bound_round =
@@ -473,10 +487,21 @@ export function HistoryPage() {
       );
 
       for (const node of round_nodes) {
+        const is_user = node.role === "user";
+        const segment_label =
+          is_user &&
+          previous_user_prompt_at !== null &&
+          node.createdAt - previous_user_prompt_at >= HISTORY_CONTINUITY_GAP_MS
+            ? { timestamp: node.createdAt, title: round_title }
+            : null;
+        if (is_user) {
+          previous_user_prompt_at = node.createdAt;
+        }
         flat.push({
           key: node.id,
           conversation_id,
           round_title,
+          segment_label,
           node,
           round_nodes,
           is_generating,
@@ -544,6 +569,44 @@ export function HistoryPage() {
         });
       }
     }
+
+    // 分段标签的日期显示规则：
+    // - 未跨年不显示年份；历史跨年（含往年记录）才带年份。
+    // - 历史跨日时，每个自然日仅最早一条分段标签显示日期，其余只显示时刻。
+    // - 跨月时保持显示月份（日期始终为「M月D日」）。
+    // - 不跨日时不显示日期，只显示时刻。
+    const user_timestamps = flat
+      .filter((item) => item.node.role === "user")
+      .map((item) => item.node.createdAt);
+    const current_year = new Date().getFullYear();
+    const show_year = user_timestamps.some(
+      (timestamp) => new Date(timestamp).getFullYear() !== current_year,
+    );
+    const local_day_key = (timestamp: number): string => {
+      const date = new Date(timestamp);
+      return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    };
+    const crosses_day =
+      new Set(user_timestamps.map((timestamp) => local_day_key(timestamp))).size > 1;
+    const labeled_days = new Set<string>();
+    for (const item of flat) {
+      const label = item.segment_label;
+      if (!label) {
+        continue;
+      }
+      const day_key = local_day_key(label.timestamp);
+      if (!crosses_day || labeled_days.has(day_key)) {
+        label.date_label = null;
+        continue;
+      }
+      labeled_days.add(day_key);
+      const date = new Date(label.timestamp);
+      const month = date.getMonth() + 1;
+      const day = date.getDate();
+      label.date_label = show_year
+        ? `${date.getFullYear()}年${month}月${day}日`
+        : `${month}月${day}日`;
+    }
     return flat;
   }, [
     merged_rounds,
@@ -602,7 +665,12 @@ export function HistoryPage() {
     () => ({
       id: "home",
       hint: "松手回到主动服务",
-      on_commit: () => exit_history_layer(navigate),
+      on_commit: (detail: LayerCommitDetail) =>
+        exit_history_layer(navigate, {
+          trigger: detail.trigger,
+          offset_px: detail.offset_px,
+          velocity_px_ms: detail.velocity_px_ms,
+        }),
     }),
     [navigate],
   );
@@ -672,6 +740,7 @@ export function HistoryPage() {
               render_item={(item) => (
                 <HistoryRoundItem
                   node={item.node}
+                  segment_label={item.segment_label}
                   is_generating={item.is_generating}
                   model_selection={item.model_selection}
                   pending_approval={item.pending_approval}

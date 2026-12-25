@@ -14,6 +14,7 @@ import { Presence, type PresenceMotion } from "@/ui/motion/presence";
 import { OverlayPortal } from "@/ui/motion/overlay";
 import { useOverlayState } from "@/ui/motion/use_presence";
 import { DURATION_QUICK, DURATION_INSTANT, EASE_IN, EASE_OUT } from "@/ui/motion/curves";
+import { LiquidGlassSurface } from "./liquid_glass";
 
 const MENU_MOTION: PresenceMotion = {
   enter: {
@@ -228,7 +229,7 @@ export function MenuContent({
         motion={MENU_MOTION}
         role="menu"
         className={cn(
-          "fixed z-50 min-w-[176px] overflow-y-auto rounded-card bg-surface p-1.5 shadow-float",
+          "fixed z-50 min-w-[176px] overflow-y-auto rounded-card p-1.5 shadow-float",
           className,
         )}
         style={{
@@ -239,7 +240,15 @@ export function MenuContent({
           transformOrigin: position?.origin,
         }}
       >
-        <div ref={panel_ref}>{children}</div>
+        <LiquidGlassSurface
+          asBackground
+          variant="card"
+          requireRefractionInLight={false}
+          tintMode="uniform"
+          tintAlpha={0.78}
+          light_group="modal"
+        />
+        <div ref={panel_ref} className="relative z-10">{children}</div>
       </Presence>
     </OverlayPortal>
   );

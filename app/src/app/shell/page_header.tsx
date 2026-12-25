@@ -135,7 +135,7 @@ export function PageHeader({ config }: { config: PageHeaderConfig }) {
   );
 }
 
-function HeaderActionItem({
+export function HeaderActionItem({
   action,
   is_narrow,
 }: {

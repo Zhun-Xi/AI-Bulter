@@ -73,6 +73,7 @@ export const LiquidGlassFilter = memo(function LiquidGlassFilter({
     };
 
     let raf_id = 0;
+    let settle_timer = 0;
 
     const syncFilter = (): void => {
       const host = resolveHost();
@@ -128,14 +129,22 @@ export const LiquidGlassFilter = memo(function LiquidGlassFilter({
       }
     };
 
+    // 尺寸连续变化（高度 morph、输入框展开、窗口拖拽）时先等尺寸稳定再重烘，
+    // 避免每一帧都改写 feImage / feDisplacementMap 触发滤镜链重算。
     const schedule = (): void => {
-      if (raf_id !== 0) {
-        return;
+      if (settle_timer !== 0) {
+        window.clearTimeout(settle_timer);
       }
-      raf_id = window.requestAnimationFrame(() => {
-        raf_id = 0;
-        syncFilter();
-      });
+      settle_timer = window.setTimeout(() => {
+        settle_timer = 0;
+        if (raf_id !== 0) {
+          return;
+        }
+        raf_id = window.requestAnimationFrame(() => {
+          raf_id = 0;
+          syncFilter();
+        });
+      }, 90);
     };
 
     syncFilter();
@@ -149,6 +158,9 @@ export const LiquidGlassFilter = memo(function LiquidGlassFilter({
 
     return () => {
       observer?.disconnect();
+      if (settle_timer !== 0) {
+        window.clearTimeout(settle_timer);
+      }
       if (raf_id !== 0) {
         window.cancelAnimationFrame(raf_id);
       }

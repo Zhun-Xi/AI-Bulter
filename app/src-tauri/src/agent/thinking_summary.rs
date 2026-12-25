@@ -448,7 +448,7 @@ async fn summarize_thinking_text(
 /// 兼容 `ChatProvider::send_once` 返回原始 HTTP JSON（Chat Completions / Responses API）
 /// 或纯文本两种形态；若为 JSON 但未含有效助手文本（或 JSON 损坏），返回 None 交由本地兜底，
 /// 避免把 `{"id":"..."}` 这类响应元数据漏进 UI。
-fn extract_once_response_text(raw: &str) -> Option<String> {
+pub(crate) fn extract_once_response_text(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;

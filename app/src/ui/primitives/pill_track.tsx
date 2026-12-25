@@ -2,6 +2,7 @@ import { useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "rea
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { usePillIndicator } from "@/ui/motion/use_pill_indicator";
+import { useLightEmitter } from "@/ui/motion/use_light_field";
 import { LiquidGlassSurface } from "./liquid_glass";
 
 export interface PillItem<T extends string = string> {
@@ -19,6 +20,12 @@ export interface PillTrackProps<T extends string = string> {
   aria_label: string;
   /** glass：底栏液态玻璃胶囊；surface：页面内浅灰轨道白色滑块。 */
   variant?: "glass" | "surface";
+  /** 轨道方向：horizontal 横向（默认）/ vertical 纵向图标轨。 */
+  orientation?: "horizontal" | "vertical";
+  /** 仅显示图标，视觉隐藏标签（标签仍用于 aria-label / title）。 */
+  icon_only?: boolean;
+  /** 玻璃轨道的胶囊着色强度；默认 0.44。 */
+  tint_alpha?: number;
   /** surface 尺寸档位；glass 恒为 tab 布局。 */
   size?: "sm" | "md" | "tab";
   /** 允许长文案在窄屏上自然折成两行。 */
@@ -57,6 +64,9 @@ export function PillTrack<T extends string = string>({
   onChange,
   aria_label,
   variant = "surface",
+  orientation = "horizontal",
+  icon_only = false,
+  tint_alpha = 0.44,
   size = "md",
   multiline = false,
   className,
@@ -64,16 +74,19 @@ export function PillTrack<T extends string = string>({
   sync_key,
 }: PillTrackProps<T>) {
   const item_refs = useRef<(HTMLElement | null)[]>([]);
+  const light_emitter = useLightEmitter();
 
   const active_index = items.findIndex((item) => item.value === value);
   const is_navigation = variant === "glass" || items.some((item) => Boolean(item.href));
   const is_glass = variant === "glass" || size === "tab";
+  const is_vertical = orientation === "vertical";
 
-  const { bar_ref, pill_ref, scrub_index, handle_pointer_down, handle_pointer_move, handle_pointer_up, handle_pointer_cancel, is_click_suppressed } =
+  const { bar_ref, pill_ref, scrub_index, handle_pointer_down, is_click_suppressed } =
     usePillIndicator({
       item_count: items.length,
       active_index,
       variant: is_glass ? "glass" : "surface",
+      orientation,
       sync_key: sync_key ?? value,
       on_scrub_preview: (index) => {
         const item = items[index];
@@ -99,6 +112,18 @@ export function PillTrack<T extends string = string>({
           onChange(item.value);
         }
       },
+      on_pill_move: is_glass
+        ? (pointer_x, pointer_y, bar) => {
+            light_emitter.update_continuous("tab-pill", pointer_x, pointer_y, {
+              source_el: bar,
+            });
+          }
+        : undefined,
+      on_pill_release: is_glass
+        ? () => {
+            light_emitter.release_continuous("tab-pill");
+          }
+        : undefined,
     });
 
   const visual_active_index = scrub_index ?? active_index;
@@ -121,6 +146,17 @@ export function PillTrack<T extends string = string>({
     if (is_click_suppressed()) {
       event.preventDefault();
       return;
+    }
+    if (is_glass) {
+      // 指针点击在真实指尖/光标落点激发；键盘触发（或无坐标的合成点击）退回元素中心。
+      if (event.detail === 0 || (event.clientX === 0 && event.clientY === 0)) {
+        light_emitter.pulse_from_element(event.currentTarget, { intensity: 0.9 });
+      } else {
+        light_emitter.pulse_at_point(event.clientX, event.clientY, {
+          intensity: 0.9,
+          source_el: event.currentTarget,
+        });
+      }
     }
     if (!is_navigation) {
       if (item.value !== value) {
@@ -185,13 +221,12 @@ export function PillTrack<T extends string = string>({
       aria-label={aria_label}
       data-no-swipe=""
       onPointerDown={handle_pointer_down}
-      onPointerMove={handle_pointer_move}
-      onPointerUp={handle_pointer_up}
-      onPointerCancel={handle_pointer_cancel}
       className={cn(
         "relative flex select-none",
         is_glass
-          ? "h-[var(--mobile-tab-bar-height)] items-center rounded-pill p-1"
+          ? is_vertical
+            ? "w-fit flex-col items-center gap-1 rounded-pill p-1"
+            : "h-[var(--mobile-tab-bar-height)] items-center rounded-pill p-1"
           : "w-full items-stretch rounded-full bg-fg/[0.055] p-1",
         className,
       )}
@@ -202,7 +237,7 @@ export function PillTrack<T extends string = string>({
           variant="capsule"
           requireRefractionInLight={false}
           tintMode="subtle"
-          tintAlpha={0.44}
+          tintAlpha={tint_alpha}
         />
       ) : null}
 
@@ -225,6 +260,7 @@ export function PillTrack<T extends string = string>({
         const common_props = {
           "data-pill-item": "",
           "data-active": is_active ? "true" : undefined,
+          ...(icon_only ? { "aria-label": item.label, title: item.label } : {}),
           tabIndex: is_active || (active_index < 0 && index === 0) ? 0 : -1,
           onClick: (event: MouseEvent<HTMLElement>) => handleItemClick(event, item, index),
           onKeyDown: (event: KeyboardEvent<HTMLElement>) => handleKeyDown(event, index),
@@ -232,6 +268,9 @@ export function PillTrack<T extends string = string>({
             is_glass
               ? GLASS_ITEM_CLASS
               : "relative z-10 flex flex-1 items-center justify-center rounded-full text-center font-medium transition-colors duration-[var(--duration-quick)] motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent",
+            is_glass &&
+              is_vertical &&
+              "size-11 min-h-0 flex-none shrink-0 gap-0",
             !is_glass && size === "sm" && "min-h-8 min-w-[40px] px-2 py-1 text-[12px]",
             !is_glass &&
               size !== "sm" &&
@@ -243,7 +282,10 @@ export function PillTrack<T extends string = string>({
             is_glass
               ? is_selected
                 ? "font-semibold text-[var(--color-tab-active-fg)]"
-                : "font-medium text-[var(--color-tab-inactive-fg)]"
+                : cn(
+                    "font-medium text-[var(--color-tab-inactive-fg)]",
+                    is_vertical && "hover:text-fg",
+                  )
               : is_selected
                 ? "text-fg"
                 : "text-fg-soft hover:text-fg",
@@ -253,8 +295,8 @@ export function PillTrack<T extends string = string>({
         if (is_glass) {
           const content = (
             <>
-              {item.icon ? renderIcon(item.icon, is_selected, 21) : null}
-              <span>{item.label}</span>
+              {item.icon ? renderIcon(item.icon, is_selected, is_vertical ? 20 : 21) : null}
+              {icon_only ? null : <span>{item.label}</span>}
             </>
           );
           if (item.href) {

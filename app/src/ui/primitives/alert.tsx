@@ -130,6 +130,7 @@ export function Alert({
           requireRefractionInLight={false}
           tintMode="uniform"
           tintAlpha={0.78}
+          light_group="modal"
         />
         <div ref={content_ref} className="relative z-10 flex flex-col p-6">
           <div className="text-left">

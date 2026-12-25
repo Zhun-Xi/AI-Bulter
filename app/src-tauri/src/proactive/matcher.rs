@@ -63,6 +63,7 @@ fn condition_data_key(condition: &ProactiveCondition) -> &str {
     match condition {
         ProactiveCondition::AppOpenDayHasItems { data_key, .. } => data_key,
         ProactiveCondition::GapBeforeNext { data_key, .. } => data_key,
+        ProactiveCondition::OngoingOrUpcomingEvent { data_key, .. } => data_key,
     }
 }
 
@@ -190,34 +191,44 @@ fn next_evaluation_at(
     // 下一事件的 lead 边界、开始与结束。
     for (service, data) in services.iter().zip(data_by_service.iter()) {
         for rule in &service.rules {
-            if let ProactiveCondition::GapBeforeNext {
-                data_key,
-                max_lead_minutes,
-                ..
-            } = &rule.when
-            {
-                let Some(next) = data
+            let event_candidate = match &rule.when {
+                ProactiveCondition::GapBeforeNext {
+                    data_key,
+                    max_lead_minutes,
+                    ..
+                } => data
                     .get(data_key)
                     .and_then(|value| value.get("nextEvent"))
                     .filter(|value| !value.is_null())
-                else {
-                    continue;
-                };
-                let lead_ms = i64::from(*max_lead_minutes).saturating_mul(MINUTE_MS);
-                if let Some(start_at) = next.get("startAt").and_then(Value::as_i64) {
-                    let lead_at = start_at.saturating_sub(lead_ms);
-                    if lead_at > now_ms {
-                        candidates.push(lead_at);
-                    }
-                    if start_at > now_ms {
-                        candidates.push(start_at);
-                    }
+                    .map(|event| (event, *max_lead_minutes)),
+                ProactiveCondition::OngoingOrUpcomingEvent {
+                    data_key,
+                    max_lead_minutes,
+                    ..
+                } => data
+                    .get(data_key)
+                    .and_then(|value| value.get("focusEvent"))
+                    .filter(|value| !value.is_null())
+                    .map(|event| (event, *max_lead_minutes)),
+                ProactiveCondition::AppOpenDayHasItems { .. } => None,
+            };
+            let Some((next, max_lead_minutes)) = event_candidate else {
+                continue;
+            };
+            let lead_ms = i64::from(max_lead_minutes).saturating_mul(MINUTE_MS);
+            if let Some(start_at) = next.get("startAt").and_then(Value::as_i64) {
+                let lead_at = start_at.saturating_sub(lead_ms);
+                if lead_at > now_ms {
+                    candidates.push(lead_at);
                 }
-                if let Some(end_at) = next.get("endAt").and_then(Value::as_i64)
-                    && end_at > now_ms
-                {
-                    candidates.push(end_at);
+                if start_at > now_ms {
+                    candidates.push(start_at);
                 }
+            }
+            if let Some(end_at) = next.get("endAt").and_then(Value::as_i64)
+                && end_at > now_ms
+            {
+                candidates.push(end_at);
             }
         }
     }
@@ -574,10 +585,30 @@ mod tests {
     }
 
     fn next_payload(now: i64, inside: bool, next: Option<Value>) -> Value {
+        let next_value = next.unwrap_or(Value::Null);
+        let focus = if inside { Value::Null } else { next_value.clone() };
         json!({
             "now": now,
             "insideEvent": inside,
-            "nextEvent": next.unwrap_or(Value::Null)
+            "currentEvent": Value::Null,
+            "nextEvent": next_value,
+            "focusEvent": focus
+        })
+    }
+
+    fn next_payload_with_current(now: i64, current: Value, next: Option<Value>) -> Value {
+        let next_value = next.unwrap_or(Value::Null);
+        let focus = if current.is_null() {
+            next_value.clone()
+        } else {
+            current.clone()
+        };
+        json!({
+            "now": now,
+            "insideEvent": !current.is_null(),
+            "currentEvent": current,
+            "nextEvent": next_value,
+            "focusEvent": focus
         })
     }
 
@@ -838,7 +869,7 @@ mod tests {
         let state = evaluate_proactive(now, false, false, &[service.clone()], &resolver).await;
         assert!(matches!(state, ProactiveHomeState::Idle { .. }));
 
-        // 事件进行中不命中（即使存在下一事件或误报 nextEvent）。
+        // insideEvent=true 但没有 currentEvent 时不命中（即使存在下一事件）。
         let resolver = schedule_resolver().with_response(
             "schedule.next",
             json!({}),
@@ -875,6 +906,39 @@ mod tests {
         );
         let state = evaluate_proactive(now, false, false, &[service], &resolver).await;
         assert!(matches!(state, ProactiveHomeState::Idle { .. }));
+    }
+
+    #[tokio::test]
+    async fn ongoing_event_matches_and_focuses_current_event_until_end() {
+        let now = local_ms(2027, 1, 5, 10, 0, 0);
+        let service = builtin_service();
+        let current = item(
+            "进行中会议",
+            "event",
+            now - 30 * MINUTE_MS,
+            Some(now + 30 * MINUTE_MS),
+        );
+        let next = event_payload(now + 2 * 60 * MINUTE_MS);
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_current(now, current, Some(next)),
+        );
+
+        let state = evaluate_proactive(now, false, false, &[service], &resolver).await;
+        let matched = widgets(&state);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].instance_id, "builtin-schedule.home:next_event");
+        assert_eq!(matched[0].widget_type, "schedule_event");
+        assert_eq!(matched[0].props["event"]["title"], "进行中会议");
+        assert_eq!(matched[0].props["event"]["startAt"], now - 30 * MINUTE_MS);
+        assert_eq!(matched[0].props["now"], now);
+
+        let ProactiveHomeState::Matched { next_evaluation_at, .. } = state else {
+            unreachable!()
+        };
+        // 进行中事件的结束时刻是下一次求值边界（结束后卡片消失/切换到下一场）。
+        assert_eq!(next_evaluation_at, Some(now + 30 * MINUTE_MS));
     }
 
     fn widget(key: &str, priority: i32, props: Value) -> WidgetActivation {
@@ -1316,7 +1380,7 @@ mod tests {
             other => panic!("明日规则条件不符: {other:?}"),
         }
         match &service.rules[2].when {
-            ProactiveCondition::GapBeforeNext {
+            ProactiveCondition::OngoingOrUpcomingEvent {
                 next_kind,
                 max_lead_minutes,
                 ..
@@ -1326,6 +1390,10 @@ mod tests {
             }
             other => panic!("事件规则条件不符: {other:?}"),
         }
+        assert_eq!(
+            service.rules[2].widgets[0].props["event"]["$ref"],
+            "next.focusEvent"
+        );
     }
 
     // -----------------------------------------------------------------------

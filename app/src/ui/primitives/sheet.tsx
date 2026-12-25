@@ -24,6 +24,7 @@ import {
   velocityMatchedEasing,
 } from "@/ui/motion/curves";
 import { GLIDE_EASING, GLIDE_OPEN_MS } from "@/ui/motion/spring";
+import { LiquidGlassSurface } from "./liquid_glass";
 
 // ── 全局多级 Sheet 栈：任意组件树打开的 Sheet 自动感知层级与堆叠深度 ──────────
 
@@ -167,6 +168,10 @@ export interface SheetProps extends Omit<ComponentProps<"div">, "onClick"> {
   desktop_width_class?: string;
   /** 打开时是否自动聚焦首个控件；自动弹出的引导工作表可设为 false 避免关闭键出现焦点框。 */
   auto_focus?: boolean;
+  /** 玻璃背景是否启用折射；默认开启。 */
+  refraction?: boolean;
+  /** 玻璃背景是否启用模糊；默认开启。 */
+  blur?: boolean;
   children: ReactNode;
 }
 
@@ -187,6 +192,8 @@ export function Sheet({
   animate_height = true,
   desktop_width_class = "max-w-[460px]",
   auto_focus,
+  refraction = true,
+  blur = true,
   className,
   children,
   ...props
@@ -369,16 +376,26 @@ export function Sheet({
             transitionDelay: is_stacked_under ? "0ms" : "45ms",
           }}
           className={cn(
-            "relative flex max-h-full flex-col overflow-hidden bg-surface outline-none will-change-transform motion-reduce:transition-none",
+            "relative flex max-h-full flex-col overflow-hidden outline-none will-change-transform motion-reduce:transition-none",
             is_narrow
-              ? "rounded-t-[26px] shadow-[0_-1px_0_rgba(255,255,255,0.6),0_-12px_40px_-10px_rgba(16,24,40,0.22)]"
-              : "rounded-[24px] shadow-[0_0_0_0.5px_rgba(16,24,40,0.08),0_24px_64px_-20px_rgba(16,24,40,0.28)]",
+              ? "rounded-t-[26px]"
+              : "rounded-[24px] shadow-float",
             is_stacked_under &&
               cn("pointer-events-none select-none", is_narrow && "rounded-t-[22px]"),
             className,
           )}
           {...props}
         >
+          <LiquidGlassSurface
+            asBackground
+            variant="card"
+            requireRefractionInLight={false}
+            tintMode="uniform"
+            tintAlpha={0.78}
+            light_group="modal"
+            refraction={refraction}
+            blur={blur}
+          />
           {/*
            * shrink-0 + 直接引用视口级 maxHeight（而非父级百分比）：
            * 外层 shell 播 height 动画时，flex-col 不会把内层压扁，
@@ -387,7 +404,7 @@ export function Sheet({
           <div
             ref={inner_measure_ref}
             style={{ maxHeight: max_height_css }}
-            className="flex min-h-0 shrink-0 flex-col"
+            className="relative z-10 flex min-h-0 shrink-0 flex-col"
           >
             {is_narrow && show_grabber ? (
               <SheetGrabber
@@ -456,7 +473,7 @@ export function SheetFooter({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-end gap-2 border-t border-line bg-surface px-4 pb-[calc(var(--safe-bottom)+12px)] pt-3 md:pb-4",
+        "flex shrink-0 items-center justify-end gap-2 border-t border-line bg-transparent px-4 pb-[calc(var(--safe-bottom)+12px)] pt-3 md:pb-4",
         className,
       )}
     >

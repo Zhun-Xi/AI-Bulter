@@ -7,6 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { prefersReducedMotion } from "./reduced_motion";
+import { trackDocumentPointer } from "./pointer_tracker";
 import {
   applyDragDelta,
   beginDrag,
@@ -19,6 +20,7 @@ import {
   pickSnapIndex,
   startSnap,
   stepPillPhysics,
+  type PillOrientation,
   type PillPhysicsState,
   type TrackMetrics,
 } from "./pill_physics";
@@ -35,23 +37,44 @@ export interface UsePillIndicatorOptions {
   /** 当前选中项；-1 表示不显示胶囊。 */
   active_index: number;
   variant: PillIndicatorVariant;
+  /** 轨道方向：horizontal 横向（默认）/ vertical 纵向。 */
+  orientation?: PillOrientation;
   /** 变化时立即同步胶囊位置（路由、选项值等）。 */
   sync_key: string;
   /** 拖动搓选经过新项时实时回调（选择型用于实时切换）。 */
   on_scrub_preview?: (index: number) => void;
   /** 松手吸附目标确定后的回调（导航型在此时跳转）。 */
   on_scrub_commit?: (index: number) => void;
+  /** 拖动搓选期间每帧回调指针的视口坐标（用于跟随手指/指针的连续移动点光源）。 */
+  on_pill_move?: (pointer_x: number, pointer_y: number, bar: HTMLElement) => void;
+  /** 拖动搓选结束（松手或取消）后回调，用于释放连续光源。 */
+  on_pill_release?: () => void;
 }
 
 interface DragSession {
   pointerId: number;
-  startX: number;
-  lastX: number;
+  /** 按下时沿主轴的坐标（横向为 clientX，纵向为 clientY）。 */
+  startPos: number;
+  /** 最近一次沿主轴的坐标。 */
+  lastPos: number;
+  /** 最近一次指针视口坐标（用于跟随手指的连续点光源）。 */
+  lastPointerX: number;
+  lastPointerY: number;
   lastTimeS: number;
   isScrubbing: boolean;
 }
 
-function measureTrackMetrics(bar: HTMLElement, itemCount: number): TrackMetrics | null {
+interface PillPointerSample {
+  pointerId: number;
+  clientX: number;
+  clientY: number;
+}
+
+function measureTrackMetrics(
+  bar: HTMLElement,
+  itemCount: number,
+  orientation: PillOrientation,
+): TrackMetrics | null {
   const barWidth = bar.clientWidth;
   const barHeight = bar.clientHeight;
   if (barWidth <= 0 || barHeight <= 0 || itemCount <= 0) {
@@ -68,18 +91,35 @@ function measureTrackMetrics(bar: HTMLElement, itemCount: number): TrackMetrics 
   const safePadTop = Number.isFinite(padTop) ? padTop : FALLBACK_INNER_PAD_PX;
   const safePadBottom = Number.isFinite(padBottom) ? padBottom : FALLBACK_INNER_PAD_PX;
 
-  const trackLeft = safePadLeft;
-  const trackRight = Math.max(trackLeft + 1, barWidth - safePadRight);
-  const baseHeight = Math.max(1, barHeight - safePadTop - safePadBottom);
-  const itemWidth = (trackRight - trackLeft) / itemCount;
+  const isVertical = orientation === "vertical";
+  // 纵向轨道把主轴与交叉轴互换：物理引擎仍只处理「一条主轴 + 交叉厚度」。
+  const primaryBar = isVertical ? barHeight : barWidth;
+  const crossBar = isVertical ? barWidth : barHeight;
+  const padMainStart = isVertical ? safePadTop : safePadLeft;
+  const padMainEnd = isVertical ? safePadBottom : safePadRight;
+  const padCrossStart = isVertical ? safePadLeft : safePadTop;
+  const padCrossEnd = isVertical ? safePadRight : safePadBottom;
+
+  const trackLeft = padMainStart;
+  const trackRight = Math.max(trackLeft + 1, primaryBar - padMainEnd);
+  const baseHeight = Math.max(1, crossBar - padCrossStart - padCrossEnd);
+  const itemPitch = (trackRight - trackLeft) / itemCount;
+  const firstItem = queryItems(bar)[0];
+  const firstItemSize = firstItem
+    ? isVertical
+      ? firstItem.offsetHeight
+      : firstItem.offsetWidth
+    : 0;
 
   return {
-    barWidth,
-    barHeight,
+    barWidth: primaryBar,
+    barHeight: crossBar,
     trackLeft,
     trackRight,
     baseHeight,
-    itemWidth,
+    itemWidth: firstItemSize > 0 ? firstItemSize : itemPitch,
+    itemPitch,
+    orientation,
   };
 }
 
@@ -88,10 +128,15 @@ function resolveItemSpan(
   index: number,
   element?: HTMLElement | null,
 ): [number, number] {
-  if (element && element.offsetWidth > 0) {
-    return [element.offsetLeft, element.offsetLeft + element.offsetWidth];
+  const isVertical = metrics.orientation === "vertical";
+  if (element) {
+    const size = isVertical ? element.offsetHeight : element.offsetWidth;
+    if (size > 0) {
+      const start = isVertical ? element.offsetTop : element.offsetLeft;
+      return [start, start + size];
+    }
   }
-  const left = metrics.trackLeft + index * metrics.itemWidth;
+  const left = metrics.trackLeft + index * metrics.itemPitch;
   return [left, left + metrics.itemWidth];
 }
 
@@ -114,6 +159,7 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
   const physics_ref = useRef<PillPhysicsState | null>(null);
   const metrics_ref = useRef<TrackMetrics | null>(null);
   const drag_ref = useRef<DragSession | null>(null);
+  const pointer_tracker_ref = useRef<{ detach: () => void } | null>(null);
   const raf_ref = useRef<number | null>(null);
   const last_frame_s_ref = useRef(0);
   const is_visible_ref = useRef(false);
@@ -133,14 +179,31 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
     pill.style.opacity = is_visible_ref.current ? "1" : "0";
     if (latest_ref.current.variant === "glass") {
       pill.style.clipPath = formatPillClipPath(state, metrics);
-      return;
+    } else {
+      const height = Math.max(0, Math.min(state.height, metrics.barHeight));
+      const length = Math.max(0, state.right - state.left);
+      if (metrics.orientation === "vertical") {
+        const width = height;
+        const left = Math.max(0, (metrics.barHeight - width) * 0.5);
+        pill.style.transform = `translate3d(${left.toFixed(2)}px, ${state.left.toFixed(2)}px, 0)`;
+        pill.style.width = `${width.toFixed(2)}px`;
+        pill.style.height = `${length.toFixed(2)}px`;
+      } else {
+        const top = Math.max(0, (metrics.barHeight - height) * 0.5);
+        pill.style.transform = `translate3d(${state.left.toFixed(2)}px, ${top.toFixed(2)}px, 0)`;
+        pill.style.width = `${length.toFixed(2)}px`;
+        pill.style.height = `${height.toFixed(2)}px`;
+      }
     }
-    const height = Math.max(0, Math.min(state.height, metrics.barHeight));
-    const top = Math.max(0, (metrics.barHeight - height) * 0.5);
-    const width = Math.max(0, state.right - state.left);
-    pill.style.transform = `translate3d(${state.left.toFixed(2)}px, ${top.toFixed(2)}px, 0)`;
-    pill.style.width = `${width.toFixed(2)}px`;
-    pill.style.height = `${height.toFixed(2)}px`;
+
+    // 仅拖动搓选期间同步连续光源位置（跟随手指 / 指针的视口坐标），
+    // 避免吸附收尾重新点亮连续光源。
+    const on_pill_move = latest_ref.current.on_pill_move;
+    const bar = bar_ref.current;
+    const drag = drag_ref.current;
+    if (on_pill_move && drag?.isScrubbing && bar) {
+      on_pill_move(drag.lastPointerX, drag.lastPointerY, bar);
+    }
   }, []);
 
   const stopLoop = useCallback(() => {
@@ -205,7 +268,11 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
       }
 
       const { active_index: current_active, item_count: current_count } = latest_ref.current;
-      const metrics = measureTrackMetrics(bar, current_count);
+      const metrics = measureTrackMetrics(
+        bar,
+        current_count,
+        latest_ref.current.orientation ?? "horizontal",
+      );
       if (!metrics) {
         return;
       }
@@ -291,65 +358,38 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
     return () => observer.disconnect();
   }, [syncPillToActive]);
 
-  useEffect(() => stopLoop, [stopLoop]);
-
-  const handlePointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0 || drag_ref.current !== null || prefersReducedMotion()) {
-        return;
-      }
-      const bar = bar_ref.current;
-      const pill = pill_ref.current;
-      const current_active = latest_ref.current.active_index;
-      if (!bar || !pill || current_active < 0) {
-        return;
-      }
-      const metrics = measureTrackMetrics(bar, latest_ref.current.item_count);
-      if (!metrics) {
-        return;
-      }
-      metrics_ref.current = metrics;
-
-      const nowS = performance.now() / 1000;
-      if (!physics_ref.current) {
-        const active = queryItems(bar)[current_active];
-        const [left, right] = resolveItemSpan(metrics, current_active, active);
-        physics_ref.current = createPillState(left, right, metrics.baseHeight, nowS);
-        is_visible_ref.current = true;
-      }
-
-      drag_ref.current = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        lastX: event.clientX,
-        lastTimeS: nowS,
-        isScrubbing: false,
-      };
-      last_preview_index_ref.current = -1;
-
-      beginPress(physics_ref.current, nowS);
-      ensureLoop();
+  useEffect(
+    () => () => {
+      pointer_tracker_ref.current?.detach();
+      pointer_tracker_ref.current = null;
+      drag_ref.current = null;
+      latest_ref.current.on_pill_release?.();
+      stopLoop();
     },
-    [ensureLoop],
+    [stopLoop],
   );
 
   const handlePointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
+    (sample: PillPointerSample) => {
       const drag = drag_ref.current;
       const bar = bar_ref.current;
       const state = physics_ref.current;
       const metrics = metrics_ref.current;
-      if (!drag || drag.pointerId !== event.pointerId || !bar || !state || !metrics) {
+      if (!drag || drag.pointerId !== sample.pointerId || !bar || !state || !metrics) {
         return;
       }
 
       const nowS = performance.now() / 1000;
-      let deltaX = event.clientX - drag.lastX;
+      const isVertical = (latest_ref.current.orientation ?? "horizontal") === "vertical";
+      const pointerPos = isVertical ? sample.clientY : sample.clientX;
+      let deltaX = pointerPos - drag.lastPos;
 
       if (!drag.isScrubbing) {
-        const totalDx = event.clientX - drag.startX;
+        const totalDx = pointerPos - drag.startPos;
         if (Math.abs(totalDx) < SCRUB_THRESHOLD_PX) {
-          drag.lastX = event.clientX;
+          drag.lastPos = pointerPos;
+          drag.lastPointerX = sample.clientX;
+          drag.lastPointerY = sample.clientY;
           drag.lastTimeS = nowS;
           return;
         }
@@ -357,14 +397,11 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
         suppress_click_ref.current = true;
         beginDrag(state, metrics, drag.lastTimeS);
         deltaX = totalDx;
-        try {
-          bar.setPointerCapture(event.pointerId);
-        } catch {
-          // 忽略不支持捕获的环境。
-        }
       }
 
-      drag.lastX = event.clientX;
+      drag.lastPos = pointerPos;
+      drag.lastPointerX = sample.clientX;
+      drag.lastPointerY = sample.clientY;
       drag.lastTimeS = nowS;
 
       applyDragDelta(state, deltaX, metrics, nowS);
@@ -373,7 +410,11 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
 
       const count = latest_ref.current.item_count;
       const centerX = (state.left + state.right) * 0.5 - metrics.trackLeft;
-      const nextIdx = clamp(Math.floor(centerX / Math.max(1, metrics.itemWidth)), 0, count - 1);
+      const nextIdx = clamp(
+        Math.floor(centerX / Math.max(1, metrics.itemPitch)),
+        0,
+        count - 1,
+      );
       setScrubIndex((prev) => (prev === nextIdx ? prev : nextIdx));
       if (last_preview_index_ref.current !== nextIdx) {
         last_preview_index_ref.current = nextIdx;
@@ -384,24 +425,18 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
   );
 
   const finishScrub = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    (sample: PillPointerSample, cancelled: boolean) => {
       const drag = drag_ref.current;
       const bar = bar_ref.current;
       const state = physics_ref.current;
       const metrics = metrics_ref.current;
-      if (!drag || drag.pointerId !== event.pointerId) {
+      if (!drag || drag.pointerId !== sample.pointerId) {
         return;
       }
       const wasScrubbing = drag.isScrubbing;
       drag_ref.current = null;
-
-      if (bar && bar.hasPointerCapture(event.pointerId)) {
-        try {
-          bar.releasePointerCapture(event.pointerId);
-        } catch {
-          // 忽略释放失败。
-        }
-      }
+      pointer_tracker_ref.current?.detach();
+      pointer_tracker_ref.current = null;
 
       if (!state || !metrics) {
         return;
@@ -429,6 +464,7 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
       const [targetLeft, targetRight] = resolveItemSpan(metrics, targetIdx, targetElement);
       startSnap(state, targetLeft, targetRight, metrics, true, nowS);
       ensureLoop();
+      latest_ref.current.on_pill_release?.();
 
       if (!cancelled) {
         latest_ref.current.on_scrub_commit?.(targetIdx);
@@ -442,14 +478,69 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
     [ensureLoop],
   );
 
-  const handlePointerUp = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => finishScrub(event, false),
-    [finishScrub],
-  );
+  const handlePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 || drag_ref.current !== null || prefersReducedMotion()) {
+        return;
+      }
+      const bar = bar_ref.current;
+      const pill = pill_ref.current;
+      const current_active = latest_ref.current.active_index;
+      if (!bar || !pill || current_active < 0) {
+        return;
+      }
+      const orientation = latest_ref.current.orientation ?? "horizontal";
+      const metrics = measureTrackMetrics(bar, latest_ref.current.item_count, orientation);
+      if (!metrics) {
+        return;
+      }
+      metrics_ref.current = metrics;
 
-  const handlePointerCancel = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => finishScrub(event, true),
-    [finishScrub],
+      const nowS = performance.now() / 1000;
+      if (!physics_ref.current) {
+        const active = queryItems(bar)[current_active];
+        const [left, right] = resolveItemSpan(metrics, current_active, active);
+        physics_ref.current = createPillState(left, right, metrics.baseHeight, nowS);
+        is_visible_ref.current = true;
+      }
+
+      const pointer_id = event.pointerId;
+      const start_pos = orientation === "vertical" ? event.clientY : event.clientX;
+      drag_ref.current = {
+        pointerId: pointer_id,
+        startPos: start_pos,
+        lastPos: start_pos,
+        lastPointerX: event.clientX,
+        lastPointerY: event.clientY,
+        lastTimeS: nowS,
+        isScrubbing: false,
+      };
+      last_preview_index_ref.current = -1;
+
+      // pointerdown 仅留在触发元素（胶囊轨道）上；移动 / 离开 / 抬起统一挂到 document。
+      pointer_tracker_ref.current?.detach();
+      pointer_tracker_ref.current = trackDocumentPointer(
+        pointer_id,
+        event.clientX,
+        event.clientY,
+        {
+          on_move(x, y) {
+            handlePointerMove({ pointerId: pointer_id, clientX: x, clientY: y });
+          },
+          on_end(x, y, inside_window) {
+            // 手指移出整个窗口 → 自动 onleave：按取消处理，吸附回当前项并释放连续光源。
+            finishScrub(
+              { pointerId: pointer_id, clientX: x, clientY: y },
+              !inside_window,
+            );
+          },
+        },
+      );
+
+      beginPress(physics_ref.current, nowS);
+      ensureLoop();
+    },
+    [ensureLoop, finishScrub, handlePointerMove],
   );
 
   const is_click_suppressed = useCallback(() => suppress_click_ref.current, []);
@@ -459,9 +550,6 @@ export function usePillIndicator(options: UsePillIndicatorOptions) {
     pill_ref,
     scrub_index,
     handle_pointer_down: handlePointerDown,
-    handle_pointer_move: handlePointerMove,
-    handle_pointer_up: handlePointerUp,
-    handle_pointer_cancel: handlePointerCancel,
     is_click_suppressed,
   };
 }

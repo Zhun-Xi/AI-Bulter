@@ -55,6 +55,7 @@ import { GroupLabel, Surface } from "@/ui/primitives/surface";
 import { AvailableModelsSheet } from "./available_models_sheet";
 import { ModelConfigDrawer } from "./model_config_drawer";
 import { ProviderPresetSheet } from "./provider_preset_sheet";
+import { useSettingsEmbedded } from "./settings_embedded";
 
 interface HeaderDraftRow extends ModelConfigHeader {
   row_id: string;
@@ -155,6 +156,7 @@ export function ProviderEditorPage({
   const navigate = useNavigate();
   const goBack = useRouteBack();
   const is_narrow = useIsNarrow();
+  const is_embedded = useSettingsEmbedded();
   const pushToast = useAppStore((state) => state.pushToast);
 
   const configs = useModelConfigStore((state) => state.configs);
@@ -270,44 +272,47 @@ export function ProviderEditorPage({
     }
   }
 
-  usePageChrome({
-    header: {
-      title: page_title,
-      titleAlign: is_narrow ? "center" : "left",
-      leftActions: is_create
-        ? is_narrow
-          ? [
+  usePageChrome(
+    {
+      header: {
+        title: page_title,
+        titleAlign: is_narrow ? "center" : "left",
+        leftActions: is_create
+          ? is_narrow
+            ? [
+                {
+                  id: "back",
+                  label: "返回",
+                  icon: <ChevronLeft size={20} />,
+                  variant: "circle",
+                  onClick: goBack,
+                },
+              ]
+            : []
+          : [
               {
                 id: "back",
                 label: "返回",
                 icon: <ChevronLeft size={20} />,
-                variant: "circle",
+                variant: is_narrow ? "circle" : "icon",
                 onClick: goBack,
               },
-            ]
-          : []
-        : [
-            {
-              id: "back",
-              label: "返回",
-              icon: <ChevronLeft size={20} />,
-              variant: is_narrow ? "circle" : "icon",
-              onClick: goBack,
-            },
-          ],
-      rightActions: [
-        {
-          id: "save-provider",
-          label: is_saving ? "保存中…" : "保存",
-          variant: "primary",
-          showLabel: true,
-          disabled: is_saving || (!is_create && !existing),
-          onClick: () => void handleSave(),
-        },
-      ],
+            ],
+        rightActions: [
+          {
+            id: "save-provider",
+            label: is_saving ? "保存中…" : "保存",
+            variant: "primary",
+            showLabel: true,
+            disabled: is_saving || (!is_create && !existing),
+            onClick: () => void handleSave(),
+          },
+        ],
+      },
+      tabBar: is_create ? MODEL_SETTINGS_TAB_BAR_CONFIG : false,
     },
-    tabBar: is_create ? MODEL_SETTINGS_TAB_BAR_CONFIG : false,
-  });
+    !is_embedded,
+  );
 
   async function handleRevealKey(): Promise<void> {
     if (!existing) {
@@ -553,11 +558,43 @@ export function ProviderEditorPage({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {is_embedded ? (
+        <div className="flex shrink-0 items-center gap-2 px-6 pb-1 pt-5">
+          {!is_create ? (
+            <button
+              type="button"
+              aria-label="返回"
+              onClick={goBack}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-fg/[0.06] text-fg-soft transition-colors hover:bg-fg/10 hover:text-fg active:bg-fg/15"
+            >
+              <ChevronLeft size={18} />
+            </button>
+          ) : null}
+          <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.01em] text-fg">
+            {page_title}
+          </h1>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={is_saving || (!is_create && !existing)}
+            onClick={() => void handleSave()}
+          >
+            {is_saving ? "保存中…" : "保存"}
+          </Button>
+        </div>
+      ) : null}
       <ElasticScrollView
         data-page-content=""
         className={cn(
-          "min-h-0 flex-1 px-4 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]",
-          is_create ? "pb-[calc(16px+var(--mobile-tab-bar-offset))]" : "pb-8",
+          "min-h-0 flex-1 px-4 md:px-6",
+          is_embedded
+            ? cn("pt-3", is_create ? "pb-6" : "pb-8")
+            : cn(
+                "pt-[calc(8px+var(--page-header-offset))] md:pt-[calc(12px+var(--page-header-offset))]",
+                is_create
+                  ? "pb-[calc(16px+var(--mobile-tab-bar-offset))]"
+                  : "pb-8",
+              ),
         )}
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5">

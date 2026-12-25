@@ -5,11 +5,14 @@
 
 use std::sync::Arc;
 
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
 
 use crate::AppState;
-use crate::agent::agent_loop::{AgentModel, AgentRun, SummaryModelTarget, run_agent};
+use crate::agent::agent_loop::{
+    AgentModel, AgentRun, AgentRunResult, SummaryModelTarget, run_agent,
+};
+use crate::agent::title_generator;
 use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::error::{AppError, AppResult};
 use crate::llm::provider::ChatProvider;
@@ -17,7 +20,7 @@ use crate::llm::reasoning::{ReasoningParams, resolve_reasoning_params};
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::session::conversation_tree;
 use crate::store::model_config_store;
-use crate::store::models::{ConversationAttachment, ConversationNode};
+use crate::store::models::{ConversationAttachment, ConversationNode, NodeStatus};
 use crate::store::tool_approval_store;
 
 use super::conversation::rename_default_conversation_title;
@@ -204,6 +207,7 @@ struct AgentRunParams {
 #[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     state: State<'_, AppState>,
+    app: AppHandle,
     conversation_id: Option<String>,
     content: String,
     request_id: String,
@@ -241,16 +245,6 @@ pub async fn send_message(
         model.as_deref(),
         reasoning_effort.as_deref(),
     )?;
-    // 附件能力校验：前端已按模型声明过滤，这里是防绕过的最终裁决。
-    validate_attachments_against_model(app_state, &model, &attachments)?;
-    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider_with_headers(
-        &model.api_format,
-        model.base_url.clone(),
-        model.api_key.clone(),
-        model.custom_headers.clone(),
-    )?);
-    let summary_target = resolve_summary_model_target(app_state, &model, &provider);
-
     let target_id = conversation_id.clone().unwrap_or_else(|| {
         if is_temp {
             crate::session::new_temp_conversation_id()
@@ -258,6 +252,16 @@ pub async fn send_message(
             uuid::Uuid::new_v4().to_string()
         }
     });
+    // 附件能力校验：前端已按模型声明过滤，这里是防绕过的最终裁决。
+    validate_attachments_against_model(app_state, &model, &attachments)?;
+    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider_with_session(
+        &model.api_format,
+        model.base_url.clone(),
+        model.api_key.clone(),
+        model.custom_headers.clone(),
+        Some(&target_id),
+    )?);
+    let summary_target = resolve_summary_model_target(app_state, &model, &provider, &target_id);
     // 按会话互斥：同一会话的校验、注册与首个节点写入串行化。
     let cancel = app_state.generation.register(&request_id, &target_id)?;
 
@@ -293,11 +297,13 @@ pub async fn send_message(
         assistant_node_id: assistant_node.id.clone(),
     });
 
+    let assistant_node_id = assistant_node.id.clone();
+    let title_target = summary_target.clone();
     let result = run_agent_cli(
         app_state,
         provider.as_ref(),
         AgentRunParams {
-            conversation_id,
+            conversation_id: conversation_id.clone(),
             request_id: request_id.clone(),
             node: assistant_node,
         },
@@ -309,7 +315,11 @@ pub async fn send_message(
     .await;
     // 终态事件发送前已释放占用；这里兜底落库失败等提前返回的路径。
     app_state.generation.remove(&request_id);
-    result
+    // 本轮回答正常结束后后台静默生成话题标题；用户已手动改名则任务内直接跳过。
+    if matches!(&result, Ok(completed) if completed.status == NodeStatus::Complete) {
+        title_generator::spawn_auto_title(app, title_target, conversation_id, assistant_node_id);
+    }
+    result.map(|_| ())
 }
 
 /// 单条消息最多携带的附件数量、提取文本总字符上限与媒体总字节上限。
@@ -422,6 +432,7 @@ fn prepare_send_exchange(
 #[tauri::command]
 pub async fn regenerate_message(
     state: State<'_, AppState>,
+    app: AppHandle,
     conversation_id: String,
     assistant_node_id: String,
     request_id: String,
@@ -437,13 +448,15 @@ pub async fn regenerate_message(
         model.as_deref(),
         reasoning_effort.as_deref(),
     )?;
-    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider_with_headers(
+    let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider_with_session(
         &model.api_format,
         model.base_url.clone(),
         model.api_key.clone(),
         model.custom_headers.clone(),
+        Some(&conversation_id),
     )?);
-    let summary_target = resolve_summary_model_target(app_state, &model, &provider);
+    let summary_target =
+        resolve_summary_model_target(app_state, &model, &provider, &conversation_id);
 
     let cancel = app_state
         .generation
@@ -472,6 +485,8 @@ pub async fn regenerate_message(
         assistant_node_id: assistant_node.id.clone(),
     });
 
+    let assistant_node_id = assistant_node.id.clone();
+    let title_target = summary_target.clone();
     let result = run_agent_cli(
         app_state,
         provider.as_ref(),
@@ -488,7 +503,10 @@ pub async fn regenerate_message(
     .await;
     // 终态事件发送前已释放占用；这里兜底落库失败等提前返回的路径。
     app_state.generation.remove(&request_id);
-    result
+    if matches!(&result, Ok(completed) if completed.status == NodeStatus::Complete) {
+        title_generator::spawn_auto_title(app, title_target, conversation_id, assistant_node_id);
+    }
+    result.map(|_| ())
 }
 
 /// 解析 thinking 摘要 `side_task` 使用的模型与 provider；未配置或配置不可用时自动沿用主模型。
@@ -496,16 +514,18 @@ fn resolve_summary_model_target(
     state: &AppState,
     active: &ActiveModel,
     active_provider: &Arc<dyn ChatProvider>,
+    conversation_id: &str,
 ) -> SummaryModelTarget {
     let settings = crate::commands::app::load_chat_process_settings(&state.db);
     if let Some(config_id) = settings.summary_model_config_id.as_deref()
         && let Ok(summary_model) =
             resolve_active_model(state, Some(config_id), settings.summary_model.as_deref(), None)
-        && let Ok(summary_provider) = crate::llm::create_provider_with_headers(
+        && let Ok(summary_provider) = crate::llm::create_provider_with_session(
             &summary_model.api_format,
             summary_model.base_url.clone(),
             summary_model.api_key.clone(),
             summary_model.custom_headers.clone(),
+            Some(conversation_id),
         )
     {
         return SummaryModelTarget {
@@ -529,7 +549,7 @@ async fn run_agent_cli(
     summary_model: Option<SummaryModelTarget>,
     cancel: tokio_util::sync::CancellationToken,
     on_event: &Channel<ChatStreamEvent>,
-) -> AppResult<()> {
+) -> AppResult<AgentRunResult> {
     run_agent(AgentRun {
         state,
         provider,

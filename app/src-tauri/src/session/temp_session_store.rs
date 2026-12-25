@@ -9,13 +9,15 @@ use crate::store::models::{
     NodeStatus, SummaryItem, shorten_preview,
 };
 
-use super::{DEFAULT_CONVERSATION_TITLE, TEMP_ID_PREFIX, now_millis};
+use super::{DEFAULT_CONVERSATION_TITLE, TEMP_ID_PREFIX, TitleSource, now_millis};
 
 #[derive(Debug, Clone)]
 pub struct TempConversation {
     pub summary: ConversationSummary,
     pub nodes: Vec<ConversationNode>,
     pub active_node_id: Option<String>,
+    /// 标题来源；仅内存使用，转正式会话时写入数据库。
+    pub title_source: TitleSource,
 }
 
 pub struct TempSessionStore {
@@ -38,11 +40,17 @@ impl TempSessionStore {
     pub fn create_session(&self, title: Option<&str>) -> AppResult<ConversationSnapshot> {
         let now = now_millis();
         let id = format!("{TEMP_ID_PREFIX}{}", uuid::Uuid::new_v4());
+        let title_was_explicit = title.map(str::trim).is_some_and(|value| !value.is_empty());
         let title = title
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(DEFAULT_CONVERSATION_TITLE)
             .to_string();
+        let title_source = if title_was_explicit {
+            TitleSource::Manual
+        } else {
+            TitleSource::Derived
+        };
         let session = TempConversation {
             summary: ConversationSummary {
                 id: id.clone(),
@@ -58,6 +66,7 @@ impl TempSessionStore {
             },
             nodes: Vec::new(),
             active_node_id: None,
+            title_source,
         };
         let snapshot = to_snapshot(&session);
         self.lock()?.insert(id, session);
@@ -99,6 +108,7 @@ impl TempSessionStore {
             },
             nodes: stored_nodes,
             active_node_id: active_node_id.map(str::to_string),
+            title_source: TitleSource::Derived,
         };
         refresh_summary(&mut session);
         let snapshot = to_snapshot(&session);
@@ -171,6 +181,7 @@ impl TempSessionStore {
             .get_mut(conversation_id)
             .ok_or_else(|| AppError::NotFound(format!("临时会话 {conversation_id} 不存在")))?;
         session.summary.title = title.to_string();
+        session.title_source = TitleSource::Manual;
         session.summary.updated_at = now_millis();
         Ok(session.summary.clone())
     }
@@ -310,11 +321,45 @@ impl TempSessionStore {
         })
     }
 
-    pub fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()> {
-        self.update_session(conversation_id, |session| {
-            session.summary.title = title.to_string();
-            session.summary.updated_at = now_millis();
-        })
+    /// 首条消息派生标题：仅标题来源仍为 `derived` 时写入。
+    pub fn set_derived_title_if_derived(
+        &self,
+        conversation_id: &str,
+        title: &str,
+    ) -> AppResult<bool> {
+        let mut sessions = self.lock()?;
+        let Some(session) = sessions.get_mut(conversation_id) else {
+            return Ok(false);
+        };
+        if session.title_source != TitleSource::Derived {
+            return Ok(false);
+        }
+        session.summary.title = title.to_string();
+        session.summary.updated_at = now_millis();
+        Ok(true)
+    }
+
+    /// 后台自动话题命名结果：仅 `derived` 可覆盖为 `generated`；用户手动改名后静默跳过。
+    pub fn apply_generated_title(&self, conversation_id: &str, title: &str) -> AppResult<bool> {
+        let mut sessions = self.lock()?;
+        let Some(session) = sessions.get_mut(conversation_id) else {
+            return Ok(false);
+        };
+        if session.title_source != TitleSource::Derived {
+            return Ok(false);
+        }
+        session.summary.title = title.to_string();
+        session.title_source = TitleSource::Generated;
+        session.summary.updated_at = now_millis();
+        Ok(true)
+    }
+
+    /// 读取标题来源；会话不存在返回 `None`。
+    pub fn title_source(&self, conversation_id: &str) -> AppResult<Option<TitleSource>> {
+        Ok(self
+            .lock()?
+            .get(conversation_id)
+            .map(|session| session.title_source))
     }
 
     fn update_session(

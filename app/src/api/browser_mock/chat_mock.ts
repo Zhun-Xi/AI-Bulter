@@ -13,6 +13,7 @@ import {
   createAssistantSibling,
   ensureNotStreaming,
   findNodeInRecord,
+  generateMockTopicTitle,
   renameDefaultTitle,
 } from "./conversation_mock";
 import { reconcileHistoryConversation } from "./history_mock";
@@ -711,11 +712,15 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
     blocks,
     process_items,
   );
+  if (result.status === "complete") {
+    generateMockTopicTitle(record, prompt);
+  }
 }
 
 function createEmptyRecord(conversation_id: string, is_temp: boolean): MockConversationRecord {
   const now = Date.now();
   return {
+    titleSource: "derived",
     summary: {
       id: conversation_id,
       title: DEFAULT_CONVERSATION_TITLE,

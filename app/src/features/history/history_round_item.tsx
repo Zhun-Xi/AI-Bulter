@@ -10,11 +10,22 @@ import type { ChatModelSelection } from "@/features/chat/model_selector";
 import { SummaryBar } from "@/features/chat/summary_bar";
 import { resolveNodeProcessItems } from "@/features/chat/summary_icons";
 import { useSummaryQueue } from "@/features/chat/summary_queue";
+import { formatClock } from "@/shared/lib/format_datetime";
+
+/** 与上一条消息间隔达到连续性阈值时，放在用户 prompt 前的分段标签。 */
+export interface HistorySegmentLabel {
+  timestamp: number;
+  title: string;
+  /** 跨日时仅当日最早一条标签展示日期；其他情况为空。 */
+  date_label?: string | null;
+}
 
 export interface HistoryItemDescriptor {
   key: string;
   conversation_id: string;
   round_title: string;
+  /** 仅非连续用户消息携带；在气泡上方渲染居中的时间 + 话题名称。 */
+  segment_label?: HistorySegmentLabel | null;
   node: ConversationNode;
   round_nodes: ConversationNode[];
   is_generating: boolean;
@@ -33,9 +44,33 @@ export interface HistoryItemDescriptor {
   on_view_process?: () => void;
 }
 
+/** 非连续消息的分段标签：主题在上、时间在下，灰色小字居中。 */
+function HistorySegmentDivider({ timestamp, title, date_label }: HistorySegmentLabel) {
+  const clock = formatClock(timestamp);
+  const time = date_label ? `${date_label} ${clock}` : clock;
+  return (
+    <div
+      role="separator"
+      aria-label={`${title}，${time}`}
+      className="mb-5 mt-3 flex w-full justify-center px-2"
+    >
+      <div
+        className="flex min-w-0 max-w-full flex-col items-center text-[12px] leading-5 text-muted"
+        title={`${title} · ${time}`}
+      >
+        <span className="min-w-0 max-w-full truncate">{title}</span>
+        <time dateTime={new Date(timestamp).toISOString()} className="shrink-0 tabular-nums">
+          {time}
+        </time>
+      </div>
+    </div>
+  );
+}
+
 /** 历史消息适配层：复用 MessageItem、SummaryBar 与普通消息列表一致的完整交互。 */
 export function HistoryRoundItem({
   node,
+  segment_label = null,
   is_generating,
   model_selection,
   pending_approval,
@@ -51,6 +86,7 @@ export function HistoryRoundItem({
   on_actions_open_change,
 }: {
   node: ConversationNode;
+  segment_label?: HistorySegmentLabel | null;
   is_generating: boolean;
   model_selection: ChatModelSelection;
   pending_approval: ToolApprovalRequest | null;
@@ -119,24 +155,29 @@ export function HistoryRoundItem({
   ) : null;
 
   return (
-    <MessageItem
-      node={node}
-      is_generating={is_generating}
-      is_round_pending={is_active}
-      summary_bar_slot={summary_bar_slot}
-      persistent_summary_bar={persistent_summary_bar}
-      model_selection={model_selection}
-      pending_approval={pending_approval}
-      on_resolve_approval={on_resolve_approval}
-      on_retry={on_retry}
-      on_view_process={on_view_process}
-      open_actions_node_id={open_actions_node_id}
-      on_actions_open_change={on_actions_open_change}
-      nodes={nodes}
-      on_edit={on_edit}
-      on_delete={on_delete}
-      on_regenerate={on_regenerate}
-      on_activate={on_activate}
-    />
+    <>
+      {segment_label ? (
+        <HistorySegmentDivider timestamp={segment_label.timestamp} title={segment_label.title} />
+      ) : null}
+      <MessageItem
+        node={node}
+        is_generating={is_generating}
+        is_round_pending={is_active}
+        summary_bar_slot={summary_bar_slot}
+        persistent_summary_bar={persistent_summary_bar}
+        model_selection={model_selection}
+        pending_approval={pending_approval}
+        on_resolve_approval={on_resolve_approval}
+        on_retry={on_retry}
+        on_view_process={on_view_process}
+        open_actions_node_id={open_actions_node_id}
+        on_actions_open_change={on_actions_open_change}
+        nodes={nodes}
+        on_edit={on_edit}
+        on_delete={on_delete}
+        on_regenerate={on_regenerate}
+        on_activate={on_activate}
+      />
+    </>
   );
 }

@@ -1,5 +1,11 @@
-import type { ComponentProps, ReactNode } from "react";
+import type {
+  ComponentProps,
+  MouseEvent,
+  PointerEvent,
+  ReactNode,
+} from "react";
 import { cn } from "@/shared/lib/cn";
+import { usePointerLight } from "@/ui/motion/use_light_field";
 import { LiquidGlassSurface } from "./liquid_glass";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "tonal";
@@ -104,24 +110,51 @@ export function IconButton({
   );
 }
 
+export interface CircleButtonProps extends Omit<IconButtonProps, "variant" | "size"> {
+  /** 按下 / 点击时是否向全局光场激发点光源（默认 true） */
+  emit_light?: boolean;
+}
+
 /**
  * 顶栏悬浮圆形液态玻璃按钮。
  *
  * 采用 Apple HIG Regular 级液态玻璃材质：透出背景光影，同时在深色消息气泡
- * 滚动经过时维持高对比度图标可读性。
+ * 滚动经过时维持高对比度图标可读性。默认作为点光源发射器与受光面接入光场。
  */
 export function CircleButton({
   label,
   className,
   children,
   type = "button",
+  emit_light = true,
+  onPointerDown,
+  onClick,
   ...props
-}: Omit<IconButtonProps, "variant" | "size">) {
+}: CircleButtonProps) {
+  const pointer_light = usePointerLight({ intensity: 0.8, rim_radius: 180 });
+
+  function handlePointerDown(event: PointerEvent<HTMLButtonElement>): void {
+    if (emit_light && event.button === 0) {
+      pointer_light.on_pointer_down(event);
+    }
+    onPointerDown?.(event);
+  }
+
+  function handleClick(event: MouseEvent<HTMLButtonElement>): void {
+    // 键盘触发的 click（detail === 0）在圆心补一次脉冲；指针点击由抬起事件在落点激发。
+    if (emit_light && event.detail === 0) {
+      pointer_light.pulse_from_keyboard_click(event.currentTarget);
+    }
+    onClick?.(event);
+  }
+
   return (
     <button
       type={type}
       aria-label={label}
       title={label}
+      onPointerDown={handlePointerDown}
+      onClick={handleClick}
       className={cn(
         "relative inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg",
         "transition-[transform,box-shadow] duration-[var(--duration-instant)]",

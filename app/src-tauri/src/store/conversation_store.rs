@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
+use crate::session::TitleSource;
 
 use super::models::{ConversationFolder, ConversationNode, ConversationSummary, shorten_preview};
 use super::node_store;
@@ -37,8 +38,8 @@ pub fn create_conversation_in_db(conn: &Connection, title: &str) -> AppResult<Co
     let id = uuid::Uuid::new_v4().to_string();
     let now = crate::session::now_millis();
     conn.execute(
-        "INSERT INTO conversations (id, title, is_pinned, active_node_id, created_at, updated_at, last_message_at) \
-         VALUES (?1, ?2, 0, NULL, ?3, ?3, ?3)",
+        "INSERT INTO conversations (id, title, is_pinned, active_node_id, created_at, updated_at, last_message_at, title_source) \
+         VALUES (?1, ?2, 0, NULL, ?3, ?3, ?3, 'derived')",
         params![id, title, now],
     )?;
     Ok(ConversationSummary {
@@ -66,8 +67,8 @@ pub fn create_conversation_with_nodes_in_db(
     let now = crate::session::now_millis();
     let tx = conn.transaction()?;
     tx.execute(
-        "INSERT INTO conversations (id, title, is_pinned, active_node_id, created_at, updated_at, last_message_at) \
-         VALUES (?1, ?2, 0, ?3, ?4, ?4, ?4)",
+        "INSERT INTO conversations (id, title, is_pinned, active_node_id, created_at, updated_at, last_message_at, title_source) \
+         VALUES (?1, ?2, 0, ?3, ?4, ?4, ?4, 'derived')",
         params![conversation_id, title, active_node_id, now],
     )?;
     node_store::insert_nodes_in_tx(&tx, conversation_id, nodes)?;
@@ -173,13 +174,59 @@ pub fn rename_conversation_in_db(
 ) -> AppResult<()> {
     let now = crate::session::now_millis();
     let affected = conn.execute(
-        "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
+        "UPDATE conversations SET title = ?2, title_source = 'manual', updated_at = ?3 WHERE id = ?1",
         params![conversation_id, title, now],
     )?;
     if affected == 0 {
         return Err(AppError::NotFound(format!("会话 {conversation_id} 不存在")));
     }
     Ok(())
+}
+
+/// 读取标题来源；会话不存在返回 `None`。
+pub fn find_title_source(
+    conn: &Connection,
+    conversation_id: &str,
+) -> AppResult<Option<TitleSource>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT title_source FROM conversations WHERE id = ?1",
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.map(|source| TitleSource::from_db(&source)))
+}
+
+/// 首条消息到达时写入派生标题：只覆盖仍处于 `derived` 的标题（用户手动改名或已生成的不覆盖）。
+pub fn set_derived_title_in_db(
+    conn: &Connection,
+    conversation_id: &str,
+    title: &str,
+) -> AppResult<bool> {
+    let now = crate::session::now_millis();
+    let affected = conn.execute(
+        "UPDATE conversations SET title = ?2, updated_at = ?3 \
+         WHERE id = ?1 AND title_source = 'derived'",
+        params![conversation_id, title, now],
+    )?;
+    Ok(affected > 0)
+}
+
+/// 后台自动话题命名落库：仅当标题来源仍为 `derived` 时覆盖并标记为 `generated`。
+///
+/// 不更新 `updated_at`/`last_message_at`：标题是会话元数据，不应改变侧栏排序。
+pub fn apply_generated_title_in_db(
+    conn: &Connection,
+    conversation_id: &str,
+    title: &str,
+) -> AppResult<bool> {
+    let affected = conn.execute(
+        "UPDATE conversations SET title = ?2, title_source = 'generated' \
+         WHERE id = ?1 AND title_source = 'derived'",
+        params![conversation_id, title],
+    )?;
+    Ok(affected > 0)
 }
 
 pub fn set_conversation_pinned_in_db(

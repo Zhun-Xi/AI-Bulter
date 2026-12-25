@@ -130,6 +130,7 @@ function mergeRounds(
 
 export const useHistoryStore = create<HistoryState>()((set, get) => {
   let initial_token = 0;
+  let initial_in_flight = false;
   let older_token = 0;
   let newer_token = 0;
 
@@ -155,14 +156,18 @@ export const useHistoryStore = create<HistoryState>()((set, get) => {
     scroll_to_bottom_nonce: 0,
 
     load_initial: async () => {
-      if (get().is_loading_initial) {
+      if (initial_in_flight) {
         return;
       }
+      initial_in_flight = true;
       const token = (initial_token += 1);
+      // 已有缓存轮次时走静默刷新：保留列表原地展示，不切成全屏 loading，
+      // 否则每次重新进入历史都会先闪一下 spinner 再突然 display 出列表。
+      const has_cached = get().rounds.length > 0 && get().is_loaded_once;
       set({
-        is_loading_initial: true,
+        is_loading_initial: !has_cached,
         error: null,
-        is_refreshing: false,
+        is_refreshing: true,
       });
       try {
         const page: HistoryPage = await listHistoryRounds({
@@ -186,6 +191,7 @@ export const useHistoryStore = create<HistoryState>()((set, get) => {
           older_cursor: page.olderCursor,
           newer_cursor: page.newerCursor,
           is_loading_initial: false,
+          is_refreshing: false,
           is_loaded_once: true,
           error: null,
         });
@@ -193,10 +199,23 @@ export const useHistoryStore = create<HistoryState>()((set, get) => {
         if (token !== initial_token) {
           return;
         }
+        if (has_cached) {
+          // 静默刷新失败保留现有列表，只提示错误，不把整页列表替换成错误占位。
+          set({
+            is_loading_initial: false,
+            is_refreshing: false,
+            error: null,
+          });
+          reportError(error, "刷新历史失败");
+          return;
+        }
         set({
           is_loading_initial: false,
+          is_refreshing: false,
           error: readErrorMessage(error, "加载历史会话失败"),
         });
+      } finally {
+        initial_in_flight = false;
       }
     },
 

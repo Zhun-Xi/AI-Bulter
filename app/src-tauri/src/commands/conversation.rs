@@ -8,7 +8,7 @@ use crate::session::conversation_tree;
 use crate::session::conversion;
 use crate::session::repository::{ConversationRepo, SqliteConversationRepo};
 use crate::session::session_registry::SessionRegistry;
-use crate::session::{DEFAULT_CONVERSATION_TITLE, derive_title_from_content};
+use crate::session::{DEFAULT_CONVERSATION_TITLE, TitleSource, derive_title_from_content};
 use crate::store::conversation_store;
 use crate::store::models::{
     ActiveGeneration, ConversationFolder, ConversationSnapshot, ConversationSummary, NodeStatus,
@@ -256,12 +256,16 @@ pub fn convert_temp_session(
             "临时会话还没有消息，无需转为正式会话".into(),
         ));
     }
-    let temp = state.temp_sessions.take_session(&temp_conversation_id)?;
+    let mut temp = state.temp_sessions.take_session(&temp_conversation_id)?;
     let new_id = uuid::Uuid::new_v4().to_string();
-    let title = title
+    let custom_title = title
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| temp.summary.title.clone());
+        .filter(|value| !value.is_empty());
+    if custom_title.is_some() {
+        // 显式指定标题视为用户自定义，后续自动话题命名不得覆盖。
+        temp.title_source = TitleSource::Manual;
+    }
+    let title = custom_title.unwrap_or_else(|| temp.summary.title.clone());
 
     let persisted = state.db.with_conn(|conn| -> AppResult<()> {
         let tx = conn.transaction()?;
@@ -302,6 +306,7 @@ pub(crate) fn rename_default_conversation_title(
         if title.is_empty() {
             return Ok(());
         }
-        repo.update_title(conversation_id, &title)
+        repo.update_derived_title(conversation_id, &title)?;
+        Ok(())
     })
 }

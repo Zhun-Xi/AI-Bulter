@@ -1,5 +1,7 @@
+import { type MouseEvent, type PointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
+import { usePointerLight } from "@/ui/motion/use_light_field";
 import { LiquidGlassSurface } from "@/ui/primitives/liquid_glass";
 import { PillTrack } from "@/ui/primitives/pill_track";
 import { isNavEntryActive, SETTINGS_ENTRY, TAB_ENTRIES, type NavEntry } from "./nav_entries";
@@ -32,6 +34,7 @@ export function MobileTabBar({
 }: MobileTabBarProps = {}) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const pointer_light = usePointerLight({ intensity: 0.9 });
 
   const is_trailing_active = trailingEntry ? trailingEntry.matchPath(pathname) : false;
   const active_entry = entries.find((entry) => isNavEntryActive(entry, pathname));
@@ -51,6 +54,21 @@ export function MobileTabBar({
       return;
     }
     void navigate(trailingEntry.to, replaceHistory ? { replace: true } : undefined);
+  }
+
+  function handleTrailingPointerDown(event: PointerEvent<HTMLButtonElement>): void {
+    if (event.button !== 0) {
+      return;
+    }
+    pointer_light.on_pointer_down(event);
+  }
+
+  function handleTrailingClickEvent(event: MouseEvent<HTMLButtonElement>): void {
+    // 键盘触发的 click（detail === 0）在圆心补一次脉冲；指针点击由抬起事件在落点激发。
+    if (event.detail === 0) {
+      pointer_light.pulse_from_keyboard_click(event.currentTarget);
+    }
+    handleTrailingClick();
   }
 
   return (
@@ -90,7 +108,8 @@ export function MobileTabBar({
             type="button"
             aria-label={trailingEntry.label}
             aria-current={is_trailing_active ? "page" : undefined}
-            onClick={handleTrailingClick}
+            onPointerDown={handleTrailingPointerDown}
+            onClick={handleTrailingClickEvent}
             className={cn(
               "pointer-events-auto relative flex size-[var(--mobile-tab-bar-height)] shrink-0 flex-col items-center justify-center gap-[3px] rounded-full",
               "text-[10.5px] font-medium leading-none tracking-[0.01em] shadow-[var(--shadow-tab-bar)]",

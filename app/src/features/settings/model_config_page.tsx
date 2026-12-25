@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   Brain,
   ChevronLeft,
@@ -35,7 +35,7 @@ import {
   type NewSessionModelPreference,
 } from "@/shared/lib/new_session_model_preference";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
-import { MODEL_SETTINGS_TAB_BAR_CONFIG } from "@/app/shell/nav_entries";
+import { MODEL_SETTINGS_TAB_BAR_CONFIG, MODEL_SETTINGS_TAB_ENTRIES } from "@/app/shell/nav_entries";
 import { usePageChrome } from "@/app/shell/page_chrome";
 import { useRouteBack } from "@/app/navigation";
 import { useAppStore } from "@/stores/app_store";
@@ -55,6 +55,7 @@ import { EmptyState } from "@/ui/primitives/feedback";
 import { MarqueeText } from "@/ui/primitives/marquee_text";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/primitives/menu";
 import { SegmentedControl } from "@/ui/primitives/segmented_control";
+import { PillTrack } from "@/ui/primitives/pill_track";
 import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { GroupLabel, Surface } from "@/ui/primitives/surface";
 import { Switch } from "@/ui/primitives/switch";
@@ -64,6 +65,7 @@ import {
   RemoteEmbeddingPickerSheet,
 } from "./memory_embedding_sheets";
 import { isPresetProviderConfig } from "./provider_editor_page";
+import { useSettingsEmbedded } from "./settings_embedded";
 
 type SummaryModelMode = "follow" | "fixed";
 
@@ -101,37 +103,72 @@ function ModelSettingsLayout({
   children: ReactNode;
 }) {
   const is_narrow = useIsNarrow();
+  const is_embedded = useSettingsEmbedded();
+  const location = useLocation();
+  const navigate = useNavigate();
   const goBack = useRouteBack();
+  const active_tab =
+    MODEL_SETTINGS_TAB_ENTRIES.find((entry) => entry.matchPath(location.pathname))?.to ??
+    MODEL_SETTINGS_TAB_ENTRIES[0].to;
 
-  usePageChrome({
-    header: {
-      title,
-      subtitle: is_narrow ? undefined : description,
-      titleAlign: is_narrow ? "center" : "left",
-      leftActions: is_narrow
-        ? [
-            {
-              id: "back",
-              label: "返回",
-              icon: <ChevronLeft size={20} />,
-              variant: "circle",
-              // 退站内历史；从对话页的「去配置」进来时直接回到对话。
-              onClick: goBack,
-            },
-          ]
-        : [],
+  usePageChrome(
+    {
+      header: {
+        title,
+        subtitle: is_narrow ? undefined : description,
+        titleAlign: is_narrow ? "center" : "left",
+        leftActions: is_narrow
+          ? [
+              {
+                id: "back",
+                label: "返回",
+                icon: <ChevronLeft size={20} />,
+                variant: "circle",
+                // 退站内历史；从对话页的「去配置」进来时直接回到对话。
+                onClick: goBack,
+              },
+            ]
+          : [],
+      },
+      tabBar: MODEL_SETTINGS_TAB_BAR_CONFIG,
     },
-    tabBar: MODEL_SETTINGS_TAB_BAR_CONFIG,
-  });
+    !is_embedded,
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {is_embedded ? (
+        <div className="shrink-0 px-6 pb-1 pt-5">
+          <h1 className="text-[17px] font-semibold tracking-[-0.01em] text-fg">{title}</h1>
+          {description ? (
+            <p className="mt-1 text-[12.5px] leading-relaxed text-fg-soft">{description}</p>
+          ) : null}
+          <PillTrack
+            className="mt-3 max-w-[330px]"
+            aria_label="模型配置"
+            size="sm"
+            value={active_tab}
+            items={MODEL_SETTINGS_TAB_ENTRIES.map((entry) => ({
+              value: entry.to,
+              label: entry.label,
+              href: `#${entry.to}`,
+            }))}
+            onChange={(value) => void navigate(value, { replace: true })}
+            on_navigate={(value) => void navigate(value, { replace: true })}
+          />
+        </div>
+      ) : null}
       <ElasticScrollView
         data-page-content=""
-        className="min-h-0 flex-1 px-4 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]"
+        className={cn(
+          "min-h-0 flex-1",
+          is_embedded
+            ? "px-6 pb-6 pt-3"
+            : "px-4 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]",
+        )}
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5">
-          {is_narrow && description ? (
+          {!is_embedded && is_narrow && description ? (
             <p className="text-[12.5px] leading-relaxed text-fg-soft">{description}</p>
           ) : null}
           {children}

@@ -284,12 +284,17 @@ fn schedule_next_payload(db: &Database, now_ms: i64) -> AppResult<Value> {
         Some(ScheduleKind::Event),
         now_ms,
     )?;
-    let inside_event = past_events.iter().any(|occurrence| {
-        occurrence.start_at <= now_ms
-            && occurrence
-                .end_at
-                .is_some_and(|end_at| now_ms < end_at)
-    });
+    // 多个事件重叠时取最近开始的一场作为「正在进行」的当前事件。
+    let current_event = past_events
+        .iter()
+        .filter(|occurrence| {
+            occurrence.start_at <= now_ms
+                && occurrence
+                    .end_at
+                    .is_some_and(|end_at| now_ms < end_at)
+        })
+        .max_by_key(|occurrence| occurrence.start_at);
+    let inside_event = current_event.is_some();
 
     let future_end = now_ms.saturating_add(span.saturating_sub(1));
     let future_events = service::list_occurrences_at(
@@ -304,24 +309,37 @@ fn schedule_next_payload(db: &Database, now_ms: i64) -> AppResult<Value> {
         .filter(|occurrence| occurrence.start_at > now_ms)
         .min_by_key(|occurrence| occurrence.start_at);
 
-    let next_event_value = match next_event {
-        Some(occurrence) => {
-            let details = schedule_detail_map(db, Some(ScheduleKind::Event))?;
-            let detail = details
-                .get(&occurrence.schedule_id)
-                .cloned()
-                .unwrap_or_default();
-            serde_json::to_value(proactive_schedule_item(occurrence, detail)).map_err(|err| {
-                AppError::Internal(format!("序列化主动服务日程条目失败: {err}"))
-            })?
-        }
+    let details = schedule_detail_map(db, Some(ScheduleKind::Event))?;
+    let event_value = |occurrence: &ScheduleOccurrence| -> AppResult<Value> {
+        let detail = details
+            .get(&occurrence.schedule_id)
+            .cloned()
+            .unwrap_or_default();
+        serde_json::to_value(proactive_schedule_item(occurrence, detail)).map_err(|err| {
+            AppError::Internal(format!("序列化主动服务日程条目失败: {err}"))
+        })
+    };
+    let current_event_value = match current_event {
+        Some(occurrence) => event_value(occurrence)?,
         None => Value::Null,
+    };
+    let next_event_value = match next_event {
+        Some(occurrence) => event_value(occurrence)?,
+        None => Value::Null,
+    };
+    // focusEvent：进行中优先，否则为下一场事件；供规则 props 直接绑定展示对象。
+    let focus_event_value = if current_event_value.is_null() {
+        next_event_value.clone()
+    } else {
+        current_event_value.clone()
     };
 
     Ok(json!({
         "now": now_ms,
         "insideEvent": inside_event,
+        "currentEvent": current_event_value,
         "nextEvent": next_event_value,
+        "focusEvent": focus_event_value,
     }))
 }
 
@@ -421,7 +439,7 @@ fn schedule_home_service() -> ProactiveServiceRegistration {
             },
             ProactiveRule {
                 id: "upcoming_event_in_gap".to_string(),
-                when: ProactiveCondition::GapBeforeNext {
+                when: ProactiveCondition::OngoingOrUpcomingEvent {
                     data_key: "next".to_string(),
                     next_kind: "event".to_string(),
                     max_lead_minutes: 60,
@@ -429,10 +447,10 @@ fn schedule_home_service() -> ProactiveServiceRegistration {
                 widgets: vec![WidgetActivation {
                     key: "next_event".to_string(),
                     widget_type: "schedule_event".to_string(),
-                    size: WidgetSize::TwoByOne,
+                    size: WidgetSize::OneByOne,
                     priority: 40,
                     props: json!({
-                        "event": { "$ref": "next.nextEvent" },
+                        "event": { "$ref": "next.focusEvent" },
                         "now": { "$ref": "next.now" },
                     }),
                 }],
@@ -847,20 +865,35 @@ mod tests {
         );
         let inside = schedule_next_payload(&db, now).expect("进行中应成功");
         assert_eq!(inside["insideEvent"], true);
+        assert_eq!(inside["currentEvent"]["title"], "进行中会议");
+        assert_eq!(inside["currentEvent"]["detail"], "inside detail");
         assert_eq!(inside["nextEvent"]["title"], "下一场会议");
         assert_eq!(inside["nextEvent"]["kind"], "event");
         assert_eq!(inside["nextEvent"]["detail"], "next detail");
+        assert_eq!(inside["focusEvent"]["title"], "进行中会议");
 
-        // 事件开始时刻即进入 insideEvent（start <= now < end）。
+        // 事件开始时刻即进入 insideEvent（start <= now < end），focusEvent 切到刚开始的事件。
         let at_start = local_ms(2027, 5, 10, 11, 0);
         let at_start_payload = schedule_next_payload(&db, at_start).expect("开始时刻应成功");
         assert_eq!(at_start_payload["insideEvent"], true);
+        assert_eq!(at_start_payload["currentEvent"]["title"], "下一场会议");
+        assert_eq!(at_start_payload["focusEvent"]["title"], "下一场会议");
         assert!(at_start_payload["nextEvent"].is_null());
 
-        // 事件结束后：inside=false，nextEvent 为 null（该窗口无后续事件）。
+        // 事件结束后：inside=false，currentEvent/focusEvent/nextEvent 均为 null（该窗口无后续事件）。
         let after = local_ms(2027, 5, 10, 12, 0);
         let after_payload = schedule_next_payload(&db, after).expect("结束后应成功");
         assert_eq!(after_payload["insideEvent"], false);
+        assert!(after_payload["currentEvent"].is_null());
         assert!(after_payload["nextEvent"].is_null());
+        assert!(after_payload["focusEvent"].is_null());
+
+        // 不在事件中且存在下一场事件：focusEvent 回落到 nextEvent。
+        let gap_time = local_ms(2027, 5, 10, 10, 45);
+        let gap_payload = schedule_next_payload(&db, gap_time).expect("空档时刻应成功");
+        assert_eq!(gap_payload["insideEvent"], false);
+        assert!(gap_payload["currentEvent"].is_null());
+        assert_eq!(gap_payload["nextEvent"]["title"], "下一场会议");
+        assert_eq!(gap_payload["focusEvent"]["title"], "下一场会议");
     }
 }

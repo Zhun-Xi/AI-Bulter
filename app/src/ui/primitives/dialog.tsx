@@ -22,6 +22,8 @@ import {
   velocityMatchedEasing,
 } from "@/ui/motion/curves";
 
+import { LiquidGlassSurface } from "./liquid_glass";
+
 /** 弹窗宽度档位：小确认框到超长表单宽弹窗。 */
 export type DialogSize = "sm" | "md" | "lg" | "xl";
 
@@ -136,6 +138,10 @@ export interface DialogContentProps extends Omit<ComponentProps<"div">, "onClick
   header_actions?: ReactNode;
   /** 点遮罩是否关闭；默认关闭。 */
   close_on_mask_click?: boolean;
+  /** 玻璃背景是否启用折射；默认开启。 */
+  refraction?: boolean;
+  /** 玻璃背景是否启用模糊；默认开启。 */
+  blur?: boolean;
 }
 
 /**
@@ -149,6 +155,8 @@ export function DialogContent({
   children,
   header_actions,
   close_on_mask_click = true,
+  refraction = true,
+  blur = true,
   ...props
 }: DialogContentProps) {
   const context = useContext(DialogContext);
@@ -181,7 +189,7 @@ export function DialogContent({
           role="dialog"
           aria-modal
           className={cn(
-            "fixed z-50 flex flex-col overflow-hidden bg-surface",
+            "fixed z-50 flex flex-col overflow-hidden",
             presentation === "modal" &&
               cn(
                 "left-1/2 top-[calc(var(--app-top)+var(--app-height)/2)] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2",
@@ -198,7 +206,17 @@ export function DialogContent({
             className,
           )}
         >
-          <div ref={content_ref} className="flex min-h-0 flex-1 flex-col" {...props}>
+          <LiquidGlassSurface
+            asBackground
+            variant="card"
+            requireRefractionInLight={false}
+            tintMode="uniform"
+            tintAlpha={0.78}
+            light_group="modal"
+            refraction={refraction}
+            blur={blur}
+          />
+          <div ref={content_ref} className="relative z-10 flex min-h-0 flex-1 flex-col" {...props}>
             {presentation === "sheet" ? (
               <SheetDragHandle content_ref={content_ref} on_close={() => setOpen(false)} />
             ) : null}
@@ -326,7 +344,7 @@ export function DialogHeader({ title, description, actions }: DialogHeaderProps)
         is_modal
           ? "mb-4 pr-8"
           : // 手机形态：标题条吸顶，长内容滚到中间也知道自己在哪、随时能关。
-            "sticky top-0 z-10 flex flex-col border-b border-line bg-surface px-4",
+            "sticky top-0 z-10 flex flex-col border-b border-line bg-surface/70 backdrop-blur-md px-4",
       )}
     >
       <div className={cn("flex items-center gap-2", !is_modal && "min-h-[52px]")}>
@@ -404,7 +422,7 @@ export function DialogFooter({ children }: { children: ReactNode }) {
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-end gap-2 border-t border-line bg-surface",
+        "flex shrink-0 items-center justify-end gap-2 border-t border-line bg-transparent",
         is_modal ? "px-5 py-3.5" : "px-4 pb-[calc(var(--safe-bottom)+12px)] pt-3",
       )}
     >

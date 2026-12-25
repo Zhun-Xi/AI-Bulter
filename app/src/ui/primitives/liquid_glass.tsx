@@ -1,15 +1,18 @@
 import {
   createContext,
+  memo,
   useContext,
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
 } from "react";
 import { cn } from "@/shared/lib/cn";
+import { useLightReceiver } from "@/ui/motion/use_light_field";
 import { LiquidGlassFilter } from "./liquid_glass_filter";
 import {
   buildDirectionalHighlightGradient,
@@ -127,6 +130,8 @@ export interface LiquidGlassSurfaceProps extends Omit<ComponentProps<"div">, "ch
   tone?: LiquidGlassTone;
   /** 总开关，关闭时直接走 Section 8 降级分支 */
   enabled?: boolean;
+  /** 是否启用高斯 / 渐进模糊（默认 true）；关闭后仍保留着色、高光与折射 */
+  blur?: boolean;
   /** 折射开关（仅在 Chromium/WebView2 生效），关闭时退化到纯高斯或降级 */
   refraction?: boolean;
   /**
@@ -177,6 +182,10 @@ export interface LiquidGlassSurfaceProps extends Omit<ComponentProps<"div">, "ch
   gravitySheen?: boolean;
   /** 圆角值（传入时写入 style.borderRadius 并同步为滤镜重烘指纹；也可直接通过 Tailwind `rounded-*` 指定） */
   borderRadius?: number | string;
+  /** 是否作为点光源受光面接入全局光场（默认 true；fallback / reduced-transparency 下自动跳过） */
+  light_receiver?: boolean;
+  /** 所属光场作用域（默认 "global"；Alert/Sheet 等浮层可传独立 group 防止穿透遮罩） */
+  light_group?: string;
   /** 内容层类名（仅在非 `asBackground` 且存在 children 时生效） */
   contentClassName?: string;
   children?: ReactNode;
@@ -236,10 +245,11 @@ function buildGlassShadow(isDark: boolean, tier: LiquidGlassTier): string {
  * 2. **背景模式（`asBackground`）**：作为 `absolute inset-0` 背景合成层放进任意现有组件，
  *    零侵入替换卡片、胶囊、导航栏、输入条背景。
  */
-export function LiquidGlassSurface({
+export const LiquidGlassSurface = memo(function LiquidGlassSurface({
   variant = "surface",
   tone = "auto",
   enabled = true,
+  blur = true,
   refraction = true,
   requireRefractionInLight = true,
   allowNesting = false,
@@ -262,6 +272,8 @@ export function LiquidGlassSurface({
   ambientHighlight,
   gravitySheen,
   borderRadius,
+  light_receiver = true,
+  light_group = "global",
   className,
   contentClassName,
   style,
@@ -269,6 +281,7 @@ export function LiquidGlassSurface({
   ...rest
 }: LiquidGlassSurfaceProps) {
   const react_id = useId();
+  const root_ref = useRef<HTMLDivElement | null>(null);
   const filter_id = useMemo(
     () => `kimi-glass-${react_id.replace(/[^a-zA-Z0-9_-]/g, "")}`,
     [react_id],
@@ -307,7 +320,12 @@ export function LiquidGlassSurface({
   });
 
   const is_lens = tier === "lens";
-  const is_progressive = tier !== "fallback" && resolved_blur_mode === "progressive";
+  const is_progressive =
+    tier !== "fallback" && blur && resolved_blur_mode === "progressive";
+
+  const light_receiver_enabled =
+    light_receiver && tier !== "fallback" && !reduced_transparency && !reduced_motion;
+  useLightReceiver(root_ref, { group: light_group, enabled: light_receiver_enabled });
 
   const progressive_slices = useMemo(
     () =>
@@ -331,7 +349,7 @@ export function LiquidGlassSurface({
       return undefined;
     }
     const parts: string[] = [];
-    if (resolved_blur > 0) {
+    if (blur && resolved_blur > 0) {
       parts.push(`blur(${resolved_blur}px)`);
     }
     if (resolved_saturation !== 1) {
@@ -341,7 +359,7 @@ export function LiquidGlassSurface({
       parts.push(`url(#${filter_id})`);
     }
     return parts.length > 0 ? parts.join(" ") : undefined;
-  }, [tier, is_progressive, resolved_blur, resolved_saturation, is_lens, filter_id]);
+  }, [tier, is_progressive, blur, resolved_blur, resolved_saturation, is_lens, filter_id]);
 
   const tint_bg = useMemo(
     () =>
@@ -388,6 +406,7 @@ export function LiquidGlassSurface({
 
   return (
     <div
+      ref={root_ref}
       data-glass-tier={tier}
       data-glass-tone={is_dark ? "dark" : "light"}
       aria-hidden={asBackground ? true : rest["aria-hidden"]}
@@ -431,9 +450,17 @@ export function LiquidGlassSurface({
         <div className="liquid-glass__gravity-sheen" aria-hidden="true" />
       ) : null}
 
+      {light_receiver_enabled ? (
+        <>
+          <div className="liquid-glass__point-bleed" aria-hidden="true" />
+          <div className="liquid-glass__point-rim" aria-hidden="true" />
+          <div className="liquid-glass__emitter-flash" aria-hidden="true" />
+        </>
+      ) : null}
+
       <div className="liquid-glass__rim" aria-hidden="true" />
 
       {body}
     </div>
   );
-}
+});

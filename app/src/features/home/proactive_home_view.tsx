@@ -4,7 +4,11 @@ import { AlertCircle, Loader2 } from "lucide-react";
 import { useScheduleStore } from "@/stores/schedule_store";
 import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
-import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
+import {
+  ElasticScrollView,
+  type LayerCommitDetail,
+} from "@/ui/primitives/elastic_scroll";
+import { useHistoryStore } from "@/features/history/history_store";
 import { enter_history_layer } from "./proactive_layer_nav";
 import { useProactiveLayerStore } from "./proactive_layer_store";
 import { useProactiveHomeStore } from "./proactive_store";
@@ -96,7 +100,12 @@ export function ProactiveHomeView() {
     () => ({
       id: "history",
       hint: "松手查看历史会话",
-      on_commit: () => enter_history_layer(navigate),
+      on_commit: (detail: LayerCommitDetail) =>
+        enter_history_layer(navigate, {
+          trigger: detail.trigger,
+          offset_px: detail.offset_px,
+          velocity_px_ms: detail.velocity_px_ms,
+        }),
     }),
     [navigate],
   );
@@ -110,7 +119,14 @@ export function ProactiveHomeView() {
       className="min-h-0 flex-1"
       content_class_name="flex flex-col"
       previous_layer={previous_layer}
-      on_overscroll={(edge, armed) => set_home_armed(edge === "top" && armed)}
+      on_overscroll={(edge, armed) => {
+        set_home_armed(edge === "top" && armed);
+        // 首次下拉刚越过顶部边缘就开始预取历史：利用松手前的几百毫秒并行加载，
+        // 尽量在用户松手切层前就把数据备好（load_initial 内部有并发去重）。
+        if (edge === "top" && !useHistoryStore.getState().is_loaded_once) {
+          void useHistoryStore.getState().load_initial();
+        }
+      }}
     >
       <div className="flex min-h-full flex-1 flex-col pb-[calc(var(--chat-composer-clearance,84px)+16px)] pt-[calc(16px+var(--page-header-offset))]">
         {is_initial_loading ? (

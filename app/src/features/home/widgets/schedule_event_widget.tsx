@@ -1,5 +1,15 @@
 import type { ProactiveScheduleItem, WidgetSize } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
+import { ScheduleEventRow } from "./schedule_event_block";
+import {
+  SCHEDULE_HOUR_MS,
+  compactEventDetail,
+  formatChineseRange,
+  formatClock,
+  formatCountdownLabel,
+  formatOngoingRemainingLabel,
+  resolveEventDayLabel,
+} from "./schedule_widget_format";
 
 export interface ScheduleEventWidgetProps {
   size: WidgetSize;
@@ -19,31 +29,13 @@ function isScheduleItem(value: unknown): value is ProactiveScheduleItem {
   );
 }
 
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-function formatClock(ms: number): string {
-  const date = new Date(ms);
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-function formatRange(start_ms: number, end_ms: number | null): string {
-  if (end_ms === null || end_ms <= start_ms) {
-    return formatClock(start_ms);
-  }
-  return `${formatClock(start_ms)}–${formatClock(end_ms)}`;
-}
-
-function formatCountdown(start_ms: number, now_ms: number): string {
-  const minutes = Math.max(0, Math.round((start_ms - now_ms) / 60000));
-  if (minutes <= 0) {
-    return "即将开始";
-  }
-  return `还有 ${minutes} 分钟`;
-}
-
-/** 即将开始的事件小组件：1x1 纵向紧凑、2x1 左右分列。 */
+/**
+ * 即将开始的事件摘要卡片：整块事件 + 左上开始时刻 / 左下结束时刻。
+ *
+ * 对齐参考稿：头部左侧是日期语义（今天/明天）、右侧是倒计时；
+ * 事件块填满中间区域，顶部虚线左侧标开始时间、底部虚线左侧标结束时间，
+ * 高度不随时长变化。卡片只做信息摘要，不放额外操作按钮。
+ */
 export function ScheduleEventWidget({ size, props }: ScheduleEventWidgetProps) {
   const record = props && typeof props === "object" ? (props as Record<string, unknown>) : {};
   const event = isScheduleItem(record.event) ? record.event : null;
@@ -60,60 +52,65 @@ export function ScheduleEventWidget({ size, props }: ScheduleEventWidgetProps) {
     );
   }
 
-  const range = formatRange(event.startAt, event.endAt);
-  const countdown = formatCountdown(event.startAt, now);
-
-  if (size === "1x1") {
-    return (
-      <section
-        aria-label={`即将开始：${event.title}`}
-        className="flex h-full w-full flex-col justify-between gap-2 overflow-hidden rounded-card bg-surface p-3.5 text-fg shadow-card"
-      >
-        <div className="flex min-h-0 flex-col gap-1">
-          <span className="shrink-0 text-[11.5px] font-medium text-accent">即将开始</span>
-          <h3 className="line-clamp-2 text-[15px] font-semibold leading-[1.3] tracking-[-0.01em] text-fg">
-            {event.title}
-          </h3>
-        </div>
-        <div className="flex shrink-0 flex-col gap-1">
-          <span className="inline-flex w-fit max-w-full items-center rounded-pill bg-accent-soft px-2.5 py-1 text-[12px] font-medium tabular-nums text-accent">
-            {countdown}
-          </span>
-          <span className="truncate text-[12px] tabular-nums text-muted">{range}</span>
-        </div>
-      </section>
-    );
-  }
+  const is_compact = size === "1x1";
+  const is_ongoing =
+    now >= event.startAt && (event.endAt === null || now < event.endAt);
+  // 进行中直接用状态做标题，不再重复「今天」；右侧只保留剩余时间。
+  const header_label = is_ongoing ? "进行中" : resolveEventDayLabel(event.startAt, now);
+  const header_meta = is_ongoing
+    ? formatOngoingRemainingLabel(event.endAt, now)
+    : formatCountdownLabel(event.startAt, now, event.endAt);
+  const time_label = formatChineseRange(event.startAt, event.endAt);
+  const detail = compactEventDetail(event.detail, event.title);
+  const end_ms =
+    event.endAt !== null && event.endAt > event.startAt
+      ? event.endAt
+      : event.startAt + SCHEDULE_HOUR_MS;
+  const block_title = `${event.title} · ${time_label}${event.detail ? ` · ${event.detail}` : ""}`;
+  const aria_label = `${header_label}${header_meta ? ` ${header_meta}` : ""}：${event.title}，${time_label}${
+    detail ? `，${detail}` : ""
+  }`;
 
   return (
     <section
-      aria-label={`即将开始：${event.title}`}
-      className="flex h-full w-full items-stretch gap-3 overflow-hidden rounded-card bg-surface p-3.5 text-fg shadow-card"
+      aria-label={aria_label}
+      className="flex h-full w-full flex-col overflow-hidden rounded-card bg-surface p-3.5 text-fg shadow-card"
     >
-      <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
-        <div className="flex min-h-0 flex-col gap-1">
-          <span className="shrink-0 text-[11.5px] font-medium text-accent">即将开始</span>
-          <h3 className="line-clamp-2 text-[15px] font-semibold leading-[1.35] tracking-[-0.01em] text-fg">
-            {event.title}
-          </h3>
-        </div>
-        {event.detail ? (
-          <p className="truncate text-[12px] text-muted" title={event.detail}>
-            {event.detail}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="flex shrink-0 flex-col items-end justify-center gap-1.5">
+      <header className="flex shrink-0 items-center justify-between gap-2">
         <span
           className={cn(
-            "inline-flex items-center rounded-pill bg-accent-soft px-2.5 py-1",
-            "text-[12px] font-medium tabular-nums text-accent",
+            "min-w-0 truncate font-semibold leading-tight tracking-[-0.015em] text-fg",
+            is_compact ? "text-[15px]" : "text-[17px]",
           )}
         >
-          {countdown}
+          {header_label}
         </span>
-        <span className="text-[12px] tabular-nums text-muted">{range}</span>
+        {header_meta ? (
+          <span
+            className={cn(
+              "shrink-0 font-medium tabular-nums text-accent",
+              is_compact ? "text-[11px] whitespace-nowrap" : "text-[13px]",
+            )}
+          >
+            {header_meta}
+          </span>
+        ) : null}
+      </header>
+
+      <div className="relative mt-2 min-h-0 flex-1 py-1.5">
+        <ScheduleEventRow
+          title={event.title}
+          time_label={time_label}
+          detail={detail}
+          start_label={formatClock(event.startAt)}
+          end_label={formatClock(end_ms)}
+          show_time
+          show_detail={Boolean(detail)}
+          large={!is_compact}
+          label_width_px={is_compact ? 30 : 38}
+          className="h-full"
+          title_attr={block_title}
+        />
       </div>
     </section>
   );

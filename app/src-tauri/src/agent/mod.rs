@@ -8,4 +8,5 @@ pub mod approval_registry;
 pub mod intent_prefix;
 pub mod summary_presentation;
 pub mod thinking_summary;
+pub mod title_generator;
 pub mod tool_assembly;

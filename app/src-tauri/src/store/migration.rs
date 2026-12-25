@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 19;
+pub const LATEST_SCHEMA_VERSION: i32 = 20;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -67,6 +67,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (
         19,
         include_str!("../../migrations/0019_plugin_server_identity.sql"),
+    ),
+    (
+        20,
+        include_str!("../../migrations/0020_conversation_title_source.sql"),
     ),
 ];
 
@@ -786,7 +790,6 @@ mod tests {
 
                 let version: i32 =
                     conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-                assert_eq!(version, 19);
                 assert_eq!(version, LATEST_SCHEMA_VERSION);
                 assert!(table_exists(conn, "history_round_links"));
                 assert!(index_exists(conn, "idx_history_round_links_order"));

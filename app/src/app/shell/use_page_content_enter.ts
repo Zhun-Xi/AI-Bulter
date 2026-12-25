@@ -26,10 +26,17 @@ const ENTER_OFFSET_PX = 8;
  * 用 `useLayoutEffect`：动画必须在首帧绘制前挂上，否则会先看到内容完整出现、
  * 再突然退回透明重新淡入，那一下反而像卡了。
  */
-export function usePageContentEnter(): void {
+export interface PageContentEnterOptions {
+  /** 返回 true 时跳过本次主内容入场（例如桌面端设置浮层切换子页时，不应让背景会话跟着闪动）。 */
+  should_skip?: (from_path: string, to_path: string) => boolean;
+}
+
+export function usePageContentEnter(options?: PageContentEnterOptions): void {
   const { pathname } = useLocation();
   /** 上一次真正播过动画的路径；null 表示还没进入过任何页面。 */
   const previous_path_ref = useRef<string | null>(null);
+  const should_skip_ref = useRef(options?.should_skip);
+  should_skip_ref.current = options?.should_skip;
 
   useLayoutEffect(() => {
     const previous_path = previous_path_ref.current;
@@ -37,6 +44,9 @@ export function usePageContentEnter(): void {
     // 冷启动不播：首帧没有可对比的「上一页」，淡入只会像闪了一下。
     // 也顺带跳过 StrictMode 的重复执行（同一路径不会连播两次）。
     if (previous_path === null || previous_path === pathname) {
+      return;
+    }
+    if (should_skip_ref.current?.(previous_path, pathname)) {
       return;
     }
     // 主动服务首页 ↔ 全部历史由 ProactiveChatShell 做主内容层滑动过渡，

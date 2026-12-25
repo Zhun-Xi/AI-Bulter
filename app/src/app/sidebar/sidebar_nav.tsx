@@ -8,6 +8,7 @@ import {
   type SettingsNavEntry,
 } from "@/app/shell/nav_entries";
 import { cn } from "@/shared/lib/cn";
+import { SIDEBAR_ROW_X } from "./sidebar_geometry";
 
 export type SidebarNavVariant = "row" | "rail";
 
@@ -16,7 +17,7 @@ type SidebarNavItemEntry = Pick<NavEntry | SettingsNavEntry, "to" | "label" | "i
 };
 
 const ROW_CLASS =
-  "flex min-w-0 touch:min-h-11 items-center gap-2.5 rounded-control px-2.5 py-2 text-left text-[14px] transition-colors duration-[var(--duration-instant)]";
+  `flex min-w-0 touch:min-h-11 items-center gap-2.5 rounded-control ${SIDEBAR_ROW_X} py-2 text-left text-[14px] transition-colors duration-[var(--duration-instant)]`;
 const RAIL_CLASS =
   "inline-flex size-10 touch:size-11 shrink-0 items-center justify-center rounded-control transition-colors duration-[var(--duration-instant)]";
 const ACTIVE_CLASS = "bg-accent-soft font-medium text-accent";

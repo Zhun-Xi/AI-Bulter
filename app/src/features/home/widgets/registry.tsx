@@ -69,8 +69,8 @@ registerWidgetType(
   { kind: "builtin" },
   {
     type: "schedule_event",
-    sizes: ["1x1", "2x1"],
-    defaultSize: "2x1",
+    sizes: ["1x1"],
+    defaultSize: "1x1",
     render: ({ size, props }) => <ScheduleEventWidget size={size} props={props} />,
   },
 );

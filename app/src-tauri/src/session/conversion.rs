@@ -16,8 +16,8 @@ pub fn write_temp_conversation_into_db(
 ) -> AppResult<()> {
     let now = now_millis();
     tx.execute(
-        "INSERT INTO conversations (id, title, is_pinned, active_node_id, created_at, updated_at, last_message_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO conversations (id, title, is_pinned, active_node_id, created_at, updated_at, last_message_at, title_source) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             new_conversation_id,
             title,
@@ -25,7 +25,8 @@ pub fn write_temp_conversation_into_db(
             temp.active_node_id,
             temp.summary.created_at,
             now,
-            temp.summary.last_message_at.max(temp.summary.created_at)
+            temp.summary.last_message_at.max(temp.summary.created_at),
+            temp.title_source.as_str()
         ],
     )?;
     node_store::insert_nodes_in_tx(tx, new_conversation_id, &temp.nodes)?;

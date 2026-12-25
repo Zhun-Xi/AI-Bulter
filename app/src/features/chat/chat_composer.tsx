@@ -22,6 +22,7 @@ import {
 } from "@/api/document_api";
 import { cn } from "@/shared/lib/cn";
 import { useAppStore } from "@/stores/app_store";
+import { usePointerLight } from "@/ui/motion/use_light_field";
 import { LiquidGlassSurface } from "@/ui/primitives/liquid_glass";
 import { AttachmentSheet } from "./attachment_sheet";
 import { ModelSelector, type ChatModelSelection } from "./model_selector";
@@ -104,6 +105,8 @@ export function ChatComposer({
   /** 系统文件对话框是否已打开；用于拦住重复触发。 */
   const is_picking_ref = useRef(false);
   const pushToast = useAppStore((state) => state.pushToast);
+  const plus_light = usePointerLight({ intensity: 0.85 });
+  const send_light = usePointerLight({ intensity: 0.9 });
   /**
    * 桌面与移动端统一采用单行胶囊 ↔ 两行输入态切换：
    * 未聚焦且无文字/附件时为单行 `[＋][placeholder][发送]`，隐藏模型选择器减少视觉负担；
@@ -547,7 +550,13 @@ export function ChatComposer({
                 : "添加附件"
           }
           disabled={is_extracting || is_generating}
-          onClick={() => setSheetOpen(true)}
+          onPointerDown={plus_light.on_pointer_down}
+          onClick={(event) => {
+            if (event.detail === 0) {
+              plus_light.pulse_from_keyboard_click(event.currentTarget);
+            }
+            setSheetOpen(true);
+          }}
           className={cn(
             "relative inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-[var(--color-tab-pill-bg)] text-fg",
             "transition-colors hover:bg-fg/10 active:bg-fg/15",
@@ -670,7 +679,13 @@ export function ChatComposer({
             aria-label="发送"
             title={can_send ? "发送" : "请输入消息或添加附件后再发送"}
             disabled={!can_send}
-            onClick={() => void handleSend()}
+            onPointerDown={send_light.on_pointer_down}
+            onClick={(event) => {
+              if (event.detail === 0) {
+                send_light.pulse_from_keyboard_click(event.currentTarget);
+              }
+              void handleSend();
+            }}
             className={cn(
               "relative inline-flex size-11 shrink-0 items-center justify-center rounded-full transition-[background-color,color,box-shadow,transform] duration-[var(--duration-instant)]",
               "fine:active:scale-[0.94] motion-reduce:transition-none",

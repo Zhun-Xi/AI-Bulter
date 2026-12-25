@@ -83,8 +83,8 @@ export function HintTitle({ armed }: { armed: boolean }) {
             if (cancelled) {
               return;
             }
-            animation_ref.current = null;
-            animation.cancel();
+            // 先切到 hidden 让 opacity-0 类落到 DOM，再由 effect cleanup 在提交后 cancel；
+            // 若先 cancel 会恢复自然 opacity:1，在状态提交前闪回一帧。
             setPhase("hidden");
           },
           () => {
@@ -113,8 +113,8 @@ export function HintTitle({ armed }: { armed: boolean }) {
         ref={text_ref}
         aria-hidden={armed || is_hidden || undefined}
         className={cn(
-          "relative inline-flex min-w-0 max-w-full items-center",
-          (is_hidden || armed) && "invisible",
+          "relative inline-flex min-w-0 max-w-full items-center transition-opacity duration-[var(--duration-quick)] ease-[var(--ease-out)]",
+          (is_hidden || armed) && "opacity-0",
         )}
       >
         {phase === "sweep" && !reduced ? (
@@ -124,14 +124,16 @@ export function HintTitle({ armed }: { armed: boolean }) {
         ) : null}
         <span className="relative truncate">{HINT_TEXT}</span>
       </span>
-      {armed ? (
-        <span
-          aria-live="polite"
-          className="absolute inset-0 z-20 flex items-center justify-center truncate"
-        >
-          {ARMED_TEXT}
-        </span>
-      ) : null}
+      <span
+        aria-hidden={!armed || undefined}
+        aria-live={armed ? "polite" : undefined}
+        className={cn(
+          "pointer-events-none absolute inset-0 z-20 flex items-center justify-center truncate transition-opacity duration-[var(--duration-quick)] ease-[var(--ease-out)]",
+          armed ? "opacity-100" : "opacity-0",
+        )}
+      >
+        {ARMED_TEXT}
+      </span>
     </span>
   );
 }

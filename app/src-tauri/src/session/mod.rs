@@ -12,6 +12,35 @@ pub const DEFAULT_CONVERSATION_TITLE: &str = "新会话";
 pub const TEMP_ID_PREFIX: &str = "tmp_";
 pub const TITLE_MAX_CHARS: usize = 20;
 
+/// 会话标题来源：决定后台自动话题命名任务能否覆盖当前标题。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleSource {
+    /// 首条消息前 20 字派生（或默认标题）；等待后台生成正式话题标题。
+    Derived,
+    /// 后台模型自动生成的话题标题；不再重复覆盖。
+    Generated,
+    /// 用户手动重命名；后台任务绝不覆盖。
+    Manual,
+}
+
+impl TitleSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Derived => "derived",
+            Self::Generated => "generated",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "derived" => Self::Derived,
+            "generated" => Self::Generated,
+            _ => Self::Manual,
+        }
+    }
+}
+
 /// 首条用户消息生成标题：取前 20 个字符。
 pub fn derive_title_from_content(content: &str) -> String {
     content.trim().chars().take(TITLE_MAX_CHARS).collect()

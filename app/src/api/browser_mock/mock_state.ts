@@ -55,6 +55,8 @@ export interface MockConversationRecord {
   summary: ConversationSummary;
   nodes: ConversationNode[];
   activeNodeId: string | null;
+  /** 对应桌面端 conversations.title_source；旧 mock 记录缺省按 derived 处理。 */
+  titleSource?: "derived" | "generated" | "manual";
 }
 
 type MockToolApprovalPolicy = "allow" | "deny";

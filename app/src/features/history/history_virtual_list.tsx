@@ -900,7 +900,14 @@ export function HistoryVirtualList<T extends { key: string }>({
     <div
       ref={wrapper_ref}
       className={wrapper_class}
-      style={{ opacity: is_revealed ? 1 : 0, overflowAnchor: "none" }}
+      style={{
+        opacity: is_revealed ? 1 : 0,
+        overflowAnchor: "none",
+        // 初次贴底测量完成后渐显，而不是从 opacity 0 瞬间跳成 1（减少动态效果时由全局 token 压到近 0ms）。
+        transitionProperty: "opacity",
+        transitionDuration: "var(--duration-quick)",
+        transitionTimingFunction: "var(--ease-out)",
+      }}
       aria-hidden={is_revealed ? undefined : true}
     >
       <div className="relative w-full" style={{ height: total_height }}>

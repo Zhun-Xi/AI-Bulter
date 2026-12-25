@@ -11,7 +11,7 @@ import {
   Trash,
 } from "lucide-react";
 import type { ConversationSummary } from "@/types/domain";
-import { formatRelativeTime } from "@/shared/lib/format_time";
+import { formatConversationTime } from "@/shared/lib/format_time";
 import { cn } from "@/shared/lib/cn";
 import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
@@ -23,6 +23,7 @@ import { Menu, MenuContent, MenuItem, MenuSeparator } from "@/ui/primitives/menu
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { SidebarFormSheet } from "./sidebar_form_sheet";
 import { SidebarRowMenuTrigger } from "./sidebar_row_action";
+import { SIDEBAR_ROW_X } from "./sidebar_geometry";
 
 const LONG_PRESS_MS = 500;
 
@@ -168,23 +169,38 @@ export function ConversationItem({
           setMenuOpen(true);
         }}
         className={cn(
-          "group flex min-h-10 touch:min-h-11 w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-control px-2.5 py-1.5",
+          "group relative grid min-h-10 touch:min-h-11 w-full min-w-0 cursor-pointer select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 rounded-control py-1.5",
+          SIDEBAR_ROW_X,
           "text-[14px] text-fg-soft transition-colors duration-[var(--duration-instant)] hover:bg-hover hover:text-fg",
           is_active && "bg-accent-soft font-medium text-accent hover:bg-accent-soft hover:text-accent",
         )}
       >
-        <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
-        {is_generating ? (
-          <span
-            role="status"
-            aria-label="正在生成回复"
-            title="正在生成回复"
-            className="status-dot-pulse size-1.5 shrink-0 rounded-full bg-accent"
-          />
-        ) : null}
-        {conversation.isTemp ? <Badge tone="accent">临时</Badge> : null}
-        <span className="shrink-0 whitespace-nowrap tabular-nums text-[11px] text-muted max-md:hidden group-hover:opacity-0 transition-opacity duration-[var(--duration-instant)]">
-          {formatRelativeTime(conversation.lastMessageAt)}
+        <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
+          <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
+          {is_generating ? (
+            <span
+              role="status"
+              aria-label="正在生成回复"
+              title="正在生成回复"
+              className="status-dot-pulse size-1.5 shrink-0 rounded-full bg-accent"
+            />
+          ) : null}
+          {conversation.isTemp ? <Badge tone="accent">临时</Badge> : null}
+        </div>
+        {/*
+         * 时间与「…」都贴 item 容器内容的右缘（right: padding-right = 10px）：
+         * 桌面未悬停显示时间，悬停 / 聚焦时时间渐隐、同一位置的「…」出现。
+         * 触控端没有悬停：时间落到标题下方的第二行，右侧常显「…」。
+         */}
+        <span
+          className={cn(
+            "col-start-2 row-start-1 min-w-7 shrink-0 whitespace-nowrap text-right tabular-nums text-[11px] text-muted",
+            "transition-opacity duration-[var(--duration-instant)]",
+            "md:fine:group-hover:opacity-0 md:fine:group-focus-within:opacity-0",
+            "touch:col-start-1 touch:row-start-2 touch:mt-0.5 touch:min-w-0 touch:text-left",
+          )}
+        >
+          {formatConversationTime(conversation.lastMessageAt)}
         </span>
 
         <Menu open={is_menu_open} onOpenChange={setMenuOpen}>
@@ -193,9 +209,11 @@ export function ConversationItem({
             data-row-action=""
             onPointerDown={(event) => event.stopPropagation()}
             className={cn(
-              "transition-opacity",
-              // 触控环境没有悬停：入口常显。
-              "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
+              "absolute right-2.5 top-1/2 -translate-y-1/2 transition-opacity",
+              // 触控 / 窄屏没有悬停：入口常显，回到右侧网格列并纵向居中。
+              "opacity-0 focus-visible:opacity-100 group-hover:opacity-100",
+              "touch:static touch:right-auto touch:top-auto touch:translate-y-0",
+              "touch:col-start-2 touch:row-start-1 touch:row-span-2 touch:self-center touch:opacity-100",
             )}
           />
           <MenuContent align="end">

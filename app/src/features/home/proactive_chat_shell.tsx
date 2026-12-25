@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLocation, useNavigate, useOutlet } from "react-router-dom";
 import { PanelLeft, SquarePen } from "lucide-react";
 import type {
   ConversationAttachment,
@@ -25,7 +25,9 @@ import { useHistoryStore } from "@/features/history/history_store";
 import { ChatComposer } from "@/features/chat/chat_composer";
 import type { ChatModelSelection } from "@/features/chat/model_selector";
 import { usePageChrome, type PageHeaderAction } from "@/app/shell/page_chrome";
-import { GLIDE_EASING, GLIDE_OPEN_MS } from "@/ui/motion/spring";
+import { CircleButton } from "@/ui/primitives/button";
+import { DURATION_QUICK, EASE_OUT } from "@/ui/motion/curves";
+import { plan_layer_transition } from "@/ui/motion/layer_transition";
 import { prefersReducedMotion } from "@/ui/motion/reduced_motion";
 import { HintTitle } from "./hint_title";
 import { enter_history_layer, exit_history_layer } from "./proactive_layer_nav";
@@ -45,6 +47,213 @@ interface ComposerBindingProps {
   selection: ChatModelSelection;
   on_selection_change: (selection: ChatModelSelection) => void;
   on_manage_configs: () => void;
+}
+
+const HOME_PATH = "/chat";
+const HISTORY_PATH = "/chat/history";
+
+function is_layer_pair(from_path: string, to_path: string): boolean {
+  return (
+    (from_path === HOME_PATH && to_path === HISTORY_PATH) ||
+    (from_path === HISTORY_PATH && to_path === HOME_PATH)
+  );
+}
+
+function read_translate_y_px(element: HTMLElement): number {
+  const transform = window.getComputedStyle(element).transform;
+  if (!transform || transform === "none") {
+    return 0;
+  }
+  try {
+    return new DOMMatrixReadOnly(transform).m42;
+  } catch {
+    const match = /matrix(?:3d)?\(([^)]+)\)/.exec(transform);
+    if (!match) {
+      return 0;
+    }
+    const parts = match[1].split(",");
+    const value = Number.parseFloat(parts[parts.length > 6 ? 13 : 5] ?? "0");
+    return Number.isFinite(value) ? value : 0;
+  }
+}
+
+function read_inner_translate_y_px(pane: HTMLElement): number {
+  const scroller = pane.querySelector<HTMLElement>("[data-page-content]");
+  const content = scroller?.firstElementChild;
+  return content instanceof HTMLElement ? read_translate_y_px(content) : 0;
+}
+
+function reset_inner_translate(pane: HTMLElement): void {
+  const scroller = pane.querySelector<HTMLElement>("[data-page-content]");
+  const content = scroller?.firstElementChild;
+  if (content instanceof HTMLElement) {
+    content.style.transform = "";
+    content.style.willChange = "";
+  }
+}
+
+function read_pane_visual(element: HTMLElement): { y_px: number; opacity: number } {
+  const raw_opacity = Number.parseFloat(window.getComputedStyle(element).opacity);
+  return {
+    // 总视觉位移 = 外层容器位移 + 内层 ElasticScrollView 冻结的拉动位移。
+    y_px: read_translate_y_px(element) + read_inner_translate_y_px(element),
+    opacity: Number.isFinite(raw_opacity) ? raw_opacity : 1,
+  };
+}
+
+/** 顶栏「新建会话」入口：淡入出现，不突然 display 出来。 */
+function NewSessionHeaderAction({ on_click }: { on_click: () => void }) {
+  const wrap_ref = useRef<HTMLSpanElement | null>(null);
+
+  useLayoutEffect(() => {
+    const element = wrap_ref.current;
+    if (!element || prefersReducedMotion() || typeof element.animate !== "function") {
+      return;
+    }
+    const animation = element.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: DURATION_QUICK,
+      easing: EASE_OUT,
+    });
+    animation.finished.then(
+      () => animation.cancel(),
+      () => {
+        // 卸载取消时无需处理。
+      },
+    );
+  }, []);
+
+  return (
+    <span
+      ref={wrap_ref}
+      className="inline-flex size-11 shrink-0 items-center justify-center"
+    >
+      <CircleButton label="新建会话" onClick={on_click}>
+        <SquarePen size={18} />
+      </CircleButton>
+    </span>
+  );
+}
+
+/**
+ * 顶栏标题层切换：历史 ↔ 首页提示标题在同一格子里交叉淡化，不硬切。
+ * 历史内部因滚动导致的会话名变化直接更新文本，不反复播切换动画。
+ */
+function ShellLayerTitle({
+  is_history,
+  history_title,
+  home_armed,
+}: {
+  is_history: boolean;
+  history_title: string;
+  home_armed: boolean;
+}) {
+  const current_kind: "home" | "history" = is_history ? "history" : "home";
+  const [pair, setPair] = useState<{
+    current: "home" | "history";
+    previous: "home" | "history" | null;
+  }>({ current: current_kind, previous: null });
+
+  if (pair.current !== current_kind) {
+    setPair({ current: current_kind, previous: pair.current });
+  }
+
+  const prev_ref = useRef<HTMLSpanElement | null>(null);
+  const curr_ref = useRef<HTMLSpanElement | null>(null);
+  const anims_ref = useRef<Animation[]>([]);
+
+  useLayoutEffect(() => {
+    if (pair.previous === null) {
+      return;
+    }
+    if (prefersReducedMotion()) {
+      setPair({ current: current_kind, previous: null });
+      return;
+    }
+    const prev_el = prev_ref.current;
+    const curr_el = curr_ref.current;
+    // 两个 span 都按 current_kind 重新挂载，自然透明度均为 1：
+    // 旧标题固定从 1 淡出，新标题必须从 0 淡入（不能读自然值 1，否则会直接盖住旧标题）。
+    const prev_opacity = 1;
+    const curr_opacity = 0;
+
+    const previous_anims = anims_ref.current;
+    anims_ref.current = [];
+    for (const animation of previous_anims) {
+      animation.cancel();
+    }
+
+    const anims: Animation[] = [];
+    const curr_anims: Animation[] = [];
+    if (prev_el && typeof prev_el.animate === "function") {
+      anims.push(
+        prev_el.animate([{ opacity: prev_opacity }, { opacity: 0 }], {
+          duration: 140,
+          easing: EASE_OUT,
+          fill: "both",
+        }),
+      );
+    }
+    if (curr_el && typeof curr_el.animate === "function") {
+      const curr_anim = curr_el.animate([{ opacity: curr_opacity }, { opacity: 1 }], {
+        duration: DURATION_QUICK,
+        delay: 20,
+        easing: EASE_OUT,
+        fill: "both",
+      });
+      anims.push(curr_anim);
+      curr_anims.push(curr_anim);
+    }
+    anims_ref.current = anims;
+
+    // 只 cancel 终态为 opacity:1 的当前标题动画；旧标题的淡出 fill 必须保持到 React 卸载它，
+    // 否则 cancel 会让旧标题回退到 opacity:1 闪一帧。
+    const timer = window.setTimeout(() => {
+      for (const animation of curr_anims) {
+        animation.cancel();
+      }
+      if (anims_ref.current === anims) {
+        anims_ref.current = [];
+      }
+      setPair((prev) =>
+        prev.current === current_kind ? { current: prev.current, previous: null } : prev,
+      );
+    }, 230);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current_kind]);
+
+  return (
+    <span className="inline-grid min-w-0 max-w-full items-center text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-fg md:text-[15px]">
+      {pair.previous !== null ? (
+        <span
+          key={`prev-${current_kind}`}
+          ref={prev_ref}
+          aria-hidden="true"
+          className="col-start-1 row-start-1 flex min-w-0 max-w-full items-center"
+        >
+          {pair.previous === "history" ? (
+            <span className="truncate">{history_title}</span>
+          ) : (
+            <HintTitle armed={false} />
+          )}
+        </span>
+      ) : null}
+      <span
+        key={`curr-${current_kind}`}
+        ref={curr_ref}
+        className="col-start-1 row-start-1 flex min-w-0 max-w-full items-center"
+      >
+        {current_kind === "history" ? (
+          <span className="truncate">{history_title}</span>
+        ) : (
+          <HintTitle armed={home_armed} />
+        )}
+      </span>
+    </span>
+  );
 }
 
 /**
@@ -86,10 +295,41 @@ export function ProactiveChatShell() {
   const [model_selection, setModelSelection] = useState<ChatModelSelection>(
     EMPTY_MODEL_SELECTION,
   );
+  const outlet = useOutlet();
+  const committed_outlet_ref = useRef(outlet);
+  const [stage, setStage] = useState<{
+    path: string;
+    leaving: { key: string; element: ReactNode } | null;
+  }>({ path: location.pathname, leaving: null });
+
+  // 路由变化的同一次渲染里捕获旧 outlet，保证 React 提交 DOM 时新旧两层已经在树中，
+  // 不会出现「先卸载旧层绘制一帧空屏，再挂载新层」的中间帧。
+  if (stage.path !== location.pathname) {
+    const outgoing_path = stage.path;
+    setStage({
+      path: location.pathname,
+      leaving: is_layer_pair(outgoing_path, location.pathname)
+        ? { key: outgoing_path, element: committed_outlet_ref.current }
+        : null,
+    });
+  }
+  const has_leaving = stage.leaving !== null;
+  const has_leaving_ref = useRef(has_leaving);
+  has_leaving_ref.current = has_leaving;
+
+  useLayoutEffect(() => {
+    committed_outlet_ref.current = outlet;
+  }, [outlet]);
+
   const pending_send_ref = useRef(false);
   const main_content_ref = useRef<HTMLDivElement | null>(null);
   const composer_overlay_ref = useRef<HTMLDivElement | null>(null);
   const previous_path_ref = useRef<string | null>(null);
+  const entering_pane_ref = useRef<HTMLDivElement | null>(null);
+  const leaving_pane_ref = useRef<HTMLDivElement | null>(null);
+  const running_anims_ref = useRef<Animation[]>([]);
+  const animated_panes_ref = useRef<Set<HTMLElement>>(new Set());
+  const transition_total_ms_ref = useRef(0);
 
   function commitSelection(next: ChatModelSelection): void {
     writeModelEffort(next.config_id, next.model, next.reasoning_effort);
@@ -163,15 +403,27 @@ export function ProactiveChatShell() {
   }, [model_selection]);
 
   // 路由层联动：进入首页解除历史绑定并清空视图；进入未绑定历史清空视图以便首次发送新建会话。
+  // 有退场历史层正在淡出时，延迟到退场结束再清绑定与 chat_store，避免淡出第一帧列表内容跳变。
   useEffect(() => {
-    if (location.pathname === "/chat") {
-      useHistoryStore.getState().set_bound_conversation(null);
+    if (location.pathname === HOME_PATH) {
       useProactiveLayerStore.getState().report_history_top(null);
-      if (useChatStore.getState().conversation_id !== null) {
-        useChatStore.getState().clear();
+      const clear_bound_state = (): void => {
+        if (useHistoryStore.getState().bound_conversation_id !== null) {
+          useHistoryStore.getState().set_bound_conversation(null);
+        }
+        if (useChatStore.getState().conversation_id !== null) {
+          useChatStore.getState().clear();
+        }
+        useSessionStore.getState().select(null);
+      };
+      const delay_ms = has_leaving_ref.current ? transition_total_ms_ref.current : 0;
+      if (delay_ms <= 0) {
+        clear_bound_state();
+        return;
       }
-      useSessionStore.getState().select(null);
-    } else if (location.pathname === "/chat/history") {
+      const timer = window.setTimeout(clear_bound_state, delay_ms);
+      return () => window.clearTimeout(timer);
+    } else if (location.pathname === HISTORY_PATH) {
       useProactiveLayerStore.getState().report_history_top(null);
       if (!useHistoryStore.getState().bound_conversation_id) {
         if (useChatStore.getState().conversation_id !== null) {
@@ -199,41 +451,160 @@ export function ProactiveChatShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat_conversation_id]);
 
-  // 层切换过渡：只动主内容容器，标题栏、底栏、输入条原地不动。
+  // 层切换过渡：同轴视差 + 错峰交叉淡化，只动主内容层，标题栏、底栏、输入条原地不动。
+  // 旧层保留挂载在底层淡出，新层在首帧绘制前以 opacity 0 挂上并落位，杜绝空屏与突然 display。
   useLayoutEffect(() => {
     const previous_path = previous_path_ref.current;
     previous_path_ref.current = location.pathname;
     if (previous_path === null || previous_path === location.pathname) {
       return;
     }
-    const entering_history = previous_path === "/chat" && location.pathname === "/chat/history";
-    const exiting_history = previous_path === "/chat/history" && location.pathname === "/chat";
-    if (!entering_history && !exiting_history) {
+
+    const entering_history = location.pathname === HISTORY_PATH;
+    const layer_store = useProactiveLayerStore.getState();
+    const request = layer_store.transition_request;
+    if (request !== null) {
+      layer_store.set_transition_request(null);
+    }
+
+    const plan = plan_layer_transition({
+      direction: entering_history ? "to_history" : "to_home",
+      trigger: request?.trigger ?? "button",
+      offset_px: request?.offset_px ?? 0,
+      velocity_px_ms: request?.velocity_px_ms ?? 0,
+      reduced_motion: prefersReducedMotion(),
+    });
+    transition_total_ms_ref.current = plan.total_duration_ms + 20;
+
+    const entering_el = entering_pane_ref.current;
+    const leaving_el = has_leaving ? leaving_pane_ref.current : null;
+
+    // 必须先读 getComputedStyle 的实时值再 cancel 旧动画：cancel 后再读会退回未动画样式而跳变。
+    const live_entering = entering_el ? read_pane_visual(entering_el) : null;
+    const live_leaving = leaving_el ? read_pane_visual(leaving_el) : null;
+    const was_entering_animated =
+      entering_el !== null && animated_panes_ref.current.has(entering_el);
+    const was_leaving_animated =
+      leaving_el !== null && animated_panes_ref.current.has(leaving_el);
+
+    const previous_anims = running_anims_ref.current;
+    running_anims_ref.current = [];
+    animated_panes_ref.current = new Set();
+    for (const animation of previous_anims) {
+      animation.cancel();
+    }
+
+    if (!entering_el || typeof entering_el.animate !== "function") {
+      setStage((prev) => (prev.leaving ? { ...prev, leaving: null } : prev));
       return;
     }
-    if (prefersReducedMotion()) {
-      return;
+
+    // 入场层接管为活跃层：内层位移清零，由外层统一承载位移（0 + 总位移 == 原总位移，像素级连续）。
+    reset_inner_translate(entering_el);
+
+    const anims: Animation[] = [];
+    const entering_anims: Animation[] = [];
+    const tracked_panes = new Set<HTMLElement>([entering_el]);
+
+    if (leaving_el && typeof leaving_el.animate === "function") {
+      // 刚提交的退场层：内层保留手指拉出的位移 d，外层从 0 开始做增量位移 0 → ±96px；
+      // 中途反向的退场层：内层已清零，从实时总位移接续，避免跳变。
+      if (was_leaving_animated) {
+        reset_inner_translate(leaving_el);
+      }
+      const exit_from_y =
+        was_leaving_animated && live_leaving ? live_leaving.y_px : plan.exit.from_y_px;
+      const exit_from_opacity =
+        was_leaving_animated && live_leaving
+          ? live_leaving.opacity
+          : plan.exit.from_opacity;
+      if (plan.exit.transform_duration_ms > 0) {
+        anims.push(
+          leaving_el.animate(
+            [
+              { transform: `translate3d(0, ${exit_from_y.toFixed(2)}px, 0)` },
+              { transform: `translate3d(0, ${plan.exit.to_y_px.toFixed(2)}px, 0)` },
+            ],
+            {
+              duration: plan.exit.transform_duration_ms,
+              easing: plan.exit.transform_easing,
+              fill: "both",
+            },
+          ),
+        );
+      }
+      anims.push(
+        leaving_el.animate(
+          [{ opacity: exit_from_opacity }, { opacity: plan.exit.to_opacity }],
+          {
+            duration: plan.exit.opacity_duration_ms,
+            delay: plan.exit.opacity_delay_ms,
+            easing: plan.exit.opacity_easing,
+            fill: "both",
+          },
+        ),
+      );
+      tracked_panes.add(leaving_el);
     }
-    const content = main_content_ref.current;
-    if (!content || typeof content.animate !== "function") {
-      return;
+
+    const enter_from_y =
+      was_entering_animated && live_entering ? live_entering.y_px : plan.enter.from_y_px;
+    const enter_from_opacity =
+      was_entering_animated && live_entering
+        ? live_entering.opacity
+        : plan.enter.from_opacity;
+    if (plan.enter.transform_duration_ms > 0) {
+      const transform_anim = entering_el.animate(
+        [
+          { transform: `translate3d(0, ${enter_from_y.toFixed(2)}px, 0)` },
+          { transform: "translate3d(0, 0px, 0)" },
+        ],
+        {
+          duration: plan.enter.transform_duration_ms,
+          easing: plan.enter.transform_easing,
+          fill: "both",
+        },
+      );
+      anims.push(transform_anim);
+      entering_anims.push(transform_anim);
     }
-    const from = entering_history
-      ? "translate3d(0, -100%, 0)"
-      : "translate3d(0, 100%, 0)";
-    const animation = content.animate(
-      [
-        { transform: from },
-        { transform: "translate3d(0, 0, 0)" },
-      ],
-      { duration: GLIDE_OPEN_MS, easing: GLIDE_EASING },
-    );
-    animation.finished.then(
-      () => animation.cancel(),
-      () => {
-        // 被卸载或新动画取消时无需处理。
+    const opacity_anim = entering_el.animate(
+      [{ opacity: enter_from_opacity }, { opacity: plan.enter.to_opacity }],
+      {
+        duration: plan.enter.opacity_duration_ms,
+        delay: plan.enter.opacity_delay_ms,
+        easing: plan.enter.opacity_easing,
+        fill: "both",
       },
     );
+    anims.push(opacity_anim);
+    entering_anims.push(opacity_anim);
+
+    running_anims_ref.current = anims;
+    animated_panes_ref.current = tracked_panes;
+
+    // 多留 20ms 缓冲，确保入场动画已走到终态再 cancel（终态 opacity:1 / transform:none
+    // 与自然样式一致，不会闪）；退场层的 fill 动画绝不能在这里 cancel——cancel 会让它
+    // 回退到自然样式（opacity:1、无位移），在 React 卸载它之前闪出一帧旧页面。
+    const cleanup_ms = plan.total_duration_ms + 20;
+    const timer = window.setTimeout(() => {
+      for (const animation of entering_anims) {
+        animation.cancel();
+      }
+      if (running_anims_ref.current === anims) {
+        running_anims_ref.current = [];
+        animated_panes_ref.current = new Set();
+      }
+      setStage((prev) => (prev.leaving ? { ...prev, leaving: null } : prev));
+    }, cleanup_ms);
+
+    return () => {
+      // 只清定时器、不在这里 cancel 动画：下一次切层若紧接着发生（中途反向），
+      // 下一个 effect 需要先读到实时位移/透明度才能从当前点平滑折返。
+      window.clearTimeout(timer);
+    };
+    // 故意只依赖 location.pathname：退场结束时 setStage 清空 leaving 不应重播动画。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname]);
 
   // 同步悬浮输入区高度到 CSS 变量（clearance）——层切换期间输入条始终同一 DOM。
@@ -393,24 +764,37 @@ export function ProactiveChatShell() {
       ]
     : [];
 
-  const right_actions: PageHeaderAction[] = is_history
-    ? [
-        {
+  const right_actions: PageHeaderAction[] = [
+    is_history
+      ? {
           id: "new-session",
           label: "新建会话",
-          icon: <SquarePen size={18} />,
-          variant: "circle",
-          onClick: () => exit_history_layer(navigate),
+          render: (
+            <NewSessionHeaderAction
+              on_click={() => exit_history_layer(navigate)}
+            />
+          ),
+        }
+      : {
+          // 常驻等宽占位（与 CircleButton 同为 size-11），避免右侧按钮出现时把标题挤偏。
+          id: "new-session-placeholder",
+          label: "",
+          render: <span aria-hidden="true" className="block size-11 shrink-0" />,
         },
-      ]
-    : [];
+  ];
 
   usePageChrome({
     header: {
       titleAlign: is_narrow ? "center" : "left",
       leftActions: left_actions,
       rightActions: right_actions,
-      title: is_history ? history_title : <HintTitle armed={home_armed} />,
+      title: (
+        <ShellLayerTitle
+          is_history={is_history}
+          history_title={history_title}
+          home_armed={home_armed}
+        />
+      ),
     },
     tabBar: { visible: true, scrim: false },
   });
@@ -419,25 +803,33 @@ export function ProactiveChatShell() {
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
       <div
         ref={main_content_ref}
-        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        className="relative isolate flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <Outlet />
+        {stage.leaving ? (
+          <div
+            key={stage.leaving.key}
+            ref={leaving_pane_ref}
+            className="pointer-events-none absolute inset-0 z-0 flex flex-col"
+            aria-hidden="true"
+            inert
+          >
+            {stage.leaving.element}
+          </div>
+        ) : null}
+        <div
+          key={stage.path}
+          ref={entering_pane_ref}
+          className="relative z-10 flex min-h-0 flex-1 flex-col"
+        >
+          {outlet}
+        </div>
       </div>
 
       <div
         ref={composer_overlay_ref}
         className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
       >
-        {/* 底部对比度增强渐变：存在消息内容 / 小组件时铺在主内容区与悬浮输入栏之间。 */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[calc(100%+28px)]"
-          style={{
-            background:
-              "linear-gradient(to top, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0) 100%)",
-          }}
-        />
-        <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-6">
+        <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-3">
           <div className="pointer-events-auto">
             <ChatComposer {...composer_binding} on_send={handleSend} />
           </div>

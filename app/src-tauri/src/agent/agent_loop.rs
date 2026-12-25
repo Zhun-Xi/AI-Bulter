@@ -80,6 +80,13 @@ pub struct SummaryModelTarget {
     pub extra_params: serde_json::Map<String, serde_json::Value>,
 }
 
+/// 单轮 Agent 运行结果；命令层据此决定是否在回答结束后触发后台自动话题命名。
+#[derive(Debug, Clone)]
+pub struct AgentRunResult {
+    pub status: NodeStatus,
+    pub content: String,
+}
+
 pub struct AgentRun<'a> {
     pub state: &'a AppState,
     pub provider: &'a dyn ChatProvider,
@@ -299,7 +306,7 @@ impl AgentEventSink for PersistingSink<'_> {
     }
 }
 
-pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
+pub async fn run_agent(run: AgentRun<'_>) -> AppResult<AgentRunResult> {
     let AgentRun {
         state,
         provider,
@@ -408,10 +415,12 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         "生成结束"
     );
 
+    let status = outcome.status;
+    let result_content = final_content.clone();
     emit_terminal_event(
         state,
         &request_id,
-        outcome.status,
+        status,
         final_content,
         final_reasoning,
         outcome.failure,
@@ -420,7 +429,10 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         &final_process_items,
         sink,
     );
-    Ok(())
+    Ok(AgentRunResult {
+        status,
+        content: result_content,
+    })
 }
 
 fn join_text_blocks(blocks: &[MessageBlock]) -> String {

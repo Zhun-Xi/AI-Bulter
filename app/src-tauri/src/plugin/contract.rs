@@ -187,6 +187,13 @@ pub enum ProactiveCondition {
         next_kind: String,
         max_lead_minutes: u32,
     },
+    /// 当前有事件进行中，或下一场事件在提前量内即将开始；数据需提供 `currentEvent`/`nextEvent`。
+    #[serde(rename_all = "camelCase")]
+    OngoingOrUpcomingEvent {
+        data_key: String,
+        next_kind: String,
+        max_lead_minutes: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +491,24 @@ mod tests {
             "nextKind": "event",
             "maxLeadMinutes": 60
         }));
+    }
+
+    #[test]
+    fn proactive_ongoing_or_upcoming_event_condition_round_trips() {
+        let condition = ProactiveCondition::OngoingOrUpcomingEvent {
+            data_key: "next".into(),
+            next_kind: "event".into(),
+            max_lead_minutes: 60,
+        };
+        let value = serde_json::to_value(&condition).unwrap();
+        assert_eq!(value, json!({
+            "kind": "ongoing_or_upcoming_event",
+            "dataKey": "next",
+            "nextKind": "event",
+            "maxLeadMinutes": 60
+        }));
+        let parsed: ProactiveCondition = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, condition);
     }
 
     #[test]

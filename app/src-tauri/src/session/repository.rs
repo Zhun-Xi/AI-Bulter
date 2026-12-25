@@ -52,7 +52,8 @@ pub trait ConversationRepo: Send + Sync {
         process_items: &[SummaryItem],
     ) -> AppResult<()>;
 
-    fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()>;
+    /// 首条消息派生标题：仅标题来源仍为 `derived` 时写入。
+    fn update_derived_title(&self, conversation_id: &str, title: &str) -> AppResult<bool>;
 
     fn load_snapshot(&self, conversation_id: &str) -> AppResult<ConversationSnapshot> {
         Ok(ConversationSnapshot {
@@ -180,9 +181,9 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
         })
     }
 
-    fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()> {
+    fn update_derived_title(&self, conversation_id: &str, title: &str) -> AppResult<bool> {
         self.db.with_conn(|conn| {
-            conversation_store::rename_conversation_in_db(conn, conversation_id, title)
+            conversation_store::set_derived_title_in_db(conn, conversation_id, title)
         })
     }
 }
@@ -271,8 +272,8 @@ impl ConversationRepo for TempConversationRepo<'_> {
         )
     }
 
-    fn update_title(&self, conversation_id: &str, title: &str) -> AppResult<()> {
-        self.store.update_title(conversation_id, title)
+    fn update_derived_title(&self, conversation_id: &str, title: &str) -> AppResult<bool> {
+        self.store.set_derived_title_if_derived(conversation_id, title)
     }
 
     fn load_snapshot(&self, conversation_id: &str) -> AppResult<ConversationSnapshot> {

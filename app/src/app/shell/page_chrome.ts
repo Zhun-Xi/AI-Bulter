@@ -170,7 +170,7 @@ export const usePageChromeStore = create<PageChromeState>((set) => ({
  * 使用 `useLayoutEffect` 同步写入，确保首帧绘制前标题区与底栏已就位，
  * 避免切页时闪动或出现上一页残留。
  */
-export function usePageChrome(config: PageChromeConfig): void {
+export function usePageChrome(config: PageChromeConfig, enabled = true): void {
   const owner_id_ref = useRef<symbol | null>(null);
   if (owner_id_ref.current === null) {
     owner_id_ref.current = Symbol("page-chrome");
@@ -178,12 +178,18 @@ export function usePageChrome(config: PageChromeConfig): void {
   const owner_id = owner_id_ref.current;
 
   useLayoutEffect(() => {
+    if (!enabled) {
+      return;
+    }
     usePageChromeStore.getState().register(owner_id, config);
   });
 
   useLayoutEffect(() => {
+    if (!enabled) {
+      return;
+    }
     return () => {
       usePageChromeStore.getState().unregister(owner_id);
     };
-  }, [owner_id]);
+  }, [owner_id, enabled]);
 }

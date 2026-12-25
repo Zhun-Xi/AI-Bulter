@@ -49,15 +49,31 @@ export const PILL_STRETCH_RUBBERBAND_CONSTANT = 0.55;
 /** Apple 滚动动量衰减系数：短拖按当前位置吸附，快甩可顺势落到邻近页签。 */
 export const PILL_MOMENTUM_DECELERATION = 0.992;
 
+export type PillOrientation = "horizontal" | "vertical";
+
 export interface TrackMetrics {
+  /**
+   * 主轴长度（横向轨道为宽度，纵向轨道为高度）。
+   * 物理状态里的 left/right 都在这条主轴上计。
+   */
   barWidth: number;
+  /**
+   * 交叉轴长度（横向轨道为高度，纵向轨道为宽度）。
+   * 物理状态里的 height 是胶囊在交叉轴上的厚度。
+   */
   barHeight: number;
-  /** 胶囊活动槽左边界（bar 内容区起点，大于外容器左缘 0）。 */
+  /** 胶囊活动槽起点（主轴坐标，大于外容器起点 0）。 */
   trackLeft: number;
-  /** 胶囊活动槽右边界（bar 内容区终点，小于外容器右缘 barWidth）。 */
+  /** 胶囊活动槽终点（主轴坐标，小于外容器总长 barWidth）。 */
   trackRight: number;
+  /** 胶囊静止时的交叉轴厚度（已扣除轨道内边距）。 */
   baseHeight: number;
+  /** 单个项目在主轴上的实际长度（用于拖动锚点与拉伸上限）。 */
   itemWidth: number;
+  /** 相邻项目中心在主轴上的间距（含项目间隙，用于索引换算）。 */
+  itemPitch: number;
+  /** 主轴方向；缺省按横向处理。 */
+  orientation: PillOrientation;
 }
 
 export interface LinearRamp {
@@ -544,7 +560,9 @@ export function pickSnapIndex(
       : state.fingerVelocityX;
   const currentCenter = (state.left + state.right) * 0.5;
   const projectedCenter = currentCenter + projectMomentum(releaseVelocity);
-  const rawIdx = Math.floor((projectedCenter - metrics.trackLeft) / Math.max(1, metrics.itemWidth));
+  const rawIdx = Math.floor(
+    (projectedCenter - metrics.trackLeft) / Math.max(1, metrics.itemPitch),
+  );
   return clamp(rawIdx, 0, maxIndex);
 }
 
@@ -682,7 +700,14 @@ export function formatPillClipPath(
     metrics.trackRight,
   );
   const safeHeight = clampHeight(state.height, metrics.barHeight);
-  const topInset = Math.max(0, (metrics.barHeight - safeHeight) * 0.5);
+  const crossInset = Math.max(0, (metrics.barHeight - safeHeight) * 0.5);
+  if (metrics.orientation === "vertical") {
+    // 纵向轨道：主轴坐标映射到物理上下，交叉轴厚度映射到物理左右。
+    const topInset = safeLeft;
+    const bottomInset = Math.max(0, metrics.barWidth - safeRight);
+    return `inset(${topInset.toFixed(2)}px ${crossInset.toFixed(2)}px ${bottomInset.toFixed(2)}px ${crossInset.toFixed(2)}px round 999px)`;
+  }
+  const topInset = crossInset;
   const rightInset = Math.max(0, metrics.barWidth - safeRight);
   return `inset(${topInset.toFixed(2)}px ${rightInset.toFixed(2)}px ${topInset.toFixed(2)}px ${safeLeft.toFixed(2)}px round 999px)`;
 }

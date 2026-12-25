@@ -16,6 +16,7 @@ import {
   begin_overscroll_drag,
   create_overscroll_state,
   create_velocity_tracker,
+  edge_outward_velocity,
   finish_overscroll_settle,
   is_overscroll_locked,
   move_overscroll_drag,
@@ -32,13 +33,24 @@ import {
 
 export { LAYER_PULL, OVERSCROLL_RUBBERBAND } from "@/ui/motion/overscroll";
 
+/** 层切换提交详情：把手指/滚轮停下的位置与速度交给外层切层过渡做连续衔接。 */
+export interface LayerCommitDetail {
+  edge: OverscrollEdge;
+  /** 提交瞬间阻尼后的渲染位移大小（非负 px）。 */
+  offset_px: number;
+  /** 朝越界方向的速度（非负 px/ms）；滚轮触发为 0。 */
+  velocity_px_ms: number;
+  /** 触发来源：手势松手或滚轮越界。 */
+  trigger: "gesture" | "wheel";
+}
+
 export interface LayerEdgeConfig {
   /** 目标层标识，如 "history" / "home"。 */
   id: string;
   /** 越过阈值后的顶栏 / 提示文案，如 "松手查看历史会话"。 */
   hint: string;
   /** 松手 / 滚轮越过阈值后触发切换。 */
-  on_commit: () => void;
+  on_commit: (detail: LayerCommitDetail) => void;
   disabled?: boolean;
 }
 
@@ -238,7 +250,6 @@ export function ElasticScrollView({
     let pending_paint: { edge: OverscrollEdge; offset: number } | null = null;
     let animation: Animation | null = null;
     let wheel_timer = 0;
-    let lock_timer = 0;
 
     function current_availability(): OverscrollEdgeAvailability {
       const { previous_layer: previous, next_layer: next } = latest_ref.current;
@@ -327,13 +338,6 @@ export function ElasticScrollView({
       if (wheel_timer !== 0) {
         window.clearTimeout(wheel_timer);
         wheel_timer = 0;
-      }
-    }
-
-    function clear_lock_timer(): void {
-      if (lock_timer !== 0) {
-        window.clearTimeout(lock_timer);
-        lock_timer = 0;
       }
     }
 
@@ -437,53 +441,27 @@ export function ElasticScrollView({
       );
     }
 
-    function handle_lock_timer() {
-      lock_timer = 0;
-      if (disposed || state.phase !== "locked") {
-        return;
-      }
-      const still_at_edge =
-        !state.edge ||
-        (state.edge === "top"
-          ? is_at_top_edge(outer)
-          : is_at_bottom_edge(outer));
-      if (!still_at_edge) {
-        // 锁定期间容器已被滚离边缘：直接清理，避免在内容中段出现回弹位移。
-        reset_visual();
-        set_state(finish_overscroll_settle(state));
-        return;
-      }
-      const next = settle_overscroll(state);
-      if (next.phase === "settling") {
-        enter_rebound(next, 0);
-      } else {
-        reset_visual();
-        set_state(finish_overscroll_settle(next));
-      }
-    }
-
     /**
-     * 提交层切换：冻结当前位移、进入 lock、通知宿主 `on_commit`。
-     * 锁定结束后若容器仍挂载则回弹归零，避免宿主未卸载时残留偏移。
+     * 提交层切换：冻结内层当前位移，把位移与初速度通过 detail 交给外层切层过渡。
+     *
+     * 内层保持现有位移 d（不归零），外层退场容器只做增量位移 0 → ±96px：
+     * 无论 React 同步还是延后一帧提交路由，总视觉位移始终为 d + 增量，绝无回缩跳变。
+     * `locked_until_ms` 由状态机保留，lock_ms 内忽略新的越界输入以防连跳。
      */
-    function handle_commit(edge: OverscrollEdge): void {
+    function handle_commit(edge: OverscrollEdge, detail: LayerCommitDetail): void {
       clear_wheel_timer();
-      clear_lock_timer();
       cancel_pending_paint();
-      const locked_state = state;
-      const config = layer_config_for(edge);
-
-      if (latest_ref.current.reduced_motion || !locked_state.edge) {
-        reset_visual();
-        set_state(finish_overscroll_settle(locked_state));
-      } else {
-        // 锁定期间保持当前位移冻结，宿主层切换完成后由 lock 定时器回弹。
-        apply_transform(locked_state.edge, locked_state.offset_px);
+      stop_animation();
+      if (state.edge && !latest_ref.current.reduced_motion) {
+        apply_transform(state.edge, state.offset_px);
         content.style.willChange = "";
-        lock_timer = window.setTimeout(handle_lock_timer, LAYER_PULL.lock_ms);
+      } else {
+        reset_visual();
       }
+      set_state(finish_overscroll_settle(state));
 
-      config?.on_commit();
+      const config = layer_config_for(edge);
+      config?.on_commit(detail);
     }
 
     function finish_gesture(now_ms: number): void {
@@ -504,7 +482,15 @@ export function ElasticScrollView({
       });
       if (result.decision === "commit" && result.edge) {
         set_state(result.state);
-        handle_commit(result.edge);
+        handle_commit(result.edge, {
+          edge: result.edge,
+          offset_px: result.state.offset_px,
+          velocity_px_ms: Math.max(
+            0,
+            edge_outward_velocity(result.edge, velocity),
+          ),
+          trigger: "gesture",
+        });
         return;
       }
       if (result.state.offset_px <= 0.01 || result.state.phase === "idle") {
@@ -915,7 +901,12 @@ export function ElasticScrollView({
           edge,
         };
         set_state(result.state);
-        handle_commit(edge);
+        handle_commit(edge, {
+          edge,
+          offset_px: result.state.offset_px,
+          velocity_px_ms: 0,
+          trigger: "wheel",
+        });
         return;
       }
       set_state(result.state);
@@ -930,7 +921,6 @@ export function ElasticScrollView({
       gesture = null;
       tracker.reset();
       clear_wheel_timer();
-      clear_lock_timer();
       cancel_pending_paint();
       stop_animation();
       reset_visual();
@@ -984,7 +974,6 @@ export function ElasticScrollView({
       gesture = null;
       tracker.reset();
       clear_wheel_timer();
-      clear_lock_timer();
       cancel_pending_paint();
       stop_animation();
       reset_visual();

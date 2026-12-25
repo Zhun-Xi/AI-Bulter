@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 import { useAppStore } from "@/stores/app_store";
 import { SessionSidebar } from "@/app/sidebar/session_sidebar";
 import { PageTabBarHost } from "./mobile_tab_bar";
@@ -31,7 +31,7 @@ function resolveDrawerWidth(): number {
  *
  * 标题栏与底栏均由当前页面通过 `usePageChrome` 注册，壳层统一挂载宿主。
  */
-export function MobileShell() {
+export function MobileShell({ page }: { page: ReactNode }) {
   const location = useLocation();
   const is_keyboard_open = useAppStore((state) => state.is_keyboard_open);
   const closeSessionDrawer = useAppStore((state) => state.closeSessionDrawer);
@@ -88,7 +88,7 @@ export function MobileShell() {
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden will-change-transform"
       >
         <PageHeaderHost />
-        <Outlet />
+        {page}
       </div>
 
       {/* 由页面注册控制显隐；键盘弹出时自动让位给输入区。 */}

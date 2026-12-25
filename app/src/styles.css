@@ -18,6 +18,8 @@
   --color-surface: #ffffff;
   --color-surface-raised: rgba(255, 255, 255, 0.86);
   --color-surface-sunken: rgba(255, 255, 255, 0.55);
+  /* 玻璃面板侧栏（如设置 Sheet 左栏）的薄透明层：亮色加黑、暗色加亮。 */
+  --color-glass-rail: rgba(0, 0, 0, 0.035);
   --color-line: rgba(27, 29, 34, 0.08);
   --color-line-strong: rgba(27, 29, 34, 0.14);
   --color-hover: rgba(27, 29, 34, 0.05);
@@ -30,6 +32,10 @@
   --color-accent: #3d7de0;
   --color-accent-soft: rgba(61, 125, 224, 0.12);
   --color-accent-fg: #ffffff;
+
+  /* 点光源光场语义色：恒为纯白高光，不随主题染色 */
+  --color-light-field-rgb: 255 255 255;
+  --color-light-field-core-rgb: 255 255 255;
 
   /* 状态 */
   --color-danger: #d94b45;
@@ -73,6 +79,10 @@ html[data-theme="pink-blue"] {
   --color-bg-bottom: #f7c4d8;
   --color-accent: #c0508f;
   --color-accent-soft: rgba(192, 80, 143, 0.12);
+  --lf-rim-blend: normal;
+  --lf-bleed-blend: screen;
+  --lf-rim-alpha: 0.78;
+  --lf-bleed-alpha: 0.09;
 }
 
 html[data-theme="pure-white"] {
@@ -81,18 +91,38 @@ html[data-theme="pure-white"] {
   --color-bg-bottom: #f5f6f8;
   --color-accent: #23262d;
   --color-accent-soft: rgba(35, 38, 45, 0.08);
+  --lf-rim-blend: normal;
+  --lf-bleed-blend: screen;
+  --lf-rim-alpha: 0.5;
+  --lf-bleed-alpha: 0.05;
 }
 
 /* 暗色主题约定与 LiquidGlassSurface.readDocumentDark 保持一致：显式 dark 优先，其次跟随系统。 */
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]):not([data-theme="orange-blue"]):not([data-theme="pink-blue"]):not([data-theme="pure-white"]) {
     --color-tab-pill-bg: rgba(255, 255, 255, 0.1);
+    --color-glass-rail: rgba(255, 255, 255, 0.06);
+    --lf-rim-blend: plus-lighter;
+    --lf-bleed-blend: screen;
+    --lf-rim-alpha: 0.9;
+    --lf-bleed-alpha: 0.2;
+    --lf-emit-blend: plus-lighter;
+    --lf-emit-core-alpha: 0.95;
+    --lf-emit-halo-alpha: 0.45;
   }
 }
 
 html[data-theme="dark"],
 html.dark {
   --color-tab-pill-bg: rgba(255, 255, 255, 0.1);
+  --color-glass-rail: rgba(255, 255, 255, 0.06);
+  --lf-rim-blend: plus-lighter;
+  --lf-bleed-blend: screen;
+  --lf-rim-alpha: 0.9;
+  --lf-bleed-alpha: 0.2;
+  --lf-emit-blend: plus-lighter;
+  --lf-emit-core-alpha: 0.95;
+  --lf-emit-halo-alpha: 0.45;
 }
 
 /*
@@ -137,6 +167,14 @@ html.dark {
   :root {
     /* 触控目标下限；所有 touch 规则都引用它。 */
     --touch-target-min: 44px;
+    /* 光场混合模式与峰值透明度（浅色默认；纯白与暗色在主题块覆盖）。 */
+    --lf-rim-blend: normal;
+    --lf-bleed-blend: screen;
+    --lf-rim-alpha: 0.78;
+    --lf-bleed-alpha: 0.1;
+    --lf-emit-blend: normal;
+    --lf-emit-core-alpha: 0.7;
+    --lf-emit-halo-alpha: 0.22;
     /* 可用视口高度：软键盘弹出时由 useAppViewport 改写，全应用只认这一个值。 */
     --app-height: 100dvh;
     /* 可视视口顶部相对布局视口的偏移；键盘把视口顶起时非 0。 */
@@ -149,7 +187,7 @@ html.dark {
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
     /* 页面统一标题栏几何令牌（页面未注册标题栏时 --page-header-offset 为 0px）。 */
-    --page-header-height: 56px;
+    --page-header-height: 68px;
     --page-header-offset: 0px;
     /* 移动端悬浮标签页栏几何令牌（桌面端 --mobile-tab-bar-offset 保持 0px）。 */
     --mobile-tab-bar-height: 62px;
@@ -930,6 +968,106 @@ html[data-theme="pure-white"] .theme-background__glow {
   height: 100%;
 }
 
+/* ── 点光源联动受光层（Light Field） ─────────────────────────────
+ * 默认态不参与 GPU 合成；只有受光激活（data-lf-active）或自发光
+ * （data-lf-emit）时才显示。全局坐标由 L2 光场引擎投影为组件局部
+ * CSS 变量，双层径向渐变分别绘制定向描边高光与内部漫反射泛光。
+ */
+
+.liquid-glass__point-rim,
+.liquid-glass__point-bleed,
+.liquid-glass__emitter-flash {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  will-change: opacity;
+}
+
+.liquid-glass[data-lf-active="1"] > .liquid-glass__point-rim,
+.liquid-glass[data-lf-active="1"] > .liquid-glass__point-bleed {
+  opacity: 1;
+  visibility: visible;
+}
+
+.liquid-glass[data-lf-emit="1"] > .liquid-glass__emitter-flash {
+  opacity: 1;
+  visibility: visible;
+}
+
+.liquid-glass__point-rim {
+  z-index: 2;
+  padding: 1.5px;
+  mix-blend-mode: var(--lf-rim-blend);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  background-image:
+    radial-gradient(
+      var(--lf-0-rim-r, 220px) circle at var(--lf-0-x, -9999px) var(--lf-0-y, -9999px),
+      rgb(var(--lf-0-core-rgb, var(--color-light-field-core-rgb)) / calc(var(--lf-rim-alpha) * var(--lf-0-i, 0))) 0%,
+      rgb(var(--lf-0-rgb, var(--color-light-field-rgb)) / calc(var(--lf-rim-alpha) * 0.65 * var(--lf-0-i, 0))) 24%,
+      transparent 62%
+    ),
+    radial-gradient(
+      var(--lf-1-rim-r, 220px) circle at var(--lf-1-x, -9999px) var(--lf-1-y, -9999px),
+      rgb(var(--lf-1-core-rgb, var(--color-light-field-core-rgb)) / calc(var(--lf-rim-alpha) * var(--lf-1-i, 0))) 0%,
+      rgb(var(--lf-1-rgb, var(--color-light-field-rgb)) / calc(var(--lf-rim-alpha) * 0.65 * var(--lf-1-i, 0))) 24%,
+      transparent 62%
+    );
+}
+
+.liquid-glass__point-bleed {
+  z-index: 1;
+  mix-blend-mode: var(--lf-bleed-blend);
+  background-image:
+    radial-gradient(
+      var(--lf-0-bleed-r, 260px) circle at var(--lf-0-x, -9999px) var(--lf-0-y, -9999px),
+      rgb(var(--lf-0-rgb, var(--color-light-field-rgb)) / calc(var(--lf-bleed-alpha) * var(--lf-0-i, 0))) 0%,
+      rgb(var(--lf-0-rgb, var(--color-light-field-rgb)) / calc(var(--lf-bleed-alpha) * 0.55 * var(--lf-0-i, 0))) 18%,
+      transparent 46%
+    ),
+    radial-gradient(
+      var(--lf-1-bleed-r, 260px) circle at var(--lf-1-x, -9999px) var(--lf-1-y, -9999px),
+      rgb(var(--lf-1-rgb, var(--color-light-field-rgb)) / calc(var(--lf-bleed-alpha) * var(--lf-1-i, 0))) 0%,
+      rgb(var(--lf-1-rgb, var(--color-light-field-rgb)) / calc(var(--lf-bleed-alpha) * 0.55 * var(--lf-1-i, 0))) 18%,
+      transparent 46%
+    );
+}
+
+.liquid-glass__emitter-flash {
+  z-index: 2;
+  mix-blend-mode: var(--lf-emit-blend);
+  background-image: radial-gradient(
+    circle at var(--lf-emit-x, 50%) var(--lf-emit-y, 50%),
+    rgb(var(--lf-emit-core-rgb, var(--color-light-field-core-rgb)) / calc(var(--lf-emit-core-alpha) * var(--lf-emit-i, 0))) 0%,
+    rgb(var(--lf-emit-rgb, var(--color-light-field-rgb)) / calc(var(--lf-emit-halo-alpha) * var(--lf-emit-i, 0))) 12%,
+    transparent 38%
+  );
+}
+
+/* 极旧内核不支持环形遮罩时降级为仅内部柔和泛光，避免整块色块遮挡。 */
+@supports not ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
+  .liquid-glass__point-rim {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce) {
+  .liquid-glass__point-rim,
+  .liquid-glass__point-bleed,
+  .liquid-glass__emitter-flash {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .liquid-glass {
     background: var(--liquid-glass-solid-bg, rgb(255 255 255 / 0.92)) !important;
@@ -952,7 +1090,7 @@ html[data-theme="pure-white"] .theme-background__glow {
   display: block;
   overflow: hidden;
   pointer-events: none;
-  background-color: var(--color-accent);
+  background-color: var(--color-fg-inverse);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

@@ -925,6 +925,12 @@ export type ProactiveCondition =
       dataKey: string;
       nextKind: "event";
       maxLeadMinutes: number;
+    }
+  | {
+      kind: "ongoing_or_upcoming_event";
+      dataKey: string;
+      nextKind: "event";
+      maxLeadMinutes: number;
     };
 
 export interface WidgetActivation {

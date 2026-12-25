@@ -118,6 +118,9 @@ export function createAssistantSibling(
 
 /** 首条用户消息到达且标题仍为默认值时，取前 20 个字符作为标题。 */
 export function renameDefaultTitle(record: MockConversationRecord, content: string): void {
+  if (record.titleSource === "manual" || record.titleSource === "generated") {
+    return;
+  }
   if (record.summary.title !== DEFAULT_CONVERSATION_TITLE) {
     return;
   }
@@ -126,6 +129,32 @@ export function renameDefaultTitle(record: MockConversationRecord, content: stri
     return;
   }
   record.summary = { ...record.summary, title };
+  record.titleSource = "derived";
+}
+
+/** 浏览器 mock 的自动话题命名：回答结束后把派生标题替换为一次简化后的“话题标题”。 */
+export function generateMockTopicTitle(
+  record: MockConversationRecord,
+  prompt: string,
+): string | null {
+  const source =
+    record.titleSource ??
+    (record.summary.title === DEFAULT_CONVERSATION_TITLE ? "derived" : "manual");
+  if (source !== "derived") {
+    return null;
+  }
+  const cleaned = prompt
+    .replace(/^(话说|请问|你好|hi|hello)[，,、!！\s]*/i, "")
+    .replace(/[。！？!?，,;；:：\s]+/g, " ")
+    .trim();
+  const title = Array.from(cleaned).slice(0, 16).join("").trim();
+  if (!title) {
+    return null;
+  }
+  record.summary = { ...record.summary, title, updatedAt: Date.now() };
+  record.titleSource = "generated";
+  persistConversationRecord(record);
+  return title;
 }
 
 function copyDescendants(
@@ -192,6 +221,7 @@ function renameConversation(conversation_id: string, title: string): Conversatio
     throw createMockError("invalidInput", "会话标题不能为空");
   }
   record.summary = { ...record.summary, title: resolved_title, updatedAt: Date.now() };
+  record.titleSource = "manual";
   persistConversationRecord(record);
   return record.summary;
 }
@@ -327,8 +357,10 @@ function convertTempSession(
   }
   const now = Date.now();
   const new_id = generateId();
-  const resolved_title = title?.trim() || temp.summary.title;
+  const custom_title = title?.trim();
+  const resolved_title = custom_title || temp.summary.title;
   const record: MockConversationRecord = {
+    titleSource: custom_title ? "manual" : (temp.titleSource ?? "derived"),
     summary: {
       ...temp.summary,
       id: new_id,

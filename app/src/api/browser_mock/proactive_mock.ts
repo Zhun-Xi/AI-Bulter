@@ -85,7 +85,7 @@ const SCHEDULE_HOME_SERVICE: ProactiveServiceRegistration = {
     {
       id: "upcoming_event_in_gap",
       when: {
-        kind: "gap_before_next",
+        kind: "ongoing_or_upcoming_event",
         dataKey: "next",
         nextKind: "event",
         maxLeadMinutes: LEAD_MINUTES,
@@ -94,10 +94,10 @@ const SCHEDULE_HOME_SERVICE: ProactiveServiceRegistration = {
         {
           key: "next_event",
           type: "schedule_event",
-          size: "2x1",
+          size: "1x1",
           priority: 40,
           props: {
-            event: { $ref: "next.nextEvent" },
+            event: { $ref: "next.focusEvent" },
             now: { $ref: "next.now" },
           },
         },
@@ -198,7 +198,9 @@ interface ScheduleNextResult {
   data: {
     now: number;
     insideEvent: boolean;
+    currentEvent: ProactiveScheduleItem | null;
     nextEvent: ProactiveScheduleItem | null;
+    focusEvent: ProactiveScheduleItem | null;
   };
   insideEventEndAt: number | null;
 }
@@ -211,21 +213,28 @@ function resolveScheduleNext(now: number): ScheduleNextResult {
     now,
     "event",
   );
+  // 多个事件重叠时取最近开始的一场，作为「正在进行」的当前事件。
   const inside =
-    events.find(
-      (occurrence) =>
-        occurrence.startAt <= now &&
-        occurrence.endAt !== null &&
-        now < occurrence.endAt,
-    ) ?? null;
+    [...events]
+      .reverse()
+      .find(
+        (occurrence) =>
+          occurrence.startAt <= now &&
+          occurrence.endAt !== null &&
+          now < occurrence.endAt,
+      ) ?? null;
   const next = events.find((occurrence) => occurrence.startAt > now) ?? null;
+  const current_item = inside
+    ? toProactiveItem(inside, details.get(inside.scheduleId) ?? "")
+    : null;
+  const next_item = next ? toProactiveItem(next, details.get(next.scheduleId) ?? "") : null;
   return {
     data: {
       now,
       insideEvent: inside !== null,
-      nextEvent: next
-        ? toProactiveItem(next, details.get(next.scheduleId) ?? "")
-        : null,
+      currentEvent: current_item,
+      nextEvent: next_item,
+      focusEvent: current_item ?? next_item,
     },
     insideEventEndAt: inside?.endAt ?? null,
   };
@@ -300,6 +309,36 @@ function evaluateCondition(
       return false;
     }
     if (next_event.kind !== condition.nextKind) {
+      return false;
+    }
+    const delta = next_event.startAt - now;
+    return delta > 0 && delta <= condition.maxLeadMinutes * MINUTE_MS;
+  }
+  if (condition.kind === "ongoing_or_upcoming_event") {
+    const result = data[condition.dataKey] as
+      | {
+          insideEvent?: boolean;
+          currentEvent?: ProactiveScheduleItem | null;
+          nextEvent?: ProactiveScheduleItem | null;
+        }
+      | undefined;
+    if (!result) {
+      return false;
+    }
+    const current_event = result.currentEvent;
+    if (
+      current_event &&
+      current_event.kind === condition.nextKind &&
+      current_event.startAt <= now &&
+      (current_event.endAt === null || now < current_event.endAt)
+    ) {
+      return true;
+    }
+    if (result.insideEvent !== false) {
+      return false;
+    }
+    const next_event = result.nextEvent;
+    if (!next_event || next_event.kind !== condition.nextKind) {
       return false;
     }
     const delta = next_event.startAt - now;

@@ -33,3 +33,8 @@ export function formatRelativeTime(timestamp: number, now: number = Date.now()):
   }
   return `${target_date.getFullYear()}年${month}月${day}日`;
 }
+
+/** 会话列表用的紧凑时间：省略「前」字，给行尾的「…」留出对齐空间。 */
+export function formatConversationTime(timestamp: number, now: number = Date.now()): string {
+  return formatRelativeTime(timestamp, now).replace(/前$/, "");
+}
