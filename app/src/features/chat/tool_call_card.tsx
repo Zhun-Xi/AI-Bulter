@@ -53,8 +53,9 @@ export function ToolCallCard({
   const [is_submitting, setSubmitting] = useState(false);
   const is_awaiting_approval = tool_call.status === "awaiting_approval";
   const is_builtin_memory = tool_call.serverId === "builtin-memory";
-  // 删除记忆强制逐次审批：不提供「始终允许」，避免长期放行敏感操作。
-  const is_memory_delete = is_builtin_memory && tool_call.toolName === "delete_memory";
+  // 是否提供「始终允许」由工具的审批声明决定（随轨迹持久化），
+  // 不再按 serverId / 工具名猜测。
+  const is_forced_per_call = tool_call.alwaysAsk === true;
   const argument_record = parseToolArguments(tool_call.argumentsJson);
   const arguments_text = tool_call.argumentsJson.trim() || "（等待参数）";
   const display_name = resolveToolDisplayName(tool_call, is_builtin_memory);
@@ -178,7 +179,7 @@ export function ToolCallCard({
             >
               允许本次
             </Button>
-            {is_memory_delete ? null : (
+            {is_forced_per_call ? null : (
               <Button
                 variant="secondary"
                 className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"

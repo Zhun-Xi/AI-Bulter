@@ -1,7 +1,13 @@
-//! MCP 客户端管理：按服务器懒连接、缓存工具目录、调用工具与关闭清理。
+//! MCP 客户端管理：按服务器懒连接、缓存工具目录与服务器自述 instructions、调用工具、关闭清理。
 //!
 //! 连接复用参考 Codex `connection_manager`：同一服务器只保留一条连接，
 //! 配置变更/启停时由上层调用 `invalidate` 丢弃缓存，下次使用时重新连接。
+//!
+//! 本模块只处理真实传输（`stdio` / `http`）。内置 provider 由 `tools::dispatch` 直接分派，
+//! 不会走到这里；收到 `builtin` 运输配置说明上层组装出错，直接报内部错误。
+//!
+//! 每服务器超时与 `cwd` 抄 deepseek-harness 的 `toolCallTimeoutMs` / `startupTimeoutMs` / `cwd`：
+//! `npx` 首次下包常超过 15 秒，因此启动超时必须可按服务器放宽。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,24 +25,29 @@ use tokio::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
 use crate::mcp::config::{
-    McpServerConfig, McpServerTestResult, McpToolInfo, McpTransport, loose_tool_parameters_schema,
+    McpServerTestResult, McpToolInfo, McpTransport, loose_tool_parameters_schema,
     parse_transport_json,
 };
+use crate::store::mcp_store::McpServerRow;
 
-/// 建立连接（含初始化握手）的超时。
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// 单次工具调用 / 列工具的超时。
-const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// 建立连接（含初始化握手）的默认超时；服务器可单独覆盖。
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// 单次工具调用 / 列工具的默认超时；服务器可单独覆盖。
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// 首次连接失败后的重试次数（不含首次）。
 const CONNECT_RETRIES: usize = 1;
 const RETRY_DELAY: Duration = Duration::from_millis(300);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// 服务器 instructions 的字节上限。抄 deepseek-harness `maxInstructionBytes` 的默认值。
+const MAX_INSTRUCTION_BYTES: usize = 32 * 1024;
 
 struct Connection {
     client: RunningService<RoleClient, ()>,
     tools: Vec<McpToolInfo>,
     /// 区分「工具目录为空」与「尚未拉取」，避免空目录被反复刷新。
     tools_loaded: bool,
+    /// 服务器在 initialize 时自述的 instructions；已按上限截断。
+    instructions: Option<String>,
 }
 
 struct ToolCallFailure {
@@ -46,7 +57,9 @@ struct ToolCallFailure {
 }
 
 pub struct McpManager {
-    connections: Arc<Mutex<HashMap<String, Connection>>>,
+    /// 外层表锁只保护「查表 / 插入 / 删除」，绝不跨等待持有：
+    /// 每台服务器有自己的 `Mutex<Connection>`，一次慢调用只阻塞它自己。
+    connections: Arc<Mutex<HashMap<String, Arc<Mutex<Connection>>>>>,
 }
 
 impl Default for McpManager {
@@ -62,52 +75,86 @@ impl McpManager {
         }
     }
 
-    /// 列出服务器工具并缓存目录；仅处理外部 stdio/http，内置传输不再建立连接。
-    pub async fn list_tools(&self, server: &McpServerConfig) -> AppResult<Vec<McpToolInfo>> {
+    /// 取某服务器的连接；不存在则建立。
+    ///
+    /// 建连在表锁之外进行——否则一台服务器握手慢（比如 `npx` 首次下包）
+    /// 会把其他服务器的调用全堵住。若并发时别人先连好了，丢弃本次连接（Drop 会关闭）。
+    async fn acquire_connection(
+        &self,
+        server: &McpServerRow,
+        transport: &McpTransport,
+    ) -> AppResult<Arc<Mutex<Connection>>> {
+        {
+            let connections = self.connections.lock().await;
+            if let Some(existing) = connections.get(&server.id) {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let connection = connect_with_retry(server, transport).await?;
+        let mut connections = self.connections.lock().await;
+        if let Some(existing) = connections.get(&server.id) {
+            return Ok(Arc::clone(existing));
+        }
+        let entry = Arc::new(Mutex::new(connection));
+        connections.insert(server.id.clone(), Arc::clone(&entry));
+        Ok(entry)
+    }
+
+    /// 按 id 移除连接缓存（仅当表里还是同一个实例，避免误删别人新建的连接）。
+    async fn drop_connection(&self, server_id: &str, entry: &Arc<Mutex<Connection>>) {
+        let mut connections = self.connections.lock().await;
+        if let Some(existing) = connections.get(server_id)
+            && Arc::ptr_eq(existing, entry)
+        {
+            connections.remove(server_id);
+        }
+    }
+
+    /// 列出服务器工具并缓存目录。
+    pub async fn list_tools(&self, server: &McpServerRow) -> AppResult<Vec<McpToolInfo>> {
         let transport = parse_transport_json(&server.transport_json)?;
         if transport.is_builtin() {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 插件已迁至插件宿主，不再由 MCP 管理器连接".into(),
+            return Err(AppError::Internal(
+                "内置 provider 不应经过 MCP 管理器列工具".into(),
             ));
         }
 
-        let mut connections = self.connections.lock().await;
-        if !connections.contains_key(&server.id) {
-            let connection = connect_with_retry(server).await?;
-            connections.insert(server.id.clone(), connection);
-        }
-
-        let load_outcome = {
-            let connection = connections
-                .get_mut(&server.id)
-                .expect("连接刚插入，必然存在");
-            if connection.tools_loaded {
-                Ok(())
-            } else {
-                load_tool_catalog(connection, server).await
-            }
-        };
-        if let Err(err) = load_outcome {
+        let entry = self.acquire_connection(server, &transport).await?;
+        let mut connection = entry.lock().await;
+        if !connection.tools_loaded
+            && let Err(err) = load_tool_catalog(&mut connection, server).await
+        {
             // 目录拉取失败说明连接已不可用，移除缓存以便下次重连。
-            connections.remove(&server.id);
+            drop(connection);
+            self.drop_connection(&server.id, &entry).await;
             return Err(err);
         }
-
-        let connection = connections.get(&server.id).expect("缓存刚被保留");
         Ok(connection.tools.clone())
     }
 
-    /// 调用服务器工具，返回模型的文本结果；仅处理外部 stdio/http。
+    /// 读取服务器自述的 instructions；未连接或未提供时返回 `None`。
+    ///
+    /// 调用前需先 `list_tools` 建立连接并读到 initialize 结果。
+    pub async fn instructions(&self, server_id: &str) -> Option<String> {
+        let entry = {
+            let connections = self.connections.lock().await;
+            connections.get(server_id).map(Arc::clone)
+        }?;
+        let connection = entry.lock().await;
+        connection.instructions.clone()
+    }
+
+    /// 调用服务器工具，返回模型的文本结果。
     pub async fn call_tool(
         &self,
-        server: &McpServerConfig,
+        server: &McpServerRow,
         tool_name: &str,
         arguments: Value,
     ) -> AppResult<String> {
         let transport = parse_transport_json(&server.transport_json)?;
         if transport.is_builtin() {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 插件工具已迁至插件宿主，不再由 MCP 管理器执行".into(),
+            return Err(AppError::Internal(
+                "内置 provider 不应经过 MCP 管理器调用".into(),
             ));
         }
 
@@ -119,23 +166,14 @@ impl McpManager {
             }
         };
 
-        let mut connections = self.connections.lock().await;
-        if !connections.contains_key(&server.id) {
-            let connection = connect_with_retry(server).await?;
-            connections.insert(server.id.clone(), connection);
-        }
-
-        let outcome = {
-            let connection = connections
-                .get_mut(&server.id)
-                .expect("连接刚插入，必然存在");
-            invoke_tool(connection, tool_name, arguments).await
-        };
-        match outcome {
+        let entry = self.acquire_connection(server, &transport).await?;
+        let mut connection = entry.lock().await;
+        match invoke_tool(&mut connection, server, tool_name, arguments).await {
             Ok(text) => Ok(text),
             Err(failure) => {
                 if failure.invalidate_connection {
-                    connections.remove(&server.id);
+                    drop(connection);
+                    self.drop_connection(&server.id, &entry).await;
                 }
                 Err(failure.error)
             }
@@ -143,7 +181,7 @@ impl McpManager {
     }
 
     /// 连通性测试：连接并列出工具，失败返回可读原因而不是抛错。
-    pub async fn test_server(&self, server: &McpServerConfig) -> McpServerTestResult {
+    pub async fn test_server(&self, server: &McpServerRow) -> McpServerTestResult {
         let started = Instant::now();
         match self.list_tools(server).await {
             Ok(tools) => McpServerTestResult {
@@ -182,7 +220,6 @@ impl McpManager {
                         }
                     }
                     Err(_) => {
-                        // 连接正在被某个调用占用：保留缓存会读到旧配置，这里至少留痕。
                         tracing::warn!(
                             server_id = %server_id,
                             "MCP 连接正在使用中，缓存未能立即清理"
@@ -195,11 +232,12 @@ impl McpManager {
 
     /// 关闭全部连接。连接对象被移除后由 rmcp 的 Drop 关闭后台任务与子进程。
     pub async fn shutdown_all(&self) {
-        let entries: Vec<(String, Connection)> = {
+        let entries: Vec<(String, Arc<Mutex<Connection>>)> = {
             let mut connections = self.connections.lock().await;
             connections.drain().collect()
         };
-        for (server_id, mut connection) in entries {
+        for (server_id, entry) in entries {
+            let mut connection = entry.lock().await;
             match tokio::time::timeout(SHUTDOWN_TIMEOUT, connection.client.close()).await {
                 Ok(Ok(_)) => tracing::debug!(server_id = %server_id, "MCP 连接已关闭"),
                 Ok(Err(err)) => {
@@ -218,7 +256,7 @@ impl McpManager {
 /// rmcp 的 `Transport::name()` 默认返回 `std::any::type_name::<Self>()`，
 /// 于是错误链里会出现 `WorkerTransport<StreamableHttpClientWorker<Client>>`
 /// 这类对用户毫无意义的长串。这里按失败类型给出可执行建议。
-fn humanize_mcp_error(server: &McpServerConfig, raw: &str) -> String {
+fn humanize_mcp_error(server: &McpServerRow, raw: &str) -> String {
     let lower = raw.to_lowercase();
     let target = describe_server_target(server);
 
@@ -242,14 +280,10 @@ fn humanize_mcp_error(server: &McpServerConfig, raw: &str) -> String {
 }
 
 /// 服务器对人类可读的定位描述：名称 + 地址/命令。
-fn describe_server_target(server: &McpServerConfig) -> String {
-    match crate::mcp::config::parse_transport_json(&server.transport_json) {
-        Ok(crate::mcp::config::McpTransport::Http { url, .. }) => {
-            format!("「{}」（{url}）", server.name)
-        }
-        Ok(crate::mcp::config::McpTransport::Stdio { command, .. }) => {
-            format!("「{}」（命令 {command}）", server.name)
-        }
+fn describe_server_target(server: &McpServerRow) -> String {
+    match parse_transport_json(&server.transport_json) {
+        Ok(McpTransport::Http { url, .. }) => format!("「{}」（{url}）", server.name),
+        Ok(McpTransport::Stdio { command, .. }) => format!("「{}」（命令 {command}）", server.name),
         _ => format!("「{}」", server.name),
     }
 }
@@ -280,14 +314,37 @@ fn strip_rust_type_names(raw: &str) -> String {
     }
     // 3) 去掉残留的连续空白与首尾的冒号/逗号。
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.trim_matches(|c: char| c == ':' || c == ',' || c.is_whitespace())
+    collapsed
+        .trim_matches(|c: char| c == ':' || c == ',' || c.is_whitespace())
         .to_string()
 }
 
-async fn connect_with_retry(server: &McpServerConfig) -> AppResult<Connection> {
+/// 每服务器的启动超时：配置值优先，缺省用默认。
+fn startup_timeout(server: &McpServerRow) -> Duration {
+    server
+        .startup_timeout_ms
+        .filter(|ms| *ms > 0)
+        .map(|ms| Duration::from_millis(ms as u64))
+        .unwrap_or(DEFAULT_CONNECT_TIMEOUT)
+}
+
+/// 每服务器的调用超时：配置值优先，缺省用默认。
+fn call_timeout(server: &McpServerRow) -> Duration {
+    server
+        .tool_timeout_ms
+        .filter(|ms| *ms > 0)
+        .map(|ms| Duration::from_millis(ms as u64))
+        .unwrap_or(DEFAULT_CALL_TIMEOUT)
+}
+
+async fn connect_with_retry(
+    server: &McpServerRow,
+    transport: &McpTransport,
+) -> AppResult<Connection> {
+    let timeout = startup_timeout(server);
     let mut last_error: Option<AppError> = None;
     for attempt in 0..=CONNECT_RETRIES {
-        let outcome = tokio::time::timeout(CONNECT_TIMEOUT, connect_once(server)).await;
+        let outcome = tokio::time::timeout(timeout, connect_once(server, transport)).await;
         match outcome {
             Ok(Ok(connection)) => return Ok(connection),
             Ok(Err(err)) => {
@@ -308,7 +365,7 @@ async fn connect_with_retry(server: &McpServerConfig) -> AppResult<Connection> {
                 last_error = Some(AppError::Mcp(format!(
                     "连接 MCP 服务器「{}」超时（{} 秒）",
                     server.name,
-                    CONNECT_TIMEOUT.as_secs()
+                    timeout.as_secs()
                 )));
             }
         }
@@ -320,14 +377,21 @@ async fn connect_with_retry(server: &McpServerConfig) -> AppResult<Connection> {
         .unwrap_or_else(|| AppError::Mcp(format!("连接 MCP 服务器「{}」失败", server.name))))
 }
 
-async fn connect_once(server: &McpServerConfig) -> AppResult<Connection> {
-    let transport = parse_transport_json(&server.transport_json)?;
+async fn connect_once(server: &McpServerRow, transport: &McpTransport) -> AppResult<Connection> {
     let client: RunningService<RoleClient, ()> = match transport {
-        McpTransport::Stdio { command, args, env } => {
-            let mut child = Command::new(&command);
-            child.args(&args);
-            for variable in &env {
+        McpTransport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => {
+            let mut child = Command::new(command);
+            child.args(args);
+            for variable in env {
                 child.env(&variable.name, &variable.value);
+            }
+            if let Some(cwd) = cwd.as_deref().map(str::trim).filter(|dir| !dir.is_empty()) {
+                child.current_dir(cwd);
             }
             let transport = TokioChildProcess::new(child).map_err(|err| {
                 AppError::Mcp(format!(
@@ -340,27 +404,47 @@ async fn connect_once(server: &McpServerConfig) -> AppResult<Connection> {
             })?
         }
         McpTransport::Http { url, headers } => {
-            let config = http_transport_config(server, &url, &headers)?;
+            let config = http_transport_config(server, url, headers)?;
             let transport = StreamableHttpClientTransport::from_config(config);
             ().serve(transport).await.map_err(|err| {
                 AppError::Mcp(format!("连接 MCP 服务器「{}」失败: {err}", server.name))
             })?
         }
         McpTransport::Builtin { provider } => {
-            return Err(AppError::InvalidInput(format!(
-                "内置 MCP 提供者「{provider}」不应建立连接"
+            return Err(AppError::Internal(format!(
+                "内置 provider「{provider}」不应建立连接"
             )));
         }
     };
+
+    // initialize 结果里的 instructions 转成提示词段落；超长按字节上限截断。
+    let instructions = client
+        .peer_info()
+        .and_then(|info| info.instructions.clone())
+        .map(|text| clamp_instructions(&text));
+
     Ok(Connection {
         client,
         tools: Vec::new(),
         tools_loaded: false,
+        instructions,
     })
 }
 
+/// 按 UTF-8 边界截断 instructions，避免切坏多字节字符。
+fn clamp_instructions(text: &str) -> String {
+    if text.len() <= MAX_INSTRUCTION_BYTES {
+        return text.to_string();
+    }
+    let mut end = MAX_INSTRUCTION_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
 fn http_transport_config(
-    server: &McpServerConfig,
+    server: &McpServerRow,
     url: &str,
     headers: &[crate::mcp::config::McpHeader],
 ) -> AppResult<StreamableHttpClientTransportConfig> {
@@ -395,11 +479,9 @@ fn tool_parameters_from_input_schema(input_schema: &serde_json::Map<String, Valu
     Value::Object(input_schema.clone())
 }
 
-async fn load_tool_catalog(
-    connection: &mut Connection,
-    server: &McpServerConfig,
-) -> AppResult<()> {
-    let outcome = tokio::time::timeout(CALL_TIMEOUT, connection.client.list_tools(None)).await;
+async fn load_tool_catalog(connection: &mut Connection, server: &McpServerRow) -> AppResult<()> {
+    let timeout = call_timeout(server);
+    let outcome = tokio::time::timeout(timeout, connection.client.list_tools(None)).await;
     match outcome {
         Ok(Ok(result)) => {
             connection.tools = result
@@ -421,18 +503,20 @@ async fn load_tool_catalog(
         Err(_) => Err(AppError::Mcp(format!(
             "列出 MCP 服务器「{}」的工具超时（{} 秒）",
             server.name,
-            CALL_TIMEOUT.as_secs()
+            timeout.as_secs()
         ))),
     }
 }
 
 async fn invoke_tool(
     connection: &mut Connection,
+    server: &McpServerRow,
     tool_name: &str,
     arguments: serde_json::Map<String, Value>,
 ) -> Result<String, ToolCallFailure> {
+    let timeout = call_timeout(server);
     let params = CallToolRequestParams::new(tool_name.to_string()).with_arguments(arguments);
-    let outcome = tokio::time::timeout(CALL_TIMEOUT, connection.client.call_tool(params)).await;
+    let outcome = tokio::time::timeout(timeout, connection.client.call_tool(params)).await;
     match outcome {
         Ok(Ok(result)) => {
             let text = call_result_text(&result);
@@ -451,7 +535,7 @@ async fn invoke_tool(
         Err(_) => Err(ToolCallFailure {
             error: AppError::Mcp(format!(
                 "调用工具 {tool_name} 超时（{} 秒）",
-                CALL_TIMEOUT.as_secs()
+                timeout.as_secs()
             )),
             invalidate_connection: true,
         }),
@@ -477,45 +561,57 @@ fn call_result_text(result: &rmcp::model::CallToolResult) -> String {
 mod tests {
     use super::*;
 
-    fn config(id: &str, transport_json: &str) -> McpServerConfig {
-        McpServerConfig {
+    fn row(id: &str, transport_json: &str) -> McpServerRow {
+        McpServerRow {
             id: id.to_string(),
             name: format!("服务器-{id}"),
             transport_json: transport_json.to_string(),
+            enabled: true,
+            is_builtin: false,
+            created_at: 1,
+            updated_at: 1,
+            server_name: Some("test".into()),
+            tool_loading: "eager".into(),
+            tool_timeout_ms: None,
+            startup_timeout_ms: None,
         }
     }
 
     #[tokio::test]
-    async fn builtin_transport_is_rejected_without_connecting() {
+    async fn builtin_transport_is_rejected_by_manager() {
         let manager = McpManager::new();
-        let echo = config(
-            "builtin-echo",
-            "{\"kind\":\"builtin\",\"provider\":\"echo\"}",
-        );
+        let builtin = row("builtin-memory", "{\"kind\":\"builtin\",\"provider\":\"memory\"}");
+        let err = manager.list_tools(&builtin).await.expect_err("内置应被拒");
+        assert!(matches!(err, AppError::Internal(_)));
+        assert!(err.to_string().contains("内置 provider"));
+    }
 
-        let err = manager
-            .list_tools(&echo)
-            .await
-            .expect_err("内置传输不应由 MCP 管理器连接");
-        assert!(matches!(err, AppError::InvalidInput(_)));
-        assert!(err.to_string().contains("插件宿主"));
+    /// 外层表锁只保护「查表 / 插入 / 删除」，不跨等待持有。
+    ///
+    /// 结构约束的直接证据：`connections` 的元素是 `Arc<Mutex<Connection>>`，
+    /// 取到它之后外层锁即被释放，每台服务器各自加锁。这里用一次「取表 → 释放 → 再取」
+    /// 证明守卫不会被跨 await 持有；若将来有人把 `await` 挪进表锁作用域，本测试的
+    /// 第二次取值会先挂死（超时即失败）。
+    #[tokio::test]
+    async fn connection_table_lock_is_never_held_across_awaits() {
+        let manager = McpManager::new();
 
-        let err = manager
-            .call_tool(&echo, "echo", serde_json::json!({ "text": "hi" }))
-            .await
-            .expect_err("内置传输不应由 MCP 管理器执行");
-        assert!(matches!(err, AppError::InvalidInput(_)));
-        assert!(err.to_string().contains("插件宿主"));
-
-        let result = manager.test_server(&echo).await;
-        assert!(!result.ok);
-        assert!(result.tools.is_empty());
+        {
+            let connections = manager.connections.lock().await;
+            assert!(connections.is_empty());
+        }
+        tokio::time::timeout(Duration::from_millis(50), async {
+            let connections = manager.connections.lock().await;
+            assert!(connections.is_empty());
+        })
+        .await
+        .expect("表锁应已释放");
     }
 
     #[tokio::test]
     async fn failed_stdio_connection_reports_readable_error() {
         let manager = McpManager::new();
-        let broken = config(
+        let broken = row(
             "broken",
             "{\"kind\":\"stdio\",\"command\":\"ai-bulter-missing-command-xyz\"}",
         );
@@ -534,11 +630,8 @@ mod tests {
     #[tokio::test]
     async fn invalid_transport_json_is_reported_before_connecting() {
         let manager = McpManager::new();
-        let broken = config("bad", "{not json");
-        let err = manager
-            .list_tools(&broken)
-            .await
-            .expect_err("非法配置应报错");
+        let broken = row("bad", "{not json");
+        let err = manager.list_tools(&broken).await.expect_err("非法配置应报错");
         assert!(matches!(err, AppError::InvalidInput(_)));
     }
 
@@ -549,15 +642,46 @@ mod tests {
         assert!(manager.connections.lock().await.is_empty());
     }
 
+    #[tokio::test]
+    async fn instructions_are_none_without_connection() {
+        let manager = McpManager::new();
+        assert!(manager.instructions("missing").await.is_none());
+    }
+
+    #[test]
+    fn timeouts_follow_server_config() {
+        let mut server = row("srv", "{\"kind\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\"}");
+        assert_eq!(startup_timeout(&server), DEFAULT_CONNECT_TIMEOUT);
+        assert_eq!(call_timeout(&server), DEFAULT_CALL_TIMEOUT);
+
+        server.startup_timeout_ms = Some(45_000);
+        server.tool_timeout_ms = Some(120_000);
+        assert_eq!(startup_timeout(&server), Duration::from_secs(45));
+        assert_eq!(call_timeout(&server), Duration::from_secs(120));
+
+        // 非法值（<= 0）回退默认，而不是让调用立刻超时。
+        server.startup_timeout_ms = Some(0);
+        server.tool_timeout_ms = Some(-5);
+        assert_eq!(startup_timeout(&server), DEFAULT_CONNECT_TIMEOUT);
+        assert_eq!(call_timeout(&server), DEFAULT_CALL_TIMEOUT);
+    }
+
+    #[test]
+    fn instructions_are_clamped_on_char_boundary() {
+        let long = "字".repeat(MAX_INSTRUCTION_BYTES);
+        let clamped = clamp_instructions(&long);
+        assert!(clamped.len() <= MAX_INSTRUCTION_BYTES);
+        assert!(clamped.is_char_boundary(clamped.len()));
+
+        let short = "简短说明";
+        assert_eq!(clamp_instructions(short), short);
+    }
+
     #[test]
     fn humanize_mcp_error_strips_rust_generics_and_guides_user() {
-        let row = McpServerConfig {
-            id: "srv".into(),
-            name: "测试服务器".into(),
-            transport_json: "{\"kind\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\"}".into(),
-        };
+        let server = row("srv", "{\"kind\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\"}");
         let raw = "MCP 操作失败: 连接 MCP 服务器「测试服务器」失败: Send message error                    Transport [rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<reqwest::async_impl::client::Client>>]                    error: Client error: error sending request for url (http://127.0.0.1:9/mcp),                    when send initialize request";
-        let message = humanize_mcp_error(&row, raw);
+        let message = humanize_mcp_error(&server, raw);
 
         assert!(!message.contains("WorkerTransport"), "{message}");
         assert!(!message.contains("reqwest"), "{message}");

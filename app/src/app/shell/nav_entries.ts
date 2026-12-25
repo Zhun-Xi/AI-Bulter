@@ -134,4 +134,6 @@ export const MODEL_SETTINGS_TAB_BAR_CONFIG = {
   trailingEntry: null,
   scrim: true,
   showOnDesktop: true,
+  // 三页共享一个历史位置：切页签不压历史，返回键直接回设置首页。
+  replaceHistory: true,
 } as const;

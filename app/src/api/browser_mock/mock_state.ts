@@ -6,6 +6,7 @@ import type {
   ConversationNode,
   ConversationSummary,
   McpServerView,
+  McpToolLoading,
   McpTransport,
   MemoryHistoryEntry,
   MemoryRecord,
@@ -96,6 +97,11 @@ export interface MockPluginRecord {
   enabled: boolean;
   isSystem: boolean;
   mcpTransport: McpTransport | null;
+  /** 外部 MCP 的稳定工具命名空间；内置插件为 null。 */
+  serverName: string | null;
+  toolLoading: McpToolLoading;
+  toolTimeoutMs: number | null;
+  startupTimeoutMs: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -188,6 +194,10 @@ export function createBuiltinPluginRecord(
     enabled: manifest.isSystem ? true : (enabled ?? manifest.defaultEnabled),
     isSystem: manifest.isSystem,
     mcpTransport: null,
+    serverName: null,
+    toolLoading: "eager",
+    toolTimeoutMs: null,
+    startupTimeoutMs: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -208,6 +218,10 @@ export function normalizeBuiltinPluginRecord(
     enabled: manifest.isSystem ? true : record.enabled,
     isSystem: manifest.isSystem,
     mcpTransport: null,
+    serverName: null,
+    toolLoading: "eager",
+    toolTimeoutMs: null,
+    startupTimeoutMs: null,
   };
 }
 
@@ -301,6 +315,10 @@ function migrateLegacyMcpServer(
       enabled: server.enabled,
       isSystem: false,
       mcpTransport: null,
+      serverName: null,
+      toolLoading: "eager",
+      toolTimeoutMs: null,
+      startupTimeoutMs: null,
       createdAt: server.createdAt ?? now,
       updatedAt: server.updatedAt ?? now,
     };
@@ -314,6 +332,10 @@ function migrateLegacyMcpServer(
     enabled: server.enabled,
     isSystem: false,
     mcpTransport: server.transport,
+    serverName: server.serverName ?? server.id,
+    toolLoading: server.toolLoading ?? "eager",
+    toolTimeoutMs: server.toolTimeoutMs ?? null,
+    startupTimeoutMs: server.startupTimeoutMs ?? null,
     createdAt: server.createdAt ?? now,
     updatedAt: server.updatedAt ?? now,
   };
@@ -612,6 +634,10 @@ function sanitizePluginRecord(raw: unknown, now: number): MockPluginRecord | nul
       enabled: entry.enabled !== false,
       isSystem: entry.isSystem === true,
       mcpTransport: null,
+      serverName: null,
+      toolLoading: entry.toolLoading ?? "eager",
+      toolTimeoutMs: entry.toolTimeoutMs ?? null,
+      startupTimeoutMs: entry.startupTimeoutMs ?? null,
       createdAt: created_at,
       updatedAt: updated_at,
     };
@@ -630,6 +656,10 @@ function sanitizePluginRecord(raw: unknown, now: number): MockPluginRecord | nul
     enabled: entry.enabled !== false,
     isSystem: false,
     mcpTransport: transport,
+    serverName: entry.serverName ?? id,
+    toolLoading: entry.toolLoading ?? "eager",
+    toolTimeoutMs: entry.toolTimeoutMs ?? null,
+    startupTimeoutMs: entry.startupTimeoutMs ?? null,
     createdAt: created_at,
     updatedAt: updated_at,
   };
@@ -859,7 +889,13 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
   }
   for (const plugin of existing_plugins) {
     if (!manifest_ids.has(plugin.id)) {
-      plugins.push(plugin);
+      plugins.push({
+        ...plugin,
+        serverName: plugin.serverName ?? (plugin.source === "mcp" ? plugin.id : null),
+        toolLoading: plugin.toolLoading ?? "eager",
+        toolTimeoutMs: plugin.toolTimeoutMs ?? null,
+        startupTimeoutMs: plugin.startupTimeoutMs ?? null,
+      });
     }
   }
   if (JSON.stringify(plugins) !== JSON.stringify(existing_plugins)) {

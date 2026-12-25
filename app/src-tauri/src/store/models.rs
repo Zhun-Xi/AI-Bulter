@@ -146,6 +146,12 @@ pub struct ToolCallView {
     /// 审批得到决策的时刻（允许或拒绝）；用于把审批等待从执行耗时里剔除。
     #[serde(default)]
     pub approval_resolved_at: Option<i64>,
+    /// 该工具是否强制逐次审批（忽略一切长期放行规则）。
+    ///
+    /// 由工具的审批声明在调用时写入并随节点持久化：前端据此决定审批卡是否提供
+    /// 「始终允许」，不再按 serverId 猜测。
+    #[serde(default)]
+    pub always_ask: bool,
     #[serde(default)]
     pub started_at: i64,
     #[serde(default)]
@@ -867,6 +873,7 @@ mod tests {
             approval_summary: Some("删除记忆：用户不吃香菜".into()),
             approval_requested_at: Some(12),
             approval_resolved_at: Some(15),
+            always_ask: true,
             started_at: 10,
             finished_at: Some(20),
         };

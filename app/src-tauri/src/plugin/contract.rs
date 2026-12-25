@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
-use crate::mcp::config::{McpToolInfo, McpTransport};
+use crate::mcp::config::{McpToolInfo, McpTransport, ToolLoading};
 use crate::memory::models::MemoryTurnContext;
 use crate::store::models::MessageBlock;
 
@@ -366,6 +366,11 @@ pub struct PluginView {
     pub tool_count: usize,
     pub proactive_service_count: usize,
     pub data_providers: Vec<String>,
+    /// 外部 MCP 的稳定工具命名空间；内置插件为 None。
+    pub server_name: Option<String>,
+    pub tool_loading: ToolLoading,
+    pub tool_timeout_ms: Option<i64>,
+    pub startup_timeout_ms: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -379,6 +384,12 @@ pub struct McpPluginInput {
     pub transport: McpTransport,
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub tool_loading: Option<ToolLoading>,
+    #[serde(default)]
+    pub tool_timeout_ms: Option<i64>,
+    #[serde(default)]
+    pub startup_timeout_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -491,6 +502,10 @@ mod tests {
             tool_count: 2,
             proactive_service_count: 0,
             data_providers: Vec::new(),
+            server_name: None,
+            tool_loading: ToolLoading::Eager,
+            tool_timeout_ms: None,
+            startup_timeout_ms: None,
             created_at: 1,
             updated_at: 2,
         };

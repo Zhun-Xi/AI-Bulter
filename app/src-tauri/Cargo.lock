@@ -100,6 +100,7 @@ dependencies = [
  "futures-util",
  "hayro",
  "hex",
+ "indexmap 2.14.2",
  "quick-xml",
  "reqwest 0.12.28",
  "reqwest-eventsource",

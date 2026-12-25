@@ -1,13 +1,11 @@
 use super::*;
 
-use crate::agent::ui_tools;
 use crate::error::AppResult;
 use crate::llm::secret_store::SecretStore;
 use crate::session::generation_registry::GenerationRegistry;
 use crate::session::temp_session_store::TempSessionStore;
 use crate::store::db::Database;
 use crate::store::migration;
-use crate::tools::definitions::{build_builtin_echo_definition, ToolSource};
 use serde_json::json;
 
 fn test_state() -> crate::AppState {
@@ -33,38 +31,28 @@ fn test_state() -> crate::AppState {
     }
 }
 
-fn assert_definition_matches(
-    registry: &ToolRegistry,
-    old: &crate::tools::definitions::ToolDefinition,
-) {
-    let actual = registry
-        .find_by_model_name(&old.model_name)
-        .unwrap_or_else(|| panic!("缺少旧工具 {}", old.model_name));
-    assert_eq!(actual.server_id, old.server_id);
-    assert_eq!(actual.tool_name, old.tool_name);
-    assert_eq!(actual.model_name, old.model_name);
-    assert_eq!(actual.description, old.description);
-    assert_eq!(actual.parameters, old.parameters);
-    assert_eq!(actual.source, old.source);
-}
-
 #[tokio::test]
-async fn default_registry_preserves_legacy_tool_names_parameters_and_approval_rules() {
+async fn default_plugin_views_expose_tool_counts_and_approval_rules_stay_mapped() {
     let state = test_state();
-    let registry = state.plugins.build_tool_registry(&state).await;
+    let views = state
+        .plugins
+        .list_plugin_views(&state)
+        .await
+        .expect("列表失败");
+    let count = |id: &str| {
+        views
+            .iter()
+            .find(|view| view.id == id)
+            .map(|view| view.tool_count)
+            .unwrap_or(0)
+    };
     // 默认启用：记忆 6 + 日程 6 + 交互 2；Echo 默认停用。
-    assert_eq!(registry.all_definitions().len(), 14);
-    assert!(registry.find_by_model_name("builtin-echo__echo").is_none());
+    assert_eq!(count("builtin-memory"), 6);
+    assert_eq!(count("builtin-schedule"), 6);
+    assert_eq!(count("builtin-ui"), 2);
+    assert_eq!(count("builtin-echo"), 0);
 
-    for old in crate::memory::builtin_mcp::tool_definitions()
-        .into_iter()
-        .chain(crate::schedule::builtin_mcp::tool_definitions())
-        .chain(ui_tools::tool_definitions())
-    {
-        assert_definition_matches(&registry, &old);
-    }
-
-    // 既有审批规则中的模型工具名全部仍能在新注册表中命中。
+    // 既有审批规则中的模型工具名均属于内置工具命名空间。
     let rule_names: Vec<String> = state
         .db
         .with_conn(|conn| {
@@ -81,12 +69,11 @@ async fn default_registry_preserves_legacy_tool_names_parameters_and_approval_ru
     assert_eq!(rule_names.len(), 10);
     for model_name in &rule_names {
         assert!(
-            registry.find_by_model_name(model_name).is_some(),
-            "审批规则引用的工具 {model_name} 不应丢失"
+            model_name.starts_with("builtin-"),
+            "审批规则 {model_name} 应指向内置工具"
         );
     }
 
-    // 启用内置 Echo 后，其名称/描述/参数与旧定义完全一致。
     let echo_view = state
         .plugins
         .set_enabled(&state, "builtin-echo", true)
@@ -94,20 +81,11 @@ async fn default_registry_preserves_legacy_tool_names_parameters_and_approval_ru
         .expect("启用 Echo 失败");
     assert!(echo_view.enabled);
     assert_eq!(echo_view.tool_count, 1);
-    let registry = state.plugins.build_tool_registry(&state).await;
-    let old_echo = build_builtin_echo_definition();
-    assert_definition_matches(&registry, &old_echo);
-    assert_eq!(registry.specs().len(), 15);
 }
 
 #[tokio::test]
-async fn toggling_builtin_plugins_changes_registry_immediately_and_bumps_revision() {
+async fn toggling_builtin_plugins_changes_views_immediately_and_bumps_revision() {
     let state = test_state();
-    let registry = state.plugins.build_tool_registry(&state).await;
-    assert!(registry
-        .find_by_model_name("builtin-schedule__search_schedules")
-        .is_some());
-
     let rev = state.plugins.revision();
     let disabled_view = state
         .plugins
@@ -121,29 +99,14 @@ async fn toggling_builtin_plugins_changes_registry_immediately_and_bumps_revisio
         .capabilities
         .contains(&PluginCapabilityTag::McpServer));
 
-    let registry = state.plugins.build_tool_registry(&state).await;
-    assert_eq!(registry.all_definitions().len(), 8);
+    // 工具注册表由远端工具层每轮重新组装，停用后对应内置工具不再出现。
+    let registry = crate::agent::tool_assembly::build_tool_registry(&state).await;
+    assert_eq!(registry.all_definitions().len(), 9);
     assert!(registry
-        .find_by_model_name("builtin-schedule__search_schedules")
+        .resolve("builtin-schedule__search_schedules")
         .is_none());
     assert!(registry
-        .find_by_model_name("builtin-memory__search_memory")
-        .is_some());
-    assert!(registry
-        .find_by_model_name("builtin-ui__show_cards")
-        .is_some());
-
-    let enabled_view = state
-        .plugins
-        .set_enabled(&state, "builtin-schedule", true)
-        .await
-        .expect("重新启用日程失败");
-    assert!(enabled_view.enabled);
-    assert_eq!(enabled_view.tool_count, 6);
-    let registry = state.plugins.build_tool_registry(&state).await;
-    assert_eq!(registry.all_definitions().len(), 14);
-    assert!(registry
-        .find_by_model_name("builtin-schedule__delete_schedule")
+        .resolve("builtin-memory__search_memory")
         .is_some());
 }
 
@@ -173,9 +136,9 @@ async fn system_builtin_ui_cannot_be_disabled_or_deleted() {
         state.plugins.delete_plugin(&state, "builtin-ui"),
         Err(AppError::InvalidInput(_))
     ));
-    let registry = state.plugins.build_tool_registry(&state).await;
+    let registry = crate::agent::tool_assembly::build_tool_registry(&state).await;
     assert!(registry
-        .find_by_model_name("builtin-ui__send_message_to_user")
+        .resolve("builtin-ui__send_message_to_user")
         .is_some());
 
     // 系统插件显式启用为幂等成功。
@@ -226,6 +189,9 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
                 name: "非法内置传输".into(),
                 transport: builtin_transport,
                 enabled: None,
+                tool_loading: None,
+                tool_timeout_ms: None,
+                startup_timeout_ms: None,
             },
         )
         .await
@@ -245,6 +211,9 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
                         headers: vec![],
                     },
                     enabled: None,
+                    tool_loading: None,
+                    tool_timeout_ms: None,
+                    startup_timeout_ms: None,
                 },
             )
             .await,
@@ -265,6 +234,9 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
                         headers: vec![],
                     },
                     enabled: None,
+                    tool_loading: None,
+                    tool_timeout_ms: None,
+                    startup_timeout_ms: None,
                 },
             )
             .await,
@@ -283,8 +255,12 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
                     command: "ai-bulter-missing-command-xyz".into(),
                     args: vec![],
                     env: vec![],
+                    cwd: None,
                 },
                 enabled: Some(true),
+                tool_loading: None,
+                tool_timeout_ms: None,
+                startup_timeout_ms: None,
             },
         )
         .await
@@ -308,8 +284,8 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
         .await
         .expect("列表失败");
     assert_eq!(views.len(), 5);
-    let registry = state.plugins.build_tool_registry(&state).await;
-    assert_eq!(registry.all_definitions().len(), 14);
+    let registry = crate::agent::tool_assembly::build_tool_registry(&state).await;
+    assert_eq!(registry.all_definitions().len(), 15);
     assert!(registry
         .all_definitions()
         .iter()
@@ -329,6 +305,9 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
                         headers: vec![],
                     },
                     enabled: None,
+                    tool_loading: None,
+                    tool_timeout_ms: None,
+                    startup_timeout_ms: None,
                 },
             )
             .await,
@@ -349,6 +328,9 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
                         headers: vec![],
                     },
                     enabled: Some(false),
+                    tool_loading: None,
+                    tool_timeout_ms: None,
+                    startup_timeout_ms: None,
                 },
             )
             .await,
@@ -378,6 +360,9 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
                     headers: vec![],
                 },
                 enabled: Some(false),
+                tool_loading: None,
+                tool_timeout_ms: None,
+                startup_timeout_ms: None,
             },
         )
         .await
@@ -650,29 +635,6 @@ async fn proactive_and_data_provider_extension_points_are_wired() {
     );
 }
 
-#[test]
-fn tool_parameters_falls_back_to_loose_schema_for_empty_object() {
-    let loose = McpToolInfo {
-        name: "x".into(),
-        description: String::new(),
-        parameters: json!({}),
-    };
-    assert_eq!(tool_parameters(&loose), loose_tool_parameters_schema());
-    let exact = McpToolInfo {
-        name: "y".into(),
-        description: String::new(),
-        parameters: json!({ "type": "object", "properties": { "q": { "type": "string" } } }),
-    };
-    assert_eq!(tool_parameters(&exact), exact.parameters);
-}
-
-#[test]
-fn tool_source_used_in_legacy_definitions_is_builtin() {
-    // 确保旧定义的 source 语义仍是 Builtin，与插件聚合结果一致。
-    let legacy = build_builtin_echo_definition();
-    assert_eq!(legacy.source, ToolSource::Builtin);
-}
-
 #[tokio::test]
 async fn builtin_manifest_metadata_is_authoritative_and_unknown_builtin_is_diagnostic() {
     let state = test_state();
@@ -721,6 +683,14 @@ async fn builtin_manifest_metadata_is_authoritative_and_unknown_builtin_is_diagn
         state.plugins.set_enabled(&state, "builtin-removed", false).await,
         Err(AppError::InvalidInput(_))
     ));
-    let registry = state.plugins.build_tool_registry(&state).await;
-    assert_eq!(registry.all_definitions().len(), 14);
+    let views = state
+        .plugins
+        .list_plugin_views(&state)
+        .await
+        .expect("列表失败");
+    let memory = views
+        .iter()
+        .find(|view| view.id == "builtin-memory")
+        .expect("应包含内置记忆");
+    assert_eq!(memory.tool_count, 6);
 }

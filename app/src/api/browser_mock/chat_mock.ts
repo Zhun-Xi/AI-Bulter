@@ -329,6 +329,8 @@ async function runEchoTool(
       status: "running",
       resultPreview: null,
       errorMessage: null,
+      // echo 是普通工具：可以记住「始终允许」。
+      alwaysAsk: false,
       startedAt: started_at,
       finishedAt: null,
     },

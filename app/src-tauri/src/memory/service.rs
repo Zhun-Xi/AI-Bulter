@@ -1213,7 +1213,7 @@ impl MemoryService {
         db.with_conn(|conn| {
             crate::store::plugin_store::find_plugin_row(
                 conn,
-                crate::memory::BUILTIN_MEMORY_SERVER_ID,
+                &crate::tools::definition::BuiltinProvider::Memory.server_id(),
             )
         })
         .map(|row| row.map(|row| row.enabled).unwrap_or(false))

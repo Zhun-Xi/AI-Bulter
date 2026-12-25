@@ -7,9 +7,7 @@ use tauri::State;
 
 use crate::AppState;
 use crate::error::{AppError, AppResult};
-use crate::mcp::config::{
-    McpServerInput, McpServerTestResult, McpServerView, McpTransport,
-};
+use crate::mcp::config::{McpServerInput, McpServerTestResult, McpServerView, McpTransport};
 use crate::plugin::contract::{McpPluginInput, PluginSource, PluginTestResult, PluginView};
 use crate::store::plugin_store;
 
@@ -30,6 +28,10 @@ fn plugin_view_to_mcp_view(view: PluginView) -> Option<McpServerView> {
         is_builtin: view.source == PluginSource::Builtin,
         created_at: view.created_at,
         updated_at: view.updated_at,
+        server_name: view.server_name,
+        tool_loading: view.tool_loading,
+        tool_timeout_ms: view.tool_timeout_ms,
+        startup_timeout_ms: view.startup_timeout_ms,
     })
 }
 
@@ -110,6 +112,9 @@ pub async fn save_mcp_server(
                 name: input.name,
                 transport: input.transport,
                 enabled: input.enabled,
+                tool_loading: input.tool_loading,
+                tool_timeout_ms: input.tool_timeout_ms,
+                startup_timeout_ms: input.startup_timeout_ms,
             },
         )
         .await?;
@@ -163,6 +168,7 @@ pub async fn test_mcp_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::config::ToolLoading;
     use crate::plugin::contract::PluginCapabilityTag;
 
     fn sample_plugin(
@@ -185,6 +191,10 @@ mod tests {
             tool_count: 1,
             proactive_service_count: 0,
             data_providers: Vec::new(),
+            server_name: None,
+            tool_loading: ToolLoading::Eager,
+            tool_timeout_ms: None,
+            startup_timeout_ms: None,
             created_at: 1,
             updated_at: 2,
         }
@@ -245,6 +255,9 @@ mod tests {
                 provider: "echo".into(),
             },
             enabled: Some(true),
+            tool_loading: None,
+            tool_timeout_ms: None,
+            startup_timeout_ms: None,
         };
         assert!(validate_legacy_builtin_edit(&view, &same).is_ok());
 

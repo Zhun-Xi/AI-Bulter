@@ -30,6 +30,10 @@ function toMcpServerView(view: PluginView): McpServerView {
     isBuiltin: view.source === "builtin",
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
+    serverName: view.serverName,
+    toolLoading: view.toolLoading,
+    toolTimeoutMs: view.toolTimeoutMs,
+    startupTimeoutMs: view.startupTimeoutMs,
   };
 }
 
@@ -46,6 +50,9 @@ export async function saveMcpServer(input: McpServerInput): Promise<McpServerVie
     name: input.name,
     transport: input.transport,
     enabled: input.enabled ?? null,
+    toolLoading: input.toolLoading ?? null,
+    toolTimeoutMs: input.toolTimeoutMs ?? null,
+    startupTimeoutMs: input.startupTimeoutMs ?? null,
   });
   return toMcpServerView(view);
 }

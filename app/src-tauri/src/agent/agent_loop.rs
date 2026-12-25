@@ -20,9 +20,9 @@ use tokio_util::sync::CancellationToken;
 use crate::AppState;
 use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::agent::thinking_summary::{ThinkingSummarizer, ThinkingSummaryOptions};
-use crate::agent::tool_assembly::build_agent_tool_registry;
-use crate::agent::tool_executor::execute_tool;
-use crate::agent::ui_tools;
+use crate::agent::intent_prefix::IntentPrefixParser;
+use crate::agent::summary_presentation::{classify_tool_behavior, fallback_tool_intent};
+use crate::agent::tool_assembly::build_tool_registry;
 use crate::commands::with_conversation_repo;
 use crate::error::{AppError, AppResult};
 use crate::llm::compaction::{self, CompactionEvent};
@@ -32,7 +32,7 @@ use crate::llm::provider::{
 use crate::llm::reasoning::ReasoningParams;
 use crate::llm::stream_event::ChatStreamEvent;
 use crate::memory::models::MemoryTurnContext;
-use crate::memory::{self, recall};
+use crate::memory::recall;
 use crate::schedule;
 use crate::session::{conversation_tree, now_millis};
 use crate::store::models::{
@@ -40,8 +40,9 @@ use crate::store::models::{
     ProcessToolStatus, SummaryItem, SummaryItemDetail, SummarySource, ToolApprovalRequest,
     ToolCallStatus, ToolCallView,
 };
-use crate::store::tool_approval_store;
-use crate::tools::definitions::{ToolCallRequest, ToolCallResult};
+use crate::tools::definition::{ToolCallResult, ToolOrigin};
+use crate::tools::dispatch::{DispatchContext, dispatch};
+use crate::tools::intent::{extract_and_strip_intent, extract_intent};
 use crate::tools::registry::ToolRegistry;
 
 /// 单次用户请求允许的最大工具往返轮次。
@@ -311,7 +312,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         sink,
     } = run;
 
-    let registry = build_agent_tool_registry(state).await;
+    let mut registry = build_tool_registry(state).await;
     let process_settings = crate::commands::app::load_chat_process_settings(&state.db);
     let thinking_options = ThinkingSummaryOptions {
         strategy: process_settings.thinking_summary_strategy,
@@ -340,7 +341,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<()> {
         thinking_options,
         &cancel,
         &persisting,
-        &registry,
+        &mut registry,
     )
     .await;
 
@@ -449,40 +450,6 @@ struct RunOutcome {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn drive_agent(
-    state: &AppState,
-    provider: &dyn ChatProvider,
-    conversation_id: &str,
-    request_id: &str,
-    model: &AgentModel,
-    cancel: &CancellationToken,
-    sink: &dyn AgentEventSink,
-    registry: &ToolRegistry,
-) -> RunOutcome {
-    let options = ThinkingSummaryOptions {
-        strategy: crate::store::models::ThinkingSummaryStrategy::Realtime,
-        interval: Duration::from_secs(10),
-        window: Duration::from_secs(6),
-        model: model.model.clone(),
-        extra_params: model.extra_params.clone(),
-    };
-    drive_agent_with_process(
-        state,
-        provider,
-        conversation_id,
-        request_id,
-        request_id,
-        model,
-        None,
-        options,
-        cancel,
-        sink,
-        registry,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn drive_agent_with_process(
     state: &AppState,
     provider: &dyn ChatProvider,
@@ -494,7 +461,7 @@ async fn drive_agent_with_process(
     thinking_options: ThinkingSummaryOptions,
     cancel: &CancellationToken,
     sink: &dyn AgentEventSink,
-    registry: &ToolRegistry,
+    registry: &mut ToolRegistry,
 ) -> RunOutcome {
     let mut outcome = RunOutcome {
         status: NodeStatus::Complete,
@@ -530,10 +497,12 @@ async fn drive_agent_with_process(
         .map(|node| node.id.clone())
         .unwrap_or_default();
     let memory_context = build_memory_turn_context(conversation_id, &context);
-    let memory_enabled = registry
-        .all_definitions()
-        .iter()
-        .any(|definition| crate::memory::is_builtin_memory_server_id(&definition.server_id));
+    // 提示词段落门控与工具清单永远一致：传入本轮真实的可见工具集
+    // （记忆启用/停用、按需工具目录都据此决定），并附带已连接 MCP 服务器的自述说明。
+    let prompt_context = crate::prompt::PromptContext {
+        visible: registry.visible_tools(),
+        mcp_instructions: crate::agent::tool_assembly::collect_mcp_instructions(state).await,
+    };
     let recall_block = load_recall_block(state, &memory_context).await;
     // 媒体能力在一次运行内不变：先算好，避免每轮装配都查库。
     let media_capability = if model.allows_image {
@@ -550,7 +519,7 @@ async fn drive_agent_with_process(
         &context,
         false,
         recall_block.as_deref(),
-        memory_enabled,
+        &prompt_context,
         media_capability,
     )
     .await
@@ -568,14 +537,6 @@ async fn drive_agent_with_process(
     let mut in_flight: Vec<ChatMessage> = Vec::new();
     let mut context_retry_used = false;
 
-    let tool_specs = registry.specs_with_intent();
-    let tools = if tool_specs.is_empty() {
-        None
-    } else {
-        Some(tool_specs)
-    };
-    let tool_choice = tools.as_ref().map(|_| "auto".to_string());
-
     let mut rounds = 0usize;
     loop {
         if cancel.is_cancelled() {
@@ -584,14 +545,23 @@ async fn drive_agent_with_process(
         }
         let mut request_messages = assembled.messages.clone();
         request_messages.extend(in_flight.iter().cloned());
+        // 每轮重新投影 tools 段：`tool_search` 会在上一轮把命中工具提升为 Direct，
+        // 只算一次的话提升永远不生效（模型拿到了 schema 却调不到）。
+        let tool_specs = registry.specs_with_intent();
+        let tools = if tool_specs.is_empty() {
+            None
+        } else {
+            Some(tool_specs)
+        };
+        let tool_choice = tools.as_ref().map(|_| "auto".to_string());
         let request = ChatRequest {
             model: model.model.clone(),
             messages: request_messages,
             temperature: model.temperature,
             max_tokens: model.max_tokens,
             stream: true,
-            tools: tools.clone(),
-            tool_choice: tool_choice.clone(),
+            tools,
+            tool_choice,
             reasoning: model.reasoning.clone(),
             extra_params: model.extra_params.clone(),
         };
@@ -633,7 +603,7 @@ async fn drive_agent_with_process(
                         &context,
                         true,
                         recall_block.as_deref(),
-                        memory_enabled,
+                        &prompt_context,
                         media_capability,
                     )
                     .await
@@ -667,35 +637,17 @@ async fn drive_agent_with_process(
                 if let Some(block) = text_block {
                     outcome.blocks.push(block);
                 }
-                // 旁路记忆工具：正文非空时执行完直接结束本轮，不再请求模型；
-                // 正文为空时执行后继续生成正式回答，且不覆盖已有正文。
-                let bypass_only = !tool_calls.is_empty()
+                // 终态工具（`stop_turn_on_success`）声明在 ToolDefinition 上，调用方不按
+                // server_id 或工具名分支。
+                let stop_turn_only = !tool_calls.is_empty()
                     && tool_calls.iter().all(|call| {
                         registry
-                            .find_by_model_name(&call.name)
-                            .map(|definition| {
-                                memory::is_side_effect_tool(
-                                    &definition.server_id,
-                                    &definition.tool_name,
-                                ) || schedule::is_side_effect_tool(
-                                    &definition.server_id,
-                                    &definition.tool_name,
-                                )
-                            })
+                            .resolve(&call.name)
+                            .map(|definition| definition.stop_turn_on_success)
                             .unwrap_or(false)
                     });
-                let send_message_only = !tool_calls.is_empty()
-                    && tool_calls.iter().all(|call| {
-                        registry
-                            .find_by_model_name(&call.name)
-                            .map(|definition| {
-                                ui_tools::is_ui_tool(&definition.server_id)
-                                    && ui_tools::is_send_message_tool(&definition.tool_name)
-                            })
-                            .unwrap_or(false)
-                    });
-                let content_is_empty = content.trim().is_empty();
-                if !bypass_only || !content_is_empty {
+                let round_content_non_empty = !content.trim().is_empty();
+                if !stop_turn_only || round_content_non_empty {
                     outcome.content = content.clone();
                 }
                 outcome.reasoning.push_str(&reasoning);
@@ -716,6 +668,7 @@ async fn drive_agent_with_process(
                 in_flight.push(assistant_message.clone());
                 outcome.protocol_messages.push(assistant_message);
 
+                let blocks_before_stage = outcome.blocks.len();
                 let stage = run_tool_stage(
                     state,
                     registry,
@@ -738,28 +691,33 @@ async fn drive_agent_with_process(
                     outcome.status = NodeStatus::Interrupted;
                     break;
                 }
-                // 有工具被拒绝或执行失败时，即使全是旁路工具也不能直接结束本轮：
+                // 有工具被拒绝或执行失败时，即使全是终态工具也不能直接结束本轮：
                 // 模型需要拿到「已拒绝 / 失败」的事实，才能给用户一个明确的回执，
                 // 否则正文会停在「准备删除…」，用户误以为已经执行。
+                // 判断与注释原先不一致（只看 Denied），这里补上 Error。
                 let round_ids: std::collections::HashSet<&str> =
                     tool_calls.iter().map(|call| call.id.as_str()).collect();
                 let has_unsettled_call = outcome
                     .tool_calls
                     .iter()
                     .filter(|view| round_ids.contains(view.id.as_str()))
-                    .any(|view| view.status == ToolCallStatus::Denied);
-                let has_failed_call = outcome
-                    .tool_calls
-                    .iter()
-                    .filter(|view| round_ids.contains(view.id.as_str()))
-                    .any(|view| view.status == ToolCallStatus::Error);
-                // 仅调用 send_message_to_user 且全部成功时直接结束本轮，避免强制二次请求诱导模型吐出
-                // 「已回复。」「（本轮回复已发出，无需其他操作）」或重复正文。
-                if send_message_only && !has_failed_call {
-                    outcome.status = NodeStatus::Complete;
-                    break;
-                }
-                if bypass_only && !content_is_empty && !has_unsettled_call {
+                    .any(|view| {
+                        matches!(
+                            view.status,
+                            ToolCallStatus::Denied | ToolCallStatus::Error
+                        )
+                    });
+                // 终态工具（`stop_turn_on_success`）成功即收尾：本轮已产出面向用户的文本
+                // （模型正文，或工具产生的文本块，例如 send_message_to_user），且没有被拒/失败的调用。
+                // 正文与文本块都为空时继续请求模型生成正式回答；失败/被拒时必须回灌模型补回执。
+                let produced_text_block = outcome.blocks[blocks_before_stage..].iter().any(|block| {
+                    matches!(
+                        block,
+                        MessageBlock::Text { content, .. } if !content.trim().is_empty()
+                    )
+                });
+                let has_user_text = round_content_non_empty || produced_text_block;
+                if stop_turn_only && has_user_text && !has_unsettled_call {
                     outcome.status = NodeStatus::Complete;
                     break;
                 }
@@ -789,13 +747,13 @@ fn resolve_round_overall_intent(
     tool_calls: &[ToolCallView],
     process_items: &[SummaryItem],
 ) -> Option<String> {
-    // 优先使用 send_message_to_user（兼容历史 send_bubble）显式提交的整体行动意图（取最后一次）。
+    // 优先使用 send_message_to_user 显式提交的整体行动意图（取最后一次）。
     if let Some(intent) = tool_calls
         .iter()
         .rev()
         .filter(|view| {
-            ui_tools::is_ui_tool(&view.server_id)
-                && ui_tools::is_send_message_tool(&view.tool_name)
+            view.server_id == crate::tools::definition::BuiltinProvider::Ui.server_id()
+                && view.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER
         })
         .find_map(|view| {
             view.intent
@@ -875,7 +833,7 @@ fn emit_final_overall_intent_summary(
             tool_calling: Some(ProcessToolCallDetail {
                 tool_call_id: None,
                 name: "assistant_text".to_string(),
-                server_id: Some(ui_tools::BUILTIN_UI_SERVER_ID.to_string()),
+                server_id: Some(crate::tools::definition::BuiltinProvider::Ui.server_id()),
                 intent: Some(final_intent),
                 args: None,
                 result: None,
@@ -1011,7 +969,7 @@ fn slot_for(slots: &mut Vec<ToolCallSlot>, index: usize, id: Option<String>) -> 
 }
 
 fn resolve_names(registry: &ToolRegistry, model_name: &str) -> (String, String) {
-    match registry.find_by_model_name(model_name) {
+    match registry.resolve(model_name) {
         Some(definition) => (definition.server_id.clone(), definition.tool_name.clone()),
         None => (String::new(), model_name.to_string()),
     }
@@ -1177,7 +1135,7 @@ async fn consume_stream(
     active_text_summary_id: &mut Option<String>,
 ) -> ConsumeOutcome {
     let mut in_reasoning = false;
-    let mut intent_parser = ui_tools::IntentPrefixParser::new();
+    let mut intent_parser = IntentPrefixParser::new();
     let mut pending_text_intent: Option<String> = None;
     loop {
         let next = tokio::select! {
@@ -1309,10 +1267,7 @@ fn emit_assistant_text_chunk(
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         let summary_text = explicit_intent.clone().unwrap_or_else(|| {
-            ui_tools::fallback_tool_intent(
-                ui_tools::BUILTIN_UI_SERVER_ID,
-                ui_tools::TOOL_SEND_MESSAGE_TO_USER,
-            )
+            fallback_tool_intent(None, crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER)
         });
         let summary_item = SummaryItem {
             id: summary_id.clone(),
@@ -1329,7 +1284,7 @@ fn emit_assistant_text_chunk(
                 tool_calling: Some(ProcessToolCallDetail {
                     tool_call_id: None,
                     name: "assistant_text".to_string(),
-                    server_id: Some(ui_tools::BUILTIN_UI_SERVER_ID.to_string()),
+                    server_id: Some(crate::tools::definition::BuiltinProvider::Ui.server_id()),
                     intent: explicit_intent,
                     args: None,
                     result: None,
@@ -1393,7 +1348,7 @@ fn finish_round(
     let mut tool_calls = Vec::with_capacity(slots.len());
     for slot in slots.iter_mut() {
         emit_tool_call_started(slot, registry, sink, true);
-        let intent = ui_tools::extract_intent(&slot.arguments);
+        let intent = extract_intent(&slot.arguments);
         sink.emit(ChatStreamEvent::ToolCallReady {
             tool_call_id: slot.id.clone(),
             arguments_json: slot.arguments.clone(),
@@ -1464,7 +1419,7 @@ enum ToolStageEnd {
 #[allow(clippy::too_many_arguments)]
 async fn run_tool_stage(
     state: &AppState,
-    registry: &ToolRegistry,
+    registry: &mut ToolRegistry,
     request_id: &str,
     conversation_id: &str,
     round_id: &str,
@@ -1485,15 +1440,35 @@ async fn run_tool_stage(
             return ToolStageEnd::Stopped;
         }
 
-        let (server_id, tool_name) = resolve_names(registry, &call.name);
-        let (intent, stripped_arguments) = ui_tools::extract_and_strip_intent(&call.arguments);
+        // 定义从注册表取：来源、审批策略、收尾语义都在里面，调用方不再按 server_id 分支。
+        let definition = registry.resolve(&call.name).cloned();
+        let server_id = definition
+            .as_ref()
+            .map(|definition| definition.server_id.clone())
+            .unwrap_or_default();
+        let tool_name = definition
+            .as_ref()
+            .map(|definition| definition.tool_name.clone())
+            .unwrap_or_else(|| call.name.clone());
+        let approval_spec = definition
+            .as_ref()
+            .map(|definition| definition.approval)
+            .unwrap_or(crate::tools::ToolApprovalSpec::ASK);
+
+        let (intent, stripped_arguments) = extract_and_strip_intent(&call.arguments);
         let summary_text = intent
             .clone()
-            .unwrap_or_else(|| ui_tools::fallback_tool_intent(&server_id, &tool_name));
-        let (behavior, icon) = ui_tools::classify_tool_behavior(&server_id, &tool_name);
-        let summary_source = if ui_tools::is_ui_tool(&server_id)
-            && ui_tools::is_send_message_tool(&tool_name)
-        {
+            .unwrap_or_else(|| fallback_tool_intent(definition.as_ref(), &tool_name));
+        let (behavior, icon) = match definition.as_ref() {
+            Some(definition) => classify_tool_behavior(definition),
+            None => (BehaviorType::Connector, Some("plug".to_string())),
+        };
+        // 消息工具的摘要按「助手正文」归类，其余工具按「工具调用」归类。
+        let is_message_tool = definition.as_ref().is_some_and(|definition| {
+            definition.origin == ToolOrigin::Builtin(crate::tools::BuiltinProvider::Ui)
+                && definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER
+        });
+        let summary_source = if is_message_tool {
             SummarySource::AssistantText
         } else {
             SummarySource::ToolCalling
@@ -1548,28 +1523,19 @@ async fn run_tool_stage(
             approval_summary: None,
             approval_requested_at: None,
             approval_resolved_at: None,
+            // 强制逐次审批的声明随轨迹持久化：前端据此隐藏「始终允许」，
+            // 不再靠 serverId 猜是哪个工具。
+            always_ask: approval_spec.always_ask,
             started_at,
             finished_at: None,
         };
 
-        // 内置交互类工具由插件声明自动放行，不触发审批；统一走下面的执行器返回消息块。
-        let auto_approve = state.plugins.is_tool_auto_approved(&server_id, &tool_name);
-        // delete_memory / delete_schedule 忽略长期 allow 规则，强制逐次审批；
-        // 始终允许在内部按本次允许处理。
-        let force_approval = !auto_approve
-            && (memory::is_force_approval_tool(&server_id, &tool_name)
-                || schedule::is_force_approval_tool(&server_id, &tool_name));
-        let policy = if auto_approve {
-            Some("allow".to_string())
-        } else if force_approval {
-            None
-        } else {
-            read_approval_policy(state, &call.name)
-        };
-        let decision = match policy.as_deref() {
-            Some("allow") => ToolApprovalDecision::AllowOnce,
-            Some("deny") => ToolApprovalDecision::Deny,
-            _ => {
+        // 审批完全由工具声明的 `ToolApprovalSpec` 决定：
+        // `always_ask` 忽略长期规则、`needs_approval=false` 直接放行。
+        let decision = match crate::tools::approval::decide(state, &call.name, approval_spec) {
+            crate::tools::approval::ApprovalOutcome::Skip => ToolApprovalDecision::AllowOnce,
+            crate::tools::approval::ApprovalOutcome::Deny => ToolApprovalDecision::Deny,
+            crate::tools::approval::ApprovalOutcome::Ask => {
                 view.status = ToolCallStatus::AwaitingApproval;
                 let summary = state
                     .memory
@@ -1605,6 +1571,7 @@ async fn run_tool_stage(
                             summary,
                         },
                         call.name.clone(),
+                        approval_spec,
                         APPROVAL_TIMEOUT,
                         cancel.clone(),
                     )
@@ -1613,7 +1580,7 @@ async fn run_tool_stage(
                 decision
             }
         };
-        let decision = coerce_approval_decision(force_approval, decision);
+        let decision = crate::tools::approval::coerce_decision(approval_spec, decision);
 
         if cancel.is_cancelled() {
             view.status = ToolCallStatus::Cancelled;
@@ -1628,7 +1595,7 @@ async fn run_tool_stage(
             );
         }
 
-        let mut result = match decision {
+        let result = match decision {
             ToolApprovalDecision::Deny => {
                 view.status = ToolCallStatus::Denied;
                 // 拒绝原因写进 error_message，卡片不必再靠状态推断。
@@ -1636,16 +1603,24 @@ async fn run_tool_stage(
                 ToolCallResult::failure(format!("用户拒绝执行该工具（{}）", call.id))
             }
             ToolApprovalDecision::AllowOnce | ToolApprovalDecision::AlwaysAllow => {
-                let request = ToolCallRequest {
-                    id: call.id.clone(),
-                    server_id: server_id.clone(),
-                    tool_name: tool_name.clone(),
-                    model_name: call.name.clone(),
-                    arguments_json: stripped_arguments.clone(),
-                };
-                let executed = tokio::select! {
-                    result = execute_tool(state, memory_context, registry, &request) => Some(result),
-                    _ = cancel.cancelled() => None,
+                let executed = match definition.as_ref() {
+                    Some(definition) => {
+                        let arguments =
+                            serde_json::from_str::<serde_json::Value>(&stripped_arguments)
+                                .unwrap_or(serde_json::Value::Null);
+                        let context = DispatchContext {
+                            state,
+                            memory_context,
+                        };
+                        tokio::select! {
+                            result = dispatch(&context, registry, definition, arguments) => Some(result),
+                            _ = cancel.cancelled() => None,
+                        }
+                    }
+                    None => Some(ToolCallResult::failure(format!(
+                        "未知工具: {}",
+                        call.name
+                    ))),
                 };
                 match executed {
                     Some(result) => result,
@@ -1665,9 +1640,9 @@ async fn run_tool_stage(
             }
         };
 
-        // 内部工具（如系统交互插件）可携带消息块：统一在此落为 MessageBlock 并广播事件。
-        for block in std::mem::take(&mut result.blocks) {
-            if let MessageBlock::Text { content, .. } = &block
+        // UI 工具在回填文本之外还会产出一个消息块，由这里统一追加。
+        if let Some(block) = result.block.clone() {
+            if let MessageBlock::Text { ref content, .. } = block
                 && let Some(detail) = summary_item.detail.as_mut()
             {
                 detail.main_content = Some(content.clone());
@@ -1724,31 +1699,6 @@ fn update_tool_summary_item(
     });
 }
 
-/// 强制逐次审批的工具不支持长期「始终允许」，内部按本次允许执行。
-fn coerce_approval_decision(
-    force_approval: bool,
-    decision: ToolApprovalDecision,
-) -> ToolApprovalDecision {
-    if force_approval && decision == ToolApprovalDecision::AlwaysAllow {
-        ToolApprovalDecision::AllowOnce
-    } else {
-        decision
-    }
-}
-
-fn read_approval_policy(state: &AppState, model_name: &str) -> Option<String> {
-    match state
-        .db
-        .with_conn(|conn| tool_approval_store::find_tool_approval_policy(conn, model_name))
-    {
-        Ok(policy) => policy,
-        Err(err) => {
-            // 读规则失败时按「需要审批」处理，宁可多问一次也不误放行。
-            tracing::warn!(error = %err, "读取工具审批规则失败");
-            None
-        }
-    }
-}
 
 fn stop_with_cancelled_tool(
     mut view: ToolCallView,
@@ -1890,10 +1840,43 @@ mod tests {
     use crate::store::db::Database;
     use crate::store::migration;
     use crate::store::models::NodeOrigin;
-    use crate::plugin::PluginHost;
-    use crate::store::plugin_store;
-    use crate::store::{conversation_store, node_store};
-    use crate::tools::definitions::{build_builtin_echo_definition, ToolDefinition, ToolSource};
+    use crate::store::{conversation_store, mcp_store, node_store};
+    use crate::store::tool_approval_store;
+    use crate::tools::definition::{BuiltinProvider, ToolDefinition, ToolOrigin};
+
+    /// 测试用薄包装：不接思考摘要通道，直接驱动一轮。
+    async fn drive_agent(
+        state: &AppState,
+        provider: &dyn ChatProvider,
+        conversation_id: &str,
+        request_id: &str,
+        model: &AgentModel,
+        cancel: &CancellationToken,
+        sink: &dyn AgentEventSink,
+        registry: &mut ToolRegistry,
+    ) -> RunOutcome {
+        let options = ThinkingSummaryOptions {
+            strategy: crate::store::models::ThinkingSummaryStrategy::Realtime,
+            interval: Duration::from_secs(10),
+            window: Duration::from_secs(6),
+            model: model.model.clone(),
+            extra_params: model.extra_params.clone(),
+        };
+        drive_agent_with_process(
+            state,
+            provider,
+            conversation_id,
+            request_id,
+            request_id,
+            model,
+            None,
+            options,
+            cancel,
+            sink,
+            registry,
+        )
+        .await
+    }
 
     const ECHO_MODEL_NAME: &str = "builtin-echo__echo";
     const FAKE_MEMORY_DIM: usize = 8;
@@ -1906,7 +1889,7 @@ mod tests {
                 Ok(())
             })
             .expect("迁移失败");
-        let plugins = PluginHost::new(&database).expect("插件宿主初始化失败");
+        let plugins = crate::plugin::PluginHost::new(&database).expect("插件宿主初始化失败");
         AppState {
             db: database,
             temp_sessions: TempSessionStore::new(),
@@ -1936,7 +1919,7 @@ mod tests {
             data_dir.clone(),
             Arc::new(FakeEmbedder::new(FAKE_MEMORY_DIM)),
         );
-        let plugins = PluginHost::new(&database).expect("插件宿主初始化失败");
+        let plugins = crate::plugin::PluginHost::new(&database).expect("插件宿主初始化失败");
         (
             AppState {
                 db: database,
@@ -1975,13 +1958,19 @@ mod tests {
     }
 
     fn memory_tool_definition(tool_name: &str) -> ToolDefinition {
-        ToolDefinition {
-            server_id: crate::memory::BUILTIN_MEMORY_SERVER_ID.to_string(),
-            tool_name: tool_name.to_string(),
-            model_name: format!("builtin-memory__{tool_name}"),
-            description: String::new(),
-            parameters: json!({ "type": "object" }),
-            source: ToolSource::Builtin,
+        let definition = ToolDefinition::new(
+            crate::tools::definition::BuiltinProvider::Memory.server_id(),
+            tool_name,
+            "",
+            json!({ "type": "object" }),
+            ToolOrigin::Builtin(BuiltinProvider::Memory),
+        );
+        match tool_name {
+            "delete_memory" => definition
+                .with_approval(crate::tools::ToolApprovalSpec::ALWAYS_ASK)
+                .with_stop_turn_on_success(true),
+            "add_memory" | "update_memory" => definition.with_stop_turn_on_success(true),
+            _ => definition,
         }
     }
 
@@ -2024,9 +2013,8 @@ mod tests {
     fn enable_echo(state: &AppState) {
         state
             .db
-            .with_conn(|conn| plugin_store::set_plugin_enabled(conn, "builtin-echo", true))
+            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
             .expect("启用内置 Echo 失败");
-        state.plugins.bump_revision();
     }
 
     fn allow_echo(state: &AppState) {
@@ -3127,7 +3115,9 @@ mod tests {
 
     #[tokio::test]
     async fn bypass_memory_tool_with_content_ends_without_second_request() {
-        let state = test_state();
+        // 终态工具只在成功时收尾：这里必须用可用的假向量模型，否则写入失败会正确地
+        // 回灌模型（见 has_unsettled_call 对 Error 的判定）。
+        let (state, _temp) = test_state_with_fake_memory();
         let (conversation_id, _node) = conversation_with_streaming_node(&state);
         let provider = FakeProvider::new(vec![
             memory_tool_round(
@@ -3139,7 +3129,7 @@ mod tests {
             ),
             text_round("不该被使用"),
         ]);
-        let registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
+        let mut registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
         let sink = RecordingSink::default();
 
         let outcome = drive_agent(
@@ -3150,7 +3140,7 @@ mod tests {
             &test_agent_model(),
             &CancellationToken::new(),
             &sink,
-            &registry,
+            &mut registry,
         )
         .await;
 
@@ -3177,7 +3167,7 @@ mod tests {
             ),
             text_round("已按你的要求取消，没有写入任何记忆。"),
         ]);
-        let registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
+        let mut registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
         let sink = RecordingSink::default();
 
         let outcome = drive_agent(
@@ -3188,7 +3178,7 @@ mod tests {
             &test_agent_model(),
             &CancellationToken::new(),
             &sink,
-            &registry,
+            &mut registry,
         )
         .await;
 
@@ -3221,7 +3211,7 @@ mod tests {
             ),
             text_round("已经记住了"),
         ]);
-        let registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
+        let mut registry = ToolRegistry::new(vec![memory_tool_definition("add_memory")]);
         let sink = RecordingSink::default();
 
         let outcome = drive_agent(
@@ -3232,7 +3222,7 @@ mod tests {
             &test_agent_model(),
             &CancellationToken::new(),
             &sink,
-            &registry,
+            &mut registry,
         )
         .await;
 
@@ -3252,7 +3242,7 @@ mod tests {
             tool_round("call_1", 0, Some("中间说明")),
             text_round("最终答复"),
         ]);
-        let registry = ToolRegistry::new(vec![build_builtin_echo_definition()]);
+        let mut registry = ToolRegistry::new(crate::tools::builtin::echo::tool_definitions());
         let sink = RecordingSink::default();
 
         let outcome = drive_agent(
@@ -3263,7 +3253,7 @@ mod tests {
             &test_agent_model(),
             &CancellationToken::new(),
             &sink,
-            &registry,
+            &mut registry,
         )
         .await;
 
@@ -3292,7 +3282,7 @@ mod tests {
             memory_tool_round("call_del", 0, None, "delete_memory", &arguments),
             text_round("已取消删除"),
         ]);
-        let registry = ToolRegistry::new(vec![memory_tool_definition("delete_memory")]);
+        let mut registry = ToolRegistry::new(vec![memory_tool_definition("delete_memory")]);
         let sink = RecordingSink::default();
         let model = test_agent_model();
         let cancel = CancellationToken::new();
@@ -3306,7 +3296,7 @@ mod tests {
                 &model,
                 &cancel,
                 &sink,
-                &registry,
+                &mut registry,
             ),
             resolve_pending(
                 &state,
@@ -3338,19 +3328,19 @@ mod tests {
     #[test]
     fn always_allow_is_downgraded_for_force_approval_tools() {
         assert_eq!(
-            coerce_approval_decision(true, ToolApprovalDecision::AlwaysAllow),
+            crate::tools::approval::coerce_decision(crate::tools::ToolApprovalSpec::ALWAYS_ASK, ToolApprovalDecision::AlwaysAllow),
             ToolApprovalDecision::AllowOnce
         );
         assert_eq!(
-            coerce_approval_decision(false, ToolApprovalDecision::AlwaysAllow),
+            crate::tools::approval::coerce_decision(crate::tools::ToolApprovalSpec::ASK, ToolApprovalDecision::AlwaysAllow),
             ToolApprovalDecision::AlwaysAllow
         );
         assert_eq!(
-            coerce_approval_decision(true, ToolApprovalDecision::Deny),
+            crate::tools::approval::coerce_decision(crate::tools::ToolApprovalSpec::ALWAYS_ASK, ToolApprovalDecision::Deny),
             ToolApprovalDecision::Deny
         );
         assert_eq!(
-            coerce_approval_decision(true, ToolApprovalDecision::AllowOnce),
+            crate::tools::approval::coerce_decision(crate::tools::ToolApprovalSpec::ALWAYS_ASK, ToolApprovalDecision::AllowOnce),
             ToolApprovalDecision::AllowOnce
         );
     }
@@ -3409,7 +3399,7 @@ mod tests {
             &test_agent_model(),
             &CancellationToken::new(),
             &sink,
-            &ToolRegistry::new(vec![memory_tool_definition("search_memory")]),
+            &mut ToolRegistry::new(vec![memory_tool_definition("search_memory")]),
         )
         .await;
         assert_eq!(outcome.status, NodeStatus::Complete);
@@ -3454,7 +3444,7 @@ mod tests {
             &test_agent_model(),
             &CancellationToken::new(),
             &sink,
-            &ToolRegistry::default(),
+            &mut ToolRegistry::default(),
         )
         .await;
         assert_eq!(outcome.status, NodeStatus::Complete);
@@ -3511,7 +3501,7 @@ mod tests {
             &test_agent_model(),
             &CancellationToken::new(),
             &sink,
-            &ToolRegistry::default(),
+            &mut ToolRegistry::default(),
         )
         .await;
         assert_eq!(outcome.status, NodeStatus::Complete);
@@ -3780,5 +3770,149 @@ mod tests {
         let last = stored.process_items.last().expect("应有最终摘要项");
         assert_eq!(last.text, "回应午饭还有两个鸡腿");
         assert_eq!(last.source, SummarySource::AssistantText);
+    }
+
+    /// 记录请求并按脚本回放的提供方：用来断言「每轮重新投影 tools 段」。
+    struct ScriptedRecordingProvider {
+        requests: Mutex<Vec<ChatRequest>>,
+        steps: Mutex<VecDeque<ScriptStep>>,
+    }
+
+    impl ScriptedRecordingProvider {
+        fn new(steps: Vec<ScriptStep>) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                steps: Mutex::new(steps.into()),
+            }
+        }
+    }
+
+    impl ChatProvider for ScriptedRecordingProvider {
+        fn provider_id(&self) -> &'static str {
+            "scripted-recording"
+        }
+
+        fn send_stream(
+            &self,
+            request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<ChatEventStream>> + Send + '_>> {
+            self.requests.lock().expect("请求锁中毒").push(request);
+            Box::pin(async move {
+                let step = self
+                    .steps
+                    .lock()
+                    .expect("脚本锁中毒")
+                    .pop_front()
+                    .expect("脚本已耗尽");
+                match step {
+                    ScriptStep::Error(err) => Err(err),
+                    ScriptStep::Events(events) => {
+                        Ok(Box::pin(stream::iter(events)) as ChatEventStream)
+                    }
+                }
+            })
+        }
+
+        fn send_once(
+            &self,
+            _request: ChatRequest,
+        ) -> Pin<Box<dyn Future<Output = AppResult<String>> + Send + '_>> {
+            Box::pin(async move { Ok(String::new()) })
+        }
+    }
+
+    fn named_tool_round(model_name: &str, id: &str, arguments_json: &str) -> ScriptStep {
+        ScriptStep::Events(vec![
+            Ok(ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some(id.to_string()),
+                name: Some(model_name.to_string()),
+                arguments_fragment: Some(arguments_json.to_string()),
+            }),
+            Ok(ProviderEvent::Completed {
+                finish_reason: Some("tool_calls".to_string()),
+            }),
+        ])
+    }
+
+    /// `tool_search` 的「加载即提升」必须对下一轮请求生效。
+    ///
+    /// 回归点：`tools` 曾在循环外只算一次，提升只改注册表内部状态，
+    /// 于是模型拿到 schema 却调不到——这个测试锁住「每轮重新投影」。
+    #[tokio::test]
+    async fn tool_search_promotion_reaches_the_next_rounds_tools_segment() {
+        let state = test_state();
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+
+        let provider = ScriptedRecordingProvider::new(vec![
+            named_tool_round(
+                "builtin-tool_search__tool_search",
+                "call_search",
+                r#"{"query":"select:github__create_issue"}"#,
+            ),
+            text_round("已经找到工具了"),
+        ]);
+
+        let mut definitions = crate::tools::builtin::tool_search::tool_definitions();
+        definitions.push(
+            ToolDefinition::new(
+                "github",
+                "create_issue",
+                "建 issue",
+                serde_json::json!({"type": "object", "properties": {}}),
+                ToolOrigin::Mcp,
+            )
+            .with_exposure(crate::tools::ToolExposure::Deferred),
+        );
+        let mut registry = ToolRegistry::new(definitions);
+        let sink = RecordingSink::default();
+
+        let outcome = drive_agent(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            &test_agent_model(),
+            &CancellationToken::new(),
+            &sink,
+            &mut registry,
+        )
+        .await;
+        assert_eq!(outcome.status, NodeStatus::Complete, "{}", outcome.content);
+
+        let requests = provider.requests.lock().expect("请求锁中毒");
+        assert_eq!(requests.len(), 2, "应有两轮请求：检索工具 + 最终回答");
+
+        let tool_names = |request: &ChatRequest| -> Vec<String> {
+            request
+                .tools
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect()
+        };
+
+        let first_round = tool_names(&requests[0]);
+        assert!(
+            !first_round.contains(&"github__create_issue".to_string()),
+            "首轮不应声明按需工具：{first_round:?}"
+        );
+        assert!(first_round.contains(&"builtin-tool_search__tool_search".to_string()));
+
+        let second_round = tool_names(&requests[1]);
+        assert!(
+            second_round.contains(&"github__create_issue".to_string()),
+            "提升后下一轮必须声明目标工具：{second_round:?}"
+        );
+
+        // 真实注册表的 VisibleTools 传进提示词：按需工具目录段必须出现并列出待加载工具。
+        let system = requests[0]
+            .messages
+            .first()
+            .and_then(|message| message.content.as_deref())
+            .expect("应有系统提示词");
+        assert!(system.contains("按需工具"), "系统提示词应含按需工具目录段");
+        assert!(system.contains("github__create_issue"));
     }
 }

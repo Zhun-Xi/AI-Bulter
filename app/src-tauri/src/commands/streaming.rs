@@ -569,10 +569,13 @@ pub fn resolve_tool_approval(
             .ok_or_else(|| {
                 AppError::NotFound(format!("审批请求 {request_id}/{tool_call_id} 不存在"))
             })?;
-        // 删除记忆/删除日程强制逐次审批：不写长期规则，Agent 内部按本次允许执行。
-        let is_forced_per_call = crate::memory::is_delete_memory_model_name(&model_name)
-            || crate::schedule::is_delete_schedule_model_name(&model_name);
-        if !is_forced_per_call {
+        // 能否落长期规则由工具的审批声明决定：`always_ask` 的工具（删除类）与
+        // `allow_always = Never` 的工具一律不写，Agent 内部按本次允许执行。
+        let approval_spec = state
+            .approvals
+            .find_approval_spec(&request_id, &tool_call_id)
+            .unwrap_or(crate::tools::ToolApprovalSpec::ASK);
+        if crate::tools::approval::can_persist_allow(approval_spec) {
             // 写库失败直接返回错误、不唤醒：用户可重试，规则与决策不会不一致。
             state.db.with_conn(|conn| {
                 tool_approval_store::upsert_tool_approval_policy(conn, &model_name, "allow")

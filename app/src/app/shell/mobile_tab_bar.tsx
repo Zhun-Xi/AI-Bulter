@@ -12,6 +12,8 @@ export interface MobileTabBarProps {
   trailingEntry?: NavEntry | null;
   /** 是否在底栏与主内容区之间显示对比度增强渐变（默认 true）。 */
   scrim?: boolean;
+  /** 页签切换是否替换当前历史条目（默认 false）。见 `PageTabBarConfig.replaceHistory`。 */
+  replaceHistory?: boolean;
 }
 
 /**
@@ -26,6 +28,7 @@ export function MobileTabBar({
   entries = TAB_ENTRIES,
   trailingEntry = SETTINGS_ENTRY,
   scrim = true,
+  replaceHistory = false,
 }: MobileTabBarProps = {}) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -40,14 +43,14 @@ export function MobileTabBar({
   }));
 
   function handleNavigate(next: string): void {
-    void navigate(next);
+    void navigate(next, replaceHistory ? { replace: true } : undefined);
   }
 
   function handleTrailingClick(): void {
     if (!trailingEntry || is_trailing_active) {
       return;
     }
-    void navigate(trailingEntry.to);
+    void navigate(trailingEntry.to, replaceHistory ? { replace: true } : undefined);
   }
 
   return (
@@ -134,6 +137,7 @@ export function PageTabBarHost() {
       entries={tab_bar.entries}
       trailingEntry={tab_bar.trailingEntry}
       scrim={tab_bar.scrim}
+      replaceHistory={tab_bar.replaceHistory}
     />
   );
 }

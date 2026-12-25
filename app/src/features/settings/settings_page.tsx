@@ -8,6 +8,7 @@ import {
   GENERAL_SETTINGS_ENTRIES,
 } from "@/app/shell/nav_entries";
 import { usePageChrome } from "@/app/shell/page_chrome";
+import { useRouteBack } from "@/app/navigation";
 
 /**
  * 设置首页（仿图2）：浅底、白色大圆角分组卡、卡内「图标 + 标签 + 右箭头」。
@@ -18,6 +19,7 @@ import { usePageChrome } from "@/app/shell/page_chrome";
 export function SettingsPage() {
   const is_narrow = useIsNarrow();
   const navigate = useNavigate();
+  const goBack = useRouteBack();
 
   function go(to: string): void {
     void navigate(to);
@@ -34,7 +36,7 @@ export function SettingsPage() {
               label: "返回",
               icon: <ChevronLeft size={20} />,
               variant: "circle",
-              onClick: () => navigate(-1),
+              onClick: goBack,
             },
           ],
         }
@@ -97,7 +99,7 @@ export function SettingsDetailLayout({
   children: React.ReactNode;
 }) {
   const is_narrow = useIsNarrow();
-  const navigate = useNavigate();
+  const goBack = useRouteBack();
 
   usePageChrome({
     header: {
@@ -111,7 +113,7 @@ export function SettingsDetailLayout({
               label: "返回",
               icon: <ChevronLeft size={20} />,
               variant: "circle",
-              onClick: () => navigate(-1),
+              onClick: goBack,
             },
           ]
         : [],

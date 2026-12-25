@@ -56,6 +56,13 @@ export interface PageTabBarConfig {
   scrim?: boolean;
   /** 是否在桌面端也显示底栏（默认 false，桌面端由左侧常驻侧栏承担导航）。 */
   showOnDesktop?: boolean;
+  /**
+   * 页签切换是否替换当前历史条目（默认 false，即压入新条目）。
+   *
+   * 用于「同一区域的多个页签」：它们共享一个历史位置，返回键不会在页签之间
+   * 来回跳转，而是直接退回所属的上一层页面。
+   */
+  replaceHistory?: boolean;
 }
 
 export interface PageChromeConfig {
@@ -76,16 +83,27 @@ export interface ResolvedPageTabBarConfig {
   trailingEntry?: NavEntry | null;
   scrim: boolean;
   showOnDesktop: boolean;
+  replaceHistory: boolean;
 }
 
 export function resolvePageTabBarConfig(
   tab_bar: boolean | PageTabBarConfig | undefined,
 ): ResolvedPageTabBarConfig {
   if (!tab_bar) {
-    return { visible: false, scrim: false, showOnDesktop: false };
+    return {
+      visible: false,
+      scrim: false,
+      showOnDesktop: false,
+      replaceHistory: false,
+    };
   }
   if (tab_bar === true) {
-    return { visible: true, scrim: true, showOnDesktop: false };
+    return {
+      visible: true,
+      scrim: true,
+      showOnDesktop: false,
+      replaceHistory: false,
+    };
   }
   return {
     visible: tab_bar.visible ?? true,
@@ -93,6 +111,7 @@ export function resolvePageTabBarConfig(
     trailingEntry: tab_bar.trailingEntry,
     scrim: tab_bar.scrim ?? true,
     showOnDesktop: tab_bar.showOnDesktop ?? false,
+    replaceHistory: tab_bar.replaceHistory ?? false,
   };
 }
 
@@ -108,6 +127,7 @@ const HIDDEN_TAB_BAR: ResolvedPageTabBarConfig = {
   visible: false,
   scrim: false,
   showOnDesktop: false,
+  replaceHistory: false,
 };
 
 /**

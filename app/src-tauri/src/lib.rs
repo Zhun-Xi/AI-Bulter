@@ -11,6 +11,7 @@ pub mod memory;
 pub mod paths;
 pub mod plugin;
 pub mod proactive;
+pub mod prompt;
 pub mod schedule;
 pub mod session;
 pub mod store;

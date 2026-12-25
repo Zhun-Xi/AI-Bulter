@@ -24,6 +24,19 @@ import {
  * 旧 MCP 命令的薄兼容层：底层统一读写 plugins 状态，
  * 不再维护第二套 mcp_servers 存储。
  */
+function legacyToolFields(view: PluginView): Pick<
+  McpServerView,
+  "serverName" | "toolLoading" | "toolTimeoutMs" | "startupTimeoutMs"
+> {
+  // 兼容层：插件状态不保存加载策略与超时，按默认值回填；外部插件短名回退到 id。
+  return {
+    serverName: view.source === "mcp" ? view.id : null,
+    toolLoading: "eager",
+    toolTimeoutMs: null,
+    startupTimeoutMs: null,
+  };
+}
+
 function toMcpServerView(record: MockPluginRecord): McpServerView {
   const view: PluginView = toPluginView(record);
   const transport: McpTransport =
@@ -38,6 +51,7 @@ function toMcpServerView(record: MockPluginRecord): McpServerView {
     isBuiltin: view.source === "builtin",
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
+    ...legacyToolFields(view),
   };
 }
 
@@ -126,6 +140,7 @@ function saveMcpServer(input: McpServerInput): McpServerView {
       isBuiltin: true,
       createdAt: updated.createdAt,
       updatedAt: updated.updatedAt,
+      ...legacyToolFields(updated),
     };
   }
   if (input.transport.kind === "builtin") {
@@ -145,6 +160,10 @@ function saveMcpServer(input: McpServerInput): McpServerView {
     isBuiltin: false,
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
+    serverName: view.id,
+    toolLoading: input.toolLoading ?? "eager",
+    toolTimeoutMs: input.toolTimeoutMs ?? null,
+    startupTimeoutMs: input.startupTimeoutMs ?? null,
   };
 }
 
@@ -161,6 +180,7 @@ function setMcpServerEnabled(server_id: string, enabled: boolean): McpServerView
     isBuiltin: view.source === "builtin",
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
+    ...legacyToolFields(view),
   };
 }
 

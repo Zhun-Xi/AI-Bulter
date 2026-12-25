@@ -80,9 +80,46 @@ export function toPluginView(record: MockPluginRecord): PluginView {
     toolCount: tool_count,
     proactiveServiceCount: proactive_service_count,
     dataProviders: data_providers,
+    serverName: record.serverName,
+    toolLoading: record.toolLoading,
+    toolTimeoutMs: record.toolTimeoutMs,
+    startupTimeoutMs: record.startupTimeoutMs,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
+}
+
+/** 与后端 `derive_server_name` 一致：外部 MCP 的稳定工具命名空间。 */
+function deriveServerName(
+  display_name: string,
+  server_id: string,
+  plugins: MockPluginRecord[],
+  existing_id: string | undefined,
+): string {
+  const sanitized = display_name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  const fallback_id = server_id.replace(/-/g, "").slice(0, 8);
+  const base =
+    /^[_-]*$/.test(sanitized) || sanitized === ""
+      ? `server-${fallback_id}`
+      : sanitized;
+  const trimmed = base.slice(0, 32);
+  const taken = new Set(
+    plugins
+      .filter((plugin) => plugin.id !== existing_id && plugin.mcpTransport !== null)
+      .map((plugin) => plugin.serverName ?? plugin.id),
+  );
+  if (!taken.has(trimmed)) {
+    return trimmed;
+  }
+  let index = 2;
+  while (true) {
+    const suffix = `-${index}`;
+    const candidate = `${trimmed.slice(0, 32 - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+    index += 1;
+  }
 }
 
 function listPlugins(): PluginView[] {
@@ -153,6 +190,22 @@ export function saveMcpPlugin(input: McpPluginInput): PluginView {
     throw createMockError("invalidInput", "插件名称不能为空");
   }
   const transport = validateExternalTransport(input.transport);
+  if (
+    input.toolLoading !== undefined &&
+    input.toolLoading !== null &&
+    input.toolLoading !== "eager" &&
+    input.toolLoading !== "on-demand"
+  ) {
+    throw createMockError("invalidInput", "工具加载策略必须为 eager 或 on-demand");
+  }
+  for (const [label, value] of [
+    ["工具调用超时", input.toolTimeoutMs],
+    ["启动超时", input.startupTimeoutMs],
+  ] as const) {
+    if (typeof value === "number" && value <= 0) {
+      throw createMockError("invalidInput", `${label}必须为正整数毫秒`);
+    }
+  }
   const duplicated = database.plugins.some(
     (plugin) => plugin.id !== existing?.id && plugin.name.trim() === name,
   );
@@ -161,8 +214,9 @@ export function saveMcpPlugin(input: McpPluginInput): PluginView {
   }
 
   const now = Date.now();
+  const id = existing?.id ?? generateId();
   const record: MockPluginRecord = {
-    id: existing?.id ?? generateId(),
+    id,
     name,
     description: existing?.description ?? "",
     version: existing?.version ?? "1.0.0",
@@ -170,6 +224,12 @@ export function saveMcpPlugin(input: McpPluginInput): PluginView {
     enabled: input.enabled ?? existing?.enabled ?? false,
     isSystem: false,
     mcpTransport: transport,
+    serverName: existing
+      ? existing.serverName
+      : deriveServerName(name, id, database.plugins, undefined),
+    toolLoading: input.toolLoading ?? existing?.toolLoading ?? "eager",
+    toolTimeoutMs: input.toolTimeoutMs ?? existing?.toolTimeoutMs ?? null,
+    startupTimeoutMs: input.startupTimeoutMs ?? existing?.startupTimeoutMs ?? null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };

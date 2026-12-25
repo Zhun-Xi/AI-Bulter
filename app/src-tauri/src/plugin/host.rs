@@ -1,8 +1,9 @@
-//! 插件宿主：统一目录视图、能力聚合、工具注册表快照缓存与统一执行分发。
+//! 插件宿主：统一目录视图、能力聚合与插件管理快照缓存。
 //!
-//! - 所有贡献（工具定义、视图摘要）按 `revision` 缓存；配置/启停变化递增 revision 并失效缓存。
+//! - 目录视图与能力摘要按 `revision` 缓存；配置/启停变化递增 revision 并失效缓存。
 //! - 单个外部 MCP 插件失败只记日志并跳过，不阻断其他插件与聊天。
-//! - 内置插件执行走进程内适配器，不经过 `McpManager`；`McpManager` 只处理外部 stdio/http。
+//! - 工具定义、注册与分派由远端工具层（`tools::*`、`agent::tool_assembly`）统一负责；
+//!   本宿主只保留插件目录管理、主动服务/数据提供者聚合与调用。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,8 +12,8 @@ use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::mcp::config::{
-    McpServerConfig, McpToolInfo, McpTransport, loose_tool_parameters_schema,
-    parse_transport_json, transport_to_json, validate_transport,
+    McpToolInfo, McpTransport, ToolLoading, derive_server_name, parse_transport_json,
+    transport_to_json, validate_transport,
 };
 use crate::plugin::builtin::builtin_plugins;
 use crate::plugin::contract::{
@@ -20,15 +21,12 @@ use crate::plugin::contract::{
     PluginTestResult, PluginView, ProactiveServiceRegistration, ToolExecution,
 };
 use crate::store::db::Database;
+use crate::store::mcp_store::{self, McpServerRow};
 use crate::store::plugin_store::{self, PluginRow};
-use crate::tools::definitions::{ToolDefinition, ToolSource};
-use crate::tools::naming;
-use crate::tools::registry::ToolRegistry;
 
 struct PluginSnapshot {
     revision: u64,
     views: Vec<PluginView>,
-    tool_registry: ToolRegistry,
 }
 
 pub struct PluginHost {
@@ -81,6 +79,10 @@ impl PluginHost {
                             mcp_transport_json: transport_json,
                             created_at: now,
                             updated_at: now,
+                            server_name: None,
+                            tool_loading: ToolLoading::Eager.as_str().to_string(),
+                            tool_timeout_ms: None,
+                            startup_timeout_ms: None,
                         };
                         plugin_store::insert_plugin_row(conn, &row)?;
                     }
@@ -150,7 +152,6 @@ impl PluginHost {
             .db
             .with_conn(|conn| plugin_store::list_plugin_rows(conn))?;
         let mut views = Vec::with_capacity(rows.len());
-        let mut definitions: Vec<ToolDefinition> = Vec::new();
 
         for row in rows {
             match row.source.as_str() {
@@ -189,16 +190,6 @@ impl PluginHost {
                         }
 
                         let tool_count = specs.len();
-                        if enabled {
-                            definitions.extend(specs.iter().map(|spec| ToolDefinition {
-                                server_id: row.id.clone(),
-                                tool_name: spec.tool_name.clone(),
-                                model_name: naming::build_model_name(&row.id, &spec.tool_name),
-                                description: spec.description.clone(),
-                                parameters: spec.parameters.clone(),
-                                source: ToolSource::Builtin,
-                            }));
-                        }
 
                         views.push(PluginView {
                             id: row.id.clone(),
@@ -219,6 +210,10 @@ impl PluginHost {
                             } else {
                                 Vec::new()
                             },
+                            server_name: row.server_name.clone(),
+                            tool_loading: ToolLoading::from_db(&row.tool_loading),
+                            tool_timeout_ms: row.tool_timeout_ms,
+                            startup_timeout_ms: row.startup_timeout_ms,
                             created_at: row.created_at,
                             updated_at: row.updated_at,
                         });
@@ -249,6 +244,10 @@ impl PluginHost {
                             tool_count: 0,
                             proactive_service_count: 0,
                             data_providers: Vec::new(),
+                            server_name: row.server_name.clone(),
+                            tool_loading: ToolLoading::from_db(&row.tool_loading),
+                            tool_timeout_ms: row.tool_timeout_ms,
+                            startup_timeout_ms: row.startup_timeout_ms,
                             created_at: row.created_at,
                             updated_at: row.updated_at,
                         });
@@ -278,29 +277,10 @@ impl PluginHost {
                                     "外部 MCP 插件配置了历史 builtin 传输，已忽略"
                                 );
                             } else {
-                                let config = McpServerConfig {
-                                    id: row.id.clone(),
-                                    name: row.name.clone(),
-                                    transport_json: row
-                                        .mcp_transport_json
-                                        .clone()
-                                        .unwrap_or_default(),
-                                };
-                                match state.mcp.list_tools(&config).await {
+                                let server_row = server_row_for(&row);
+                                match state.mcp.list_tools(&server_row).await {
                                     Ok(tools) => {
                                         tool_count = tools.len();
-                                        definitions.extend(tools.iter().map(|tool| {
-                                            ToolDefinition {
-                                                server_id: row.id.clone(),
-                                                tool_name: tool.name.clone(),
-                                                model_name: naming::build_model_name(
-                                                    &row.id, &tool.name,
-                                                ),
-                                                description: tool.description.clone(),
-                                                parameters: tool_parameters(tool),
-                                                source: ToolSource::Mcp,
-                                            }
-                                        }));
                                     }
                                     Err(err) => {
                                         tracing::warn!(
@@ -330,6 +310,10 @@ impl PluginHost {
                         tool_count: if row.enabled { tool_count } else { 0 },
                         proactive_service_count: 0,
                         data_providers: Vec::new(),
+                        server_name: row.server_name.clone(),
+                        tool_loading: ToolLoading::from_db(&row.tool_loading),
+                        tool_timeout_ms: row.tool_timeout_ms,
+                        startup_timeout_ms: row.startup_timeout_ms,
                         created_at: row.created_at,
                         updated_at: row.updated_at,
                     });
@@ -344,12 +328,7 @@ impl PluginHost {
             }
         }
 
-        naming::assign_unique_model_names(&mut definitions);
-        Ok(PluginSnapshot {
-            revision,
-            views,
-            tool_registry: ToolRegistry::new(definitions),
-        })
+        Ok(PluginSnapshot { revision, views })
     }
 
     /// 列出全部插件的中性视图（内置 + 外部，只读实时贡献摘要）。
@@ -373,18 +352,6 @@ impl PluginHost {
             .find(|view| view.id == plugin_id)
             .cloned()
             .ok_or_else(|| AppError::NotFound(format!("插件 {plugin_id} 不存在")))
-    }
-
-    /// 统一工具注册表组装：遍历启用插件聚合工具定义，再由 `naming` 统一分配模型可见名。
-    /// 数据库读取失败时降级为空注册表，不阻塞聊天。
-    pub async fn build_tool_registry(&self, state: &crate::AppState) -> ToolRegistry {
-        match self.ensure_snapshot(state).await {
-            Ok(snapshot) => snapshot.tool_registry.clone(),
-            Err(err) => {
-                tracing::warn!(error = %err, "读取插件目录失败，本轮不提供工具");
-                ToolRegistry::default()
-            }
-        }
     }
 
     /// 内部工具是否自动放行（不触发审批）。用于界面交互类系统插件工具。
@@ -447,6 +414,16 @@ impl PluginHost {
             ));
         }
         validate_transport(&input.transport)?;
+        for (label, value) in [
+            ("工具调用超时", input.tool_timeout_ms),
+            ("启动超时", input.startup_timeout_ms),
+        ] {
+            if let Some(ms) = value
+                && ms <= 0
+            {
+                return Err(AppError::InvalidInput(format!("{label}必须为正整数毫秒")));
+            }
+        }
 
         let requested_id = input
             .id
@@ -487,6 +464,13 @@ impl PluginHost {
                 row.name = name.to_string();
                 row.mcp_transport_json = Some(transport_json);
                 row.enabled = input.enabled.unwrap_or(row.enabled);
+                row.tool_loading = input
+                    .tool_loading
+                    .unwrap_or_else(|| ToolLoading::from_db(&row.tool_loading))
+                    .as_str()
+                    .to_string();
+                row.tool_timeout_ms = input.tool_timeout_ms.or(row.tool_timeout_ms);
+                row.startup_timeout_ms = input.startup_timeout_ms.or(row.startup_timeout_ms);
                 row.updated_at = now;
                 let id = row.id.clone();
                 state
@@ -496,6 +480,10 @@ impl PluginHost {
             }
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
+                let all_rows = state
+                    .db
+                    .with_conn(|conn| mcp_store::list_mcp_server_rows(conn))?;
+                let server_name = derive_server_name(name, &id, &all_rows, None);
                 let row = PluginRow {
                     id: id.clone(),
                     name: name.to_string(),
@@ -507,6 +495,14 @@ impl PluginHost {
                     mcp_transport_json: Some(transport_json),
                     created_at: now,
                     updated_at: now,
+                    server_name: Some(server_name),
+                    tool_loading: input
+                        .tool_loading
+                        .unwrap_or(ToolLoading::Eager)
+                        .as_str()
+                        .to_string(),
+                    tool_timeout_ms: input.tool_timeout_ms,
+                    startup_timeout_ms: input.startup_timeout_ms,
                 };
                 state
                     .db
@@ -564,12 +560,8 @@ impl PluginHost {
                 tools,
             });
         }
-        let config = McpServerConfig {
-            id: row.id.clone(),
-            name: row.name.clone(),
-            transport_json: row.mcp_transport_json.clone().unwrap_or_default(),
-        };
-        let result = state.mcp.test_server(&config).await;
+        let server_row = server_row_for(&row);
+        let result = state.mcp.test_server(&server_row).await;
         Ok(PluginTestResult {
             ok: result.ok,
             message: result.message,
@@ -624,12 +616,11 @@ impl PluginHost {
                 "插件 {server_id} 的 builtin 传输不再由 MCP 管理器执行"
             )));
         }
-        let config = McpServerConfig {
-            id: row.id,
-            name: row.name,
-            transport_json,
-        };
-        let content = state.mcp.call_tool(&config, tool_name, arguments).await?;
+        let server_row = server_row_for(&row);
+        let content = state
+            .mcp
+            .call_tool(&server_row, tool_name, arguments)
+            .await?;
         Ok(ToolExecution {
             content,
             blocks: Vec::new(),
@@ -745,10 +736,20 @@ fn effective_plugin_name(host: &PluginHost, row: &PluginRow) -> String {
     row.name.clone()
 }
 
-fn tool_parameters(tool: &McpToolInfo) -> serde_json::Value {
-    match tool.parameters.as_object() {
-        Some(map) if !map.is_empty() => tool.parameters.clone(),
-        _ => loose_tool_parameters_schema(),
+/// 把插件行投影成工具层使用的 MCP 服务器行（`McpManager` 只认 `McpServerRow`）。
+fn server_row_for(row: &PluginRow) -> McpServerRow {
+    McpServerRow {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        transport_json: row.mcp_transport_json.clone().unwrap_or_default(),
+        enabled: row.enabled,
+        is_builtin: row.source == "builtin",
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        server_name: row.server_name.clone(),
+        tool_loading: row.tool_loading.clone(),
+        tool_timeout_ms: row.tool_timeout_ms,
+        startup_timeout_ms: row.startup_timeout_ms,
     }
 }
 

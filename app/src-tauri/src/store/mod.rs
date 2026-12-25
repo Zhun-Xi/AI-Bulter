@@ -6,6 +6,7 @@ pub mod db;
 pub mod history_index_store;
 pub mod migration;
 pub mod model_config_store;
+pub mod mcp_store;
 pub mod model_metadata_store;
 pub mod models;
 pub mod node_store;

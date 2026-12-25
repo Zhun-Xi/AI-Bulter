@@ -38,6 +38,8 @@ export interface ToolCallView {
   approvalRequestedAt?: number | null;
   /** 审批决策时刻；用于把审批等待从执行耗时中剔除。 */
   approvalResolvedAt?: number | null;
+  /** 该工具强制逐次审批：审批卡不提供「始终允许」。随节点持久化。 */
+  alwaysAsk?: boolean;
   startedAt: number;
   finishedAt: number | null;
 }
@@ -388,9 +390,19 @@ export interface McpKeyValue {
 }
 
 export type McpTransport =
-  | { kind: "stdio"; command: string; args: string[]; env: McpKeyValue[] }
+  | {
+      kind: "stdio";
+      command: string;
+      args: string[];
+      env: McpKeyValue[];
+      /** 子进程工作目录；null/缺省表示继承宿主进程当前目录。 */
+      cwd?: string | null;
+    }
   | { kind: "http"; url: string; headers: McpKeyValue[] }
   | { kind: "builtin"; provider: string };
+
+/** 工具加载策略：eager 直接进 tools 段，on-demand 由 tool_search 按需加载。 */
+export type McpToolLoading = "eager" | "on-demand";
 
 export interface McpServerView {
   id: string;
@@ -400,6 +412,13 @@ export interface McpServerView {
   isBuiltin: boolean;
   createdAt: number;
   updatedAt: number;
+  /** 模型可见工具名的命名空间（`mcp__<serverName>__<tool>`）；内置条目为 null。 */
+  serverName: string | null;
+  toolLoading: McpToolLoading;
+  /** 单次工具调用超时（毫秒）；null 表示沿用默认 60s。 */
+  toolTimeoutMs: number | null;
+  /** 启动握手超时（毫秒）；null 表示沿用默认 15s。 */
+  startupTimeoutMs: number | null;
 }
 
 export interface McpServerInput {
@@ -407,6 +426,9 @@ export interface McpServerInput {
   name: string;
   transport: McpTransport;
   enabled?: boolean | null;
+  toolLoading?: McpToolLoading | null;
+  toolTimeoutMs?: number | null;
+  startupTimeoutMs?: number | null;
 }
 
 export interface McpToolInfo {
@@ -831,6 +853,11 @@ export interface PluginView {
   toolCount: number;
   proactiveServiceCount: number;
   dataProviders: string[];
+  /** 外部 MCP 的稳定工具命名空间；内置插件为 null。 */
+  serverName: string | null;
+  toolLoading: McpToolLoading;
+  toolTimeoutMs: number | null;
+  startupTimeoutMs: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -841,6 +868,9 @@ export interface McpPluginInput {
   /** 仅允许 stdio / http。 */
   transport: McpTransport;
   enabled?: boolean | null;
+  toolLoading?: McpToolLoading | null;
+  toolTimeoutMs?: number | null;
+  startupTimeoutMs?: number | null;
 }
 
 export interface PluginTestResult {

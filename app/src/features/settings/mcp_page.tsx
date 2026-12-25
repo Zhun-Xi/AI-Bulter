@@ -5,6 +5,7 @@ import type {
   McpServerInput,
   McpServerTestResult,
   McpServerView,
+  McpToolLoading,
   McpTransport,
 } from "@/types/domain";
 import {
@@ -398,6 +399,18 @@ function McpServerDialog({
       ? initial.transport.headers.map((item) => `${item.name}: ${item.value}`).join("\n")
       : "",
   );
+  const [cwd, setCwd] = useState(
+    initial?.transport.kind === "stdio" ? (initial.transport.cwd ?? "") : "",
+  );
+  const [tool_loading, setToolLoading] = useState<McpToolLoading>(
+    initial?.toolLoading ?? "eager",
+  );
+  const [tool_timeout, setToolTimeout] = useState(
+    initial?.toolTimeoutMs ? String(Math.round(initial.toolTimeoutMs / 1000)) : "",
+  );
+  const [startup_timeout, setStartupTimeout] = useState(
+    initial?.startupTimeoutMs ? String(Math.round(initial.startupTimeoutMs / 1000)) : "",
+  );
   const [field_errors, setFieldErrors] = useState<Record<string, string>>({});
   const [is_saving, setSaving] = useState(false);
 
@@ -405,6 +418,18 @@ function McpServerDialog({
     const errors: Record<string, string> = {};
     if (!name.trim()) {
       errors.name = "请填写服务器名称";
+    }
+    const tool_timeout_seconds = tool_timeout.trim() === "" ? null : Number(tool_timeout);
+    if (tool_timeout_seconds !== null && (!Number.isFinite(tool_timeout_seconds) || tool_timeout_seconds <= 0)) {
+      errors.toolTimeout = "必须是正整数秒";
+    }
+    const startup_timeout_seconds =
+      startup_timeout.trim() === "" ? null : Number(startup_timeout);
+    if (
+      startup_timeout_seconds !== null &&
+      (!Number.isFinite(startup_timeout_seconds) || startup_timeout_seconds <= 0)
+    ) {
+      errors.startupTimeout = "必须是正整数秒";
     }
     let transport: McpTransport;
     if (kind === "stdio") {
@@ -424,6 +449,7 @@ function McpServerDialog({
         command: command.trim(),
         args: parseLines(args_text),
         env: env.values,
+        cwd: cwd.trim() === "" ? null : cwd.trim(),
       };
     } else {
       if (!url.trim()) {
@@ -449,6 +475,11 @@ function McpServerDialog({
       name: name.trim(),
       transport,
       enabled: initial?.enabled ?? true,
+      toolLoading: tool_loading,
+      toolTimeoutMs:
+        tool_timeout_seconds === null ? null : Math.round(tool_timeout_seconds * 1000),
+      startupTimeoutMs:
+        startup_timeout_seconds === null ? null : Math.round(startup_timeout_seconds * 1000),
     };
     try {
       await saveMcpServer(input);
@@ -529,6 +560,16 @@ function McpServerDialog({
                     onChange={(event) => setEnvText(event.target.value)}
                   />
                 </Field>
+                <Field
+                  label="工作目录"
+                  hint="子进程的当前目录，可留空（继承宿主进程）。"
+                >
+                  <TextInput
+                    value={cwd}
+                    placeholder="例如 D:/work/mcp"
+                    onChange={(event) => setCwd(event.target.value)}
+                  />
+                </Field>
               </>
             ) : (
               <>
@@ -553,6 +594,59 @@ function McpServerDialog({
                 </Field>
               </>
             )}
+
+            <Field label="工具加载" hint="按需加载只登记名字，模型先经 tool_search 取参数定义再调用。">
+              <div role="radiogroup" aria-label="工具加载" className="flex gap-2">
+                {(
+                  [
+                    ["eager", "直接加载"],
+                    ["on-demand", "按需加载"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={tool_loading === value}
+                    onClick={() => setToolLoading(value)}
+                    className={cn(
+                      "min-h-11 flex-1 rounded-control px-3 py-2 text-[14px] transition-colors",
+                      tool_loading === value
+                        ? "bg-accent text-accent-fg"
+                        : "bg-hover text-fg-soft hover:text-fg",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
+
+            <Field
+              label="工具调用超时（秒）"
+              error={field_errors.toolTimeout}
+              hint="可留空，默认 60 秒。"
+            >
+              <TextInput
+                value={tool_timeout}
+                inputMode="numeric"
+                placeholder="60"
+                onChange={(event) => setToolTimeout(event.target.value)}
+              />
+            </Field>
+
+            <Field
+              label="启动超时（秒）"
+              error={field_errors.startupTimeout}
+              hint="可留空，默认 15 秒。npx 首次下载依赖较慢时可放宽。"
+            >
+              <TextInput
+                value={startup_timeout}
+                inputMode="numeric"
+                placeholder="15"
+                onChange={(event) => setStartupTimeout(event.target.value)}
+              />
+            </Field>
           </div>
         </DialogBody>
         <DialogFooter>

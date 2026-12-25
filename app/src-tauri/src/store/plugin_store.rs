@@ -20,10 +20,19 @@ pub struct PluginRow {
     pub mcp_transport_json: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 模型可见工具名的命名空间（`mcp__<server_name>__<tool>`）；内置条目为 `None`。
+    pub server_name: Option<String>,
+    /// `eager` 直接进本轮 tools 段；`on-demand` 只登记为 Deferred。
+    pub tool_loading: String,
+    /// 单次工具调用超时；`None` 沿用代码默认值。
+    pub tool_timeout_ms: Option<i64>,
+    /// 建立连接与首次拉目录的总超时；`None` 沿用代码默认值。
+    pub startup_timeout_ms: Option<i64>,
 }
 
 const PLUGIN_COLUMNS: &str = "id, name, description, version, source, enabled, is_system, \
-                              mcp_transport_json, created_at, updated_at";
+                              mcp_transport_json, created_at, updated_at, \
+                              server_name, tool_loading, tool_timeout_ms, startup_timeout_ms";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<PluginRow> {
     Ok(PluginRow {
@@ -37,6 +46,10 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<PluginRow> {
         mcp_transport_json: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        server_name: row.get(10)?,
+        tool_loading: row.get(11)?,
+        tool_timeout_ms: row.get(12)?,
+        startup_timeout_ms: row.get(13)?,
     })
 }
 
@@ -64,8 +77,8 @@ pub fn insert_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
     conn.execute(
         "INSERT INTO plugins \
          (id, name, description, version, source, enabled, is_system, mcp_transport_json, \
-          created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+          created_at, updated_at, server_name, tool_loading, tool_timeout_ms, startup_timeout_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             row.id,
             row.name,
@@ -76,7 +89,11 @@ pub fn insert_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
             if row.is_system { 1_i64 } else { 0_i64 },
             row.mcp_transport_json,
             row.created_at,
-            row.updated_at
+            row.updated_at,
+            row.server_name,
+            row.tool_loading,
+            row.tool_timeout_ms,
+            row.startup_timeout_ms
         ],
     )?;
     Ok(())
@@ -87,7 +104,8 @@ pub fn update_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
     let affected = conn.execute(
         "UPDATE plugins \
          SET name = ?2, description = ?3, version = ?4, mcp_transport_json = ?5, \
-             enabled = ?6, updated_at = ?7 \
+             enabled = ?6, updated_at = ?7, server_name = ?8, tool_loading = ?9, \
+             tool_timeout_ms = ?10, startup_timeout_ms = ?11 \
          WHERE id = ?1",
         params![
             row.id,
@@ -96,7 +114,11 @@ pub fn update_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
             row.version,
             row.mcp_transport_json,
             if row.enabled { 1_i64 } else { 0_i64 },
-            row.updated_at
+            row.updated_at,
+            row.server_name,
+            row.tool_loading,
+            row.tool_timeout_ms,
+            row.startup_timeout_ms
         ],
     )?;
     if affected == 0 {
@@ -184,6 +206,10 @@ mod tests {
             ),
             created_at: 1,
             updated_at,
+            server_name: Some(format!("name-{id}")),
+            tool_loading: "eager".into(),
+            tool_timeout_ms: None,
+            startup_timeout_ms: None,
         }
     }
 

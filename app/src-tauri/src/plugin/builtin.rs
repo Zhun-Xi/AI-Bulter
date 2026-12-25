@@ -6,9 +6,8 @@ use std::collections::HashMap;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::agent::ui_tools;
 use crate::error::{AppError, AppResult};
-use crate::mcp::builtin_echo;
+use crate::tools::builtin::{echo as echo_tool, ui as ui_tool};
 use crate::plugin::contract::{
     BuiltinPlugin, DataRequirement, DayPart, InternalToolOutput, InternalToolSpec,
     PluginInvokeContext, PluginManifest, PluginSource, ProactiveCondition, ProactiveRule,
@@ -38,16 +37,23 @@ impl BuiltinPlugin for EchoPlugin {
             description: "原样回显输入文本，用于联调工具调用链路。".to_string(),
             version: "1.0.0".to_string(),
             source: PluginSource::Builtin,
-            builtin_provider: Some(builtin_echo::PROVIDER.to_string()),
+            builtin_provider: Some("echo".to_string()),
         }
     }
 
     fn mcp_provider(&self) -> Option<&'static str> {
-        Some(builtin_echo::PROVIDER)
+        Some("echo")
     }
 
     fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        vec![InternalToolSpec::from(builtin_echo::tool_info())]
+        echo_tool::tool_definitions()
+            .into_iter()
+            .map(|definition| InternalToolSpec {
+                tool_name: definition.tool_name,
+                description: definition.description,
+                parameters: definition.parameters,
+            })
+            .collect()
     }
 
     fn call_internal_tool<'a>(
@@ -59,12 +65,8 @@ impl BuiltinPlugin for EchoPlugin {
         let tool_name = tool_name.to_string();
         let arguments = arguments.clone();
         Box::pin(async move {
-            if tool_name != builtin_echo::TOOL_NAME {
-                return Err(AppError::InvalidInput(format!(
-                    "内置 Echo 不支持工具 {tool_name}"
-                )));
-            }
-            let content = builtin_echo::execute(&arguments).map_err(AppError::Mcp)?;
+            let content =
+                echo_tool::execute(&tool_name, &arguments).map_err(AppError::InvalidInput)?;
             Ok(InternalToolOutput::text(content))
         })
     }
@@ -91,12 +93,12 @@ impl BuiltinPlugin for MemoryPlugin {
             description: "检索、新增、更新与删除长期记忆，并追溯原始依据。".to_string(),
             version: "1.0.0".to_string(),
             source: PluginSource::Builtin,
-            builtin_provider: Some(crate::memory::builtin_mcp::PROVIDER.to_string()),
+            builtin_provider: Some("memory".to_string()),
         }
     }
 
     fn mcp_provider(&self) -> Option<&'static str> {
-        Some(crate::memory::builtin_mcp::PROVIDER)
+        Some("memory")
     }
 
     fn internal_tools(&self) -> Vec<InternalToolSpec> {
@@ -144,12 +146,12 @@ impl BuiltinPlugin for SchedulePlugin {
             description: "管理待办、提醒与事件，并为首页主动服务提供日程数据。".to_string(),
             version: "1.0.0".to_string(),
             source: PluginSource::Builtin,
-            builtin_provider: Some(crate::schedule::builtin_mcp::PROVIDER.to_string()),
+            builtin_provider: Some("schedule".to_string()),
         }
     }
 
     fn mcp_provider(&self) -> Option<&'static str> {
-        Some(crate::schedule::builtin_mcp::PROVIDER)
+        Some("schedule")
     }
 
     fn internal_tools(&self) -> Vec<InternalToolSpec> {
@@ -460,7 +462,7 @@ impl BuiltinPlugin for UiPlugin {
     }
 
     fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        ui_tools::tool_definitions()
+        ui_tool::tool_definitions()
             .into_iter()
             .map(|definition| InternalToolSpec {
                 tool_name: definition.tool_name,
@@ -479,15 +481,9 @@ impl BuiltinPlugin for UiPlugin {
         let tool_name = tool_name.to_string();
         let arguments = arguments.clone();
         Box::pin(async move {
-            let arguments_json = serde_json::to_string(&arguments).map_err(|err| {
-                AppError::InvalidInput(format!("交互工具参数序列化失败: {err}"))
-            })?;
-            let (content, block) = ui_tools::execute_ui_tool(
-                &tool_name,
-                &arguments_json,
-                crate::session::now_millis(),
-            )
-            .map_err(AppError::InvalidInput)?;
+            let (content, block) =
+                ui_tool::execute(&tool_name, &arguments, crate::session::now_millis())
+                    .map_err(AppError::InvalidInput)?;
             Ok(InternalToolOutput {
                 content,
                 blocks: vec![block],
@@ -574,7 +570,7 @@ mod tests {
     fn ui_tool_specs_keep_exact_legacy_names_and_parameters() {
         let ui = UiPlugin;
         let specs = ui.internal_tools();
-        let legacy = ui_tools::tool_definitions();
+        let legacy = ui_tool::tool_definitions();
         assert_eq!(specs.len(), legacy.len());
         for (spec, old) in specs.iter().zip(legacy.iter()) {
             assert_eq!(spec.tool_name, old.tool_name);
