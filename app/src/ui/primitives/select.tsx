@@ -140,62 +140,63 @@ export function SelectDropdown({
       </button>
       {is_open && floating ? (
         <OverlayPortal>
-          <div
-            ref={panel_ref}
-            role="listbox"
-            aria-label={aria_label}
-            style={{
-              left: floating.left,
-              width: floating.width,
-              maxHeight: floating.maxHeight,
-              top: floating.top,
-              bottom: floating.bottom,
-            }}
-            className="fade-rise fixed z-[120] overflow-y-auto overscroll-contain rounded-card p-1.5 shadow-float"
+          <LiquidGlassSurface
+            asChild
+            variant="card"
+            requireRefractionInLight={false}
+            tintMode="uniform"
+            tintAlpha={0.78}
+            light_group="modal"
           >
-            <LiquidGlassSurface
-              asBackground
-              variant="card"
-              requireRefractionInLight={false}
-              tintMode="uniform"
-              tintAlpha={0.78}
-              light_group="modal"
-            />
-            <div className="relative z-10">
-              {options.map((option) => {
-                const is_selected = option.value === value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="option"
-                    aria-selected={is_selected}
-                    onClick={() => {
-                      onChange(option.value);
-                      setOpen(false);
-                    }}
-                    className={cn(
-                      "flex w-full touch:min-h-11 items-start gap-2 rounded-control px-2.5 py-2 text-left",
-                      "transition-colors duration-[var(--duration-instant)] hover:bg-hover",
-                      is_selected && "bg-hover",
-                    )}
-                  >
-                    <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
-                      {is_selected ? <Check size={13} className="text-accent" /> : null}
-                    </span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="break-words text-[14px] leading-snug text-fg">
-                        {option.label}
+            <div
+              ref={panel_ref}
+              role="listbox"
+              aria-label={aria_label}
+              style={{
+                left: floating.left,
+                width: floating.width,
+                maxHeight: floating.maxHeight,
+                top: floating.top,
+                bottom: floating.bottom,
+              }}
+              className="fade-rise fixed z-[120] flex flex-col overflow-hidden rounded-card p-1.5 shadow-float"
+            >
+              <div className="relative z-10 min-h-0 overflow-y-auto overscroll-contain">
+                {options.map((option) => {
+                  const is_selected = option.value === value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="option"
+                      aria-selected={is_selected}
+                      onClick={() => {
+                        onChange(option.value);
+                        setOpen(false);
+                      }}
+                      className={cn(
+                        "flex w-full touch:min-h-11 items-start gap-2 rounded-control px-2.5 py-2 text-left",
+                        "transition-colors duration-[var(--duration-instant)] hover:bg-hover",
+                        is_selected && "bg-hover",
+                      )}
+                    >
+                      <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
+                        {is_selected ? <Check size={13} className="text-accent" /> : null}
                       </span>
-                      {option.hint ? (
-                        <span className="text-[12px] leading-snug text-fg-soft">{option.hint}</span>
-                      ) : null}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="break-words text-[14px] leading-snug text-fg">
+                          {option.label}
+                        </span>
+                        {option.hint ? (
+                          <span className="text-[12px] leading-snug text-fg-soft">{option.hint}</span>
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          </LiquidGlassSurface>
         </OverlayPortal>
       ) : null}
     </div>

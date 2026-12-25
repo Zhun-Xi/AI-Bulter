@@ -29,6 +29,11 @@ import { Button } from "@/ui/primitives/button";
 import { TextArea } from "@/ui/primitives/input";
 import { Alert } from "@/ui/primitives/alert";
 import {
+  MESSAGE_CARD_META_CLASS,
+  MESSAGE_CARD_TITLE_CLASS,
+  messageCardClass,
+} from "./message_card_style";
+import {
   Dialog,
   DialogBody,
   DialogContent,
@@ -42,6 +47,26 @@ export const COMPOSE_DRAFT_EVENT = "ai-bulter:compose-draft";
 const COMPOSE_SCHEDULE_PROMPT =
   "把刚才聊到的安排也加进我的日程表，时间按我们说的来";
 const COMPOSE_MEMORY_PROMPT = "把刚才聊到的这些也记进长期记忆，重要的才记";
+
+const COMPOSE_ACTION_ITEMS: Array<{
+  kind: "schedule" | "memory";
+  prompt: string;
+  title: string;
+  hint: string;
+}> = [
+  {
+    kind: "schedule",
+    prompt: COMPOSE_SCHEDULE_PROMPT,
+    title: "也加进日程",
+    hint: "把刚才的安排建成日程",
+  },
+  {
+    kind: "memory",
+    prompt: COMPOSE_MEMORY_PROMPT,
+    title: "也记进长期记忆",
+    hint: "把刚才的关键信息记下来",
+  },
+];
 
 const CATEGORY_LABEL: Record<MemoryCategory, string> = {
   profile: "个人资料",
@@ -142,15 +167,15 @@ export function SavedItemsCards({ items }: { items: SavedItem[] }) {
   const has_memory = items.some((item) => item.kind === "memory");
 
   return (
-    <div className="flex w-full flex-col gap-1.5">
+    <div className="flex w-full flex-col gap-2">
       {items.map((item) => (
         <button
           key={item.id}
           type="button"
           onClick={() => setOpenItem(item)}
           className={cn(
-            "flex w-full min-w-0 touch:min-h-11 items-center gap-2 rounded-control bg-surface/80 px-3 py-2 text-left",
-            "transition-colors hover:bg-surface",
+            messageCardClass("record"),
+            "group/card flex w-full min-w-0 touch:min-h-11 items-center gap-3 text-left",
           )}
         >
           {item.kind === "memory" ? (
@@ -158,46 +183,36 @@ export function SavedItemsCards({ items }: { items: SavedItem[] }) {
           ) : (
             <CalendarPlus size={15} className="shrink-0 text-accent" />
           )}
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-[13.5px] text-fg">{item.title}</span>
-            <span className="truncate text-[11.5px] text-muted">{item.meta}</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className={MESSAGE_CARD_TITLE_CLASS}>{item.title}</span>
+            <span className={MESSAGE_CARD_META_CLASS}>{item.meta}</span>
           </span>
-          <ExternalLink size={13} className="shrink-0 text-muted" />
+          <ExternalLink
+            size={15}
+            className="shrink-0 text-muted transition-colors group-hover/card:text-accent"
+          />
         </button>
       ))}
 
-      {has_schedule ? null : (
+      {COMPOSE_ACTION_ITEMS.filter((action) =>
+        action.kind === "schedule" ? !has_schedule : !has_memory,
+      ).map((action) => (
         <button
+          key={action.kind}
           type="button"
-          onClick={() => requestComposeDraft(COMPOSE_SCHEDULE_PROMPT)}
+          onClick={() => requestComposeDraft(action.prompt)}
           className={cn(
-            "flex w-full touch:min-h-11 items-center gap-2 rounded-control border border-dashed border-line-strong px-3 py-2 text-left",
-            "transition-colors hover:border-accent hover:text-accent",
+            messageCardClass("suggestion"),
+            "flex w-full min-w-0 touch:min-h-11 items-center gap-3 text-left",
           )}
         >
           <Plus size={15} className="shrink-0" />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="text-[13.5px]">也加进日程</span>
-            <span className="text-[11.5px] text-muted">把刚才的安排建成日程</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className={MESSAGE_CARD_TITLE_CLASS}>{action.title}</span>
+            <span className={MESSAGE_CARD_META_CLASS}>{action.hint}</span>
           </span>
         </button>
-      )}
-      {has_memory ? null : (
-        <button
-          type="button"
-          onClick={() => requestComposeDraft(COMPOSE_MEMORY_PROMPT)}
-          className={cn(
-            "flex w-full touch:min-h-11 items-center gap-2 rounded-control border border-dashed border-line-strong px-3 py-2 text-left",
-            "transition-colors hover:border-accent hover:text-accent",
-          )}
-        >
-          <Plus size={15} className="shrink-0" />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="text-[13.5px]">也记进长期记忆</span>
-            <span className="text-[11.5px] text-muted">把刚才的关键信息记下来</span>
-          </span>
-        </button>
-      )}
+      ))}
 
       {open_item ? (
         <SavedItemDialog item={open_item} on_close={() => setOpenItem(null)} />

@@ -57,6 +57,7 @@ interface ComposerBindingProps {
   selection: ChatModelSelection;
   on_selection_change: (selection: ChatModelSelection) => void;
   on_manage_configs: () => void;
+  conversation_id: string | null;
 }
 
 /** 对话页：会话加载、模型选择与生成操作编排。 */
@@ -132,6 +133,10 @@ export function ChatPage() {
 
   useEffect(() => {
     const selectConversation = useSessionStore.getState().select;
+    // 切到具体会话说明用户已离开「新建会话」意图，避免残留标记影响下次首页发送。
+    if (conversationId) {
+      useComposeDraftStore.getState().clearNewSessionRequest();
+    }
     // 模型与强度按会话记忆：切到有记录的会话恢复记录，没有记录则回到配置默认。
     const selection_key = conversationId ?? NEW_CONVERSATION_KEY;
     selection_key_ref.current = selection_key;
@@ -331,6 +336,7 @@ export function ChatPage() {
     selection: model_selection,
     on_selection_change: commitSelection,
     on_manage_configs: () => navigate("/settings/model"),
+    conversation_id: chat_conversation_id,
   };
 
   /** 发送时用的选择：为空时按当前配置同步补齐，保证首条与后续消息模型一致。 */
@@ -363,9 +369,10 @@ export function ChatPage() {
     });
   }
 
-  /** 新建会话：回到主动服务首页并清掉临时模式。 */
+  /** 新建会话：回到主动服务首页并清掉临时模式（显式新建，不受话题防抖复用影响）。 */
   function handleNewSession(): void {
     resetDraftMode();
+    useComposeDraftStore.getState().requestNewSession();
     navigate("/chat");
   }
 

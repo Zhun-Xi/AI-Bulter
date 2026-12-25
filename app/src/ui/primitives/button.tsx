@@ -149,32 +149,33 @@ export function CircleButton({
   }
 
   return (
-    <button
-      type={type}
-      aria-label={label}
-      title={label}
-      onPointerDown={handlePointerDown}
-      onClick={handleClick}
-      className={cn(
-        "relative inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg",
-        "transition-[transform,box-shadow] duration-[var(--duration-instant)]",
-        "fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]",
-        "fine:active:scale-[0.95] motion-reduce:transition-none",
-        "disabled:cursor-not-allowed disabled:opacity-45",
-        className,
-      )}
-      {...props}
+    <LiquidGlassSurface
+      asChild
+      variant="capsule"
+      requireRefractionInLight={false}
+      tintMode="subtle"
+      tintAlpha={0.52}
     >
-      <LiquidGlassSurface
-        asBackground
-        variant="capsule"
-        requireRefractionInLight={false}
-        tintMode="subtle"
-        tintAlpha={0.52}
-      />
-      <span className="relative z-10 inline-flex items-center justify-center">
-        {children}
-      </span>
-    </button>
+      <button
+        type={type}
+        aria-label={label}
+        title={label}
+        onPointerDown={handlePointerDown}
+        onClick={handleClick}
+        className={cn(
+          "relative inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg",
+          "transition-[transform,box-shadow] duration-[var(--duration-instant)]",
+          "fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]",
+          "fine:active:scale-[0.95] motion-reduce:transition-none",
+          "disabled:cursor-not-allowed disabled:opacity-45",
+          className,
+        )}
+        {...props}
+      >
+        <span className="relative z-10 inline-flex items-center justify-center">
+          {children}
+        </span>
+      </button>
+    </LiquidGlassSurface>
   );
 }

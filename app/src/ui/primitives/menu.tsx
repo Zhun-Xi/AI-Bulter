@@ -225,11 +225,12 @@ export function MenuContent({
   return (
     <OverlayPortal>
       <Presence
+        asChild
         open={is_open}
         motion={MENU_MOTION}
         role="menu"
         className={cn(
-          "fixed z-50 min-w-[176px] overflow-y-auto rounded-card p-1.5 shadow-float",
+          "fixed z-50 flex min-w-[176px] flex-col overflow-hidden rounded-card p-1.5 shadow-float",
           className,
         )}
         style={{
@@ -241,14 +242,22 @@ export function MenuContent({
         }}
       >
         <LiquidGlassSurface
-          asBackground
+          asChild
           variant="card"
           requireRefractionInLight={false}
           tintMode="uniform"
           tintAlpha={0.78}
           light_group="modal"
-        />
-        <div ref={panel_ref} className="relative z-10">{children}</div>
+        >
+          <div>
+            <div
+              ref={panel_ref}
+              className="relative z-10 min-h-0 overflow-y-auto overscroll-contain"
+            >
+              {children}
+            </div>
+          </div>
+        </LiquidGlassSurface>
       </Presence>
     </OverlayPortal>
   );

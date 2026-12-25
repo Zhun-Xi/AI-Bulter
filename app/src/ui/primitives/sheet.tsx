@@ -144,6 +144,8 @@ function animateSheetSettle(
   );
   animation.finished.then(
     () => {
+      // 先把终点写回内联样式再取消 fill：否则会瞬间跳回拖动中的旧内联位置再触发关闭/归位。
+      element.style.transform = `translate3d(0, ${to}px, 0)`;
       animation.cancel();
       on_done();
     },
@@ -259,11 +261,8 @@ export function Sheet({
 
     const readTargetHeight = (): number => {
       const natural = inner.offsetHeight;
-      const parent = shell.parentElement;
-      if (!parent) {
-        return natural;
-      }
-      const max_px = parseFloat(window.getComputedStyle(parent).maxHeight);
+      // 合并为单一玻璃宿主后，maxHeight 直接写在 shell 自身上。
+      const max_px = parseFloat(window.getComputedStyle(shell).maxHeight);
       return Number.isFinite(max_px) && max_px > 0 ? Math.min(natural, max_px) : natural;
     };
 
@@ -337,7 +336,13 @@ export function Sheet({
         onClick={close_on_mask_click ? () => setOpen(false) : undefined}
       />
 
+      {/*
+       * 玻璃材质直接落在 Presence 的动画宿主自身上（asChild）：
+       * 进出场 / 堆叠的 transform、opacity 与 backdrop-filter 同属一个元素，
+       * 动画期间不会因祖先成为 Backdrop Root 而让折射与模糊突然透明。
+       */}
       <Presence
+        asChild
         open={is_open}
         motion={is_narrow ? BOTTOM_SHEET_MOTION : CENTER_MODAL_MOTION}
         role="dialog"
@@ -346,114 +351,103 @@ export function Sheet({
         style={{
           zIndex: z_index,
           maxHeight: max_height_css,
+          transform: is_stacked_under
+            ? `translate3d(0, ${stacked_offset_y}px, 0) scale(${stacked_scale})`
+            : "translate3d(0, 0, 0) scale(1)",
+          transformOrigin: is_narrow ? "center top" : "center center",
+          // 进入堆叠时与上层 Sheet 同步退后；退出堆叠时延迟 45ms，让上层先滑走一段，下层再顺势归位。
+          transitionProperty: "transform, border-radius",
+          transitionDuration: is_stacked_under ? "380ms" : "340ms",
+          transitionTimingFunction: GLIDE_EASING,
+          transitionDelay: is_stacked_under ? "0ms" : "45ms",
         }}
         className={cn(
-          "fixed flex flex-col",
+          "fixed flex flex-col overflow-hidden outline-none motion-reduce:transition-none",
           is_narrow
             ? "inset-x-0 bottom-[var(--keyboard-inset)] w-full"
             : cn(
                 "left-1/2 top-[calc(var(--app-top)+var(--app-height)/2)] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2",
                 desktop_width_class,
               ),
+          is_narrow
+            ? is_stacked_under
+              ? "rounded-t-[22px]"
+              : "rounded-t-[26px]"
+            : "rounded-[24px] shadow-float",
+          is_stacked_under && "pointer-events-none select-none",
+          className,
         )}
       >
-        {/*
-         * 堆叠缩放壳层：与 Presence 的 WAAPI 进出场 transform 解耦，
-         * 上层 Sheet 打开/关闭时可独立做平滑缩放与退后，不与进出场动画打架。
-         */}
-        <div
-          ref={content_ref}
-          tabIndex={-1}
-          style={{
-            transform: is_stacked_under
-              ? `translate3d(0, ${stacked_offset_y}px, 0) scale(${stacked_scale})`
-              : "translate3d(0, 0, 0) scale(1)",
-            transformOrigin: is_narrow ? "center top" : "center center",
-            // 进入堆叠时与上层 Sheet 同步退后；退出堆叠时延迟 45ms，让上层先滑走一段，下层再顺势归位。
-            transitionProperty: "transform, border-radius",
-            transitionDuration: is_stacked_under ? "380ms" : "340ms",
-            transitionTimingFunction: GLIDE_EASING,
-            transitionDelay: is_stacked_under ? "0ms" : "45ms",
-          }}
-          className={cn(
-            "relative flex max-h-full flex-col overflow-hidden outline-none will-change-transform motion-reduce:transition-none",
-            is_narrow
-              ? "rounded-t-[26px]"
-              : "rounded-[24px] shadow-float",
-            is_stacked_under &&
-              cn("pointer-events-none select-none", is_narrow && "rounded-t-[22px]"),
-            className,
-          )}
-          {...props}
+        <LiquidGlassSurface
+          asChild
+          variant="card"
+          requireRefractionInLight={false}
+          tintMode="uniform"
+          tintAlpha={0.78}
+          light_group="modal"
+          refraction={refraction}
+          blur={blur}
         >
-          <LiquidGlassSurface
-            asBackground
-            variant="card"
-            requireRefractionInLight={false}
-            tintMode="uniform"
-            tintAlpha={0.78}
-            light_group="modal"
-            refraction={refraction}
-            blur={blur}
-          />
-          {/*
-           * shrink-0 + 直接引用视口级 maxHeight（而非父级百分比）：
-           * 外层 shell 播 height 动画时，flex-col 不会把内层压扁，
-           * inner_measure_ref 始终稳定在目标自然高度，杜绝增大时 ResizeObserver 逐帧重入。
-           */}
-          <div
-            ref={inner_measure_ref}
-            style={{ maxHeight: max_height_css }}
-            className="relative z-10 flex min-h-0 shrink-0 flex-col"
-          >
-            {is_narrow && show_grabber ? (
-              <SheetGrabber
-                content_ref={content_ref}
-                is_dragging_ref={is_dragging_ref}
-                on_close={() => setOpen(false)}
-              />
-            ) : null}
+          <div ref={content_ref} tabIndex={-1} {...props}>
+            {/*
+             * shrink-0 + 直接引用视口级 maxHeight（而非父级百分比）：
+             * 外层 shell 播 height 动画时，flex-col 不会把内层压扁，
+             * inner_measure_ref 始终稳定在目标自然高度，杜绝增大时 ResizeObserver 逐帧重入。
+             */}
+            <div
+              ref={inner_measure_ref}
+              style={{ maxHeight: max_height_css }}
+              className="relative z-10 flex min-h-0 shrink-0 flex-col"
+            >
+              {is_narrow && show_grabber ? (
+                <SheetGrabber
+                  content_ref={content_ref}
+                  is_dragging_ref={is_dragging_ref}
+                  on_close={() => setOpen(false)}
+                />
+              ) : null}
 
-            {title ? (
-              <div
-                data-sheet-drag-zone=""
-                className={cn(
-                  "flex shrink-0 items-center justify-between gap-2 px-4",
-                  is_narrow ? "pb-2 pt-0.5" : "pb-2 pt-4",
-                )}
-              >
-                <h2 className="min-w-0 flex-1 truncate text-[16px] font-semibold tracking-[-0.015em] text-fg">
-                  {title}
-                </h2>
-                {header_actions}
-                <button
-                  type="button"
-                  aria-label="关闭"
-                  onClick={() => setOpen(false)}
-                  className="inline-flex size-8 touch:size-9 shrink-0 items-center justify-center rounded-full bg-fg/[0.06] text-fg-soft transition-colors hover:bg-fg/10 hover:text-fg active:bg-fg/15"
+              {title ? (
+                <div
+                  data-sheet-drag-zone=""
+                  className={cn(
+                    "flex shrink-0 items-center justify-between gap-2 px-4",
+                    is_narrow ? "pb-2 pt-0.5" : "pb-2 pt-4",
+                  )}
                 >
-                  <X size={15} strokeWidth={2.2} />
-                </button>
-              </div>
-            ) : null}
+                  <h2 className="min-w-0 flex-1 truncate text-[16px] font-semibold tracking-[-0.015em] text-fg">
+                    {title}
+                  </h2>
+                  {header_actions}
+                  <button
+                    type="button"
+                    aria-label="关闭"
+                    onClick={() => setOpen(false)}
+                    className="inline-flex size-8 touch:size-9 shrink-0 items-center justify-center rounded-full bg-fg/[0.06] text-fg-soft transition-colors hover:bg-fg/10 hover:text-fg active:bg-fg/15"
+                  >
+                    <X size={15} strokeWidth={2.2} />
+                  </button>
+                </div>
+              ) : null}
 
-            <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+              <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+            </div>
+
+            {/* 堆叠暗幕：覆盖在下层 Sheet 之上，与缩放节奏完全同步。 */}
+            <div
+              aria-hidden="true"
+              style={{
+                opacity: is_stacked_under ? 1 : 0,
+                backgroundColor: `rgba(16, 24, 40, ${veil_opacity || 0.14})`,
+                transitionProperty: "opacity",
+                transitionDuration: is_stacked_under ? "340ms" : "300ms",
+                transitionTimingFunction: GLIDE_EASING,
+                transitionDelay: is_stacked_under ? "0ms" : "45ms",
+              }}
+              className="pointer-events-none absolute inset-0 z-30 motion-reduce:transition-none"
+            />
           </div>
-
-          {/* 堆叠暗幕：覆盖在下层 Sheet 之上，与缩放节奏完全同步。 */}
-          <div
-            aria-hidden="true"
-            style={{
-              opacity: is_stacked_under ? 1 : 0,
-              backgroundColor: `rgba(16, 24, 40, ${veil_opacity || 0.14})`,
-              transitionProperty: "opacity",
-              transitionDuration: is_stacked_under ? "340ms" : "300ms",
-              transitionTimingFunction: GLIDE_EASING,
-              transitionDelay: is_stacked_under ? "0ms" : "45ms",
-            }}
-            className="pointer-events-none absolute inset-0 z-30 motion-reduce:transition-none"
-          />
-        </div>
+        </LiquidGlassSurface>
       </Presence>
     </OverlayPortal>
   );
@@ -492,6 +486,7 @@ function SheetGrabber({
   on_close: () => void;
 }) {
   const [extent, setExtent] = useState(360);
+  const transition_ref = useRef("");
 
   useDrag({
     enabled: true,
@@ -506,6 +501,9 @@ function SheetGrabber({
       is_dragging_ref.current = true;
       const element = content_ref.current;
       if (element) {
+        // 堆叠态的 transform 过渡不参与跟手拖动，否则每一帧都被 transition 延迟拖住。
+        transition_ref.current = element.style.transitionProperty;
+        element.style.transitionProperty = "none";
         setExtent(element.offsetHeight);
       }
     },
@@ -533,6 +531,7 @@ function SheetGrabber({
           on_close();
         } else {
           element.style.transform = "";
+          element.style.transitionProperty = transition_ref.current;
         }
       });
     },

@@ -84,8 +84,10 @@ export function HistoryRoundItem({
   on_view_process,
   open_actions_node_id,
   on_actions_open_change,
+  conversation_id,
 }: {
   node: ConversationNode;
+  conversation_id: string;
   segment_label?: HistorySegmentLabel | null;
   is_generating: boolean;
   model_selection: ChatModelSelection;
@@ -172,6 +174,7 @@ export function HistoryRoundItem({
         on_view_process={on_view_process}
         open_actions_node_id={open_actions_node_id}
         on_actions_open_change={on_actions_open_change}
+        conversation_id={conversation_id}
         nodes={nodes}
         on_edit={on_edit}
         on_delete={on_delete}

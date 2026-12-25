@@ -111,6 +111,7 @@ export function Alert({
         onClick={close_on_mask_click ? () => setOpen(false) : undefined}
       />
       <Presence
+        asChild
         open={is_open}
         motion={CARD_MOTION}
         role="alertdialog"
@@ -125,61 +126,62 @@ export function Alert({
         )}
       >
         <LiquidGlassSurface
-          asBackground
+          asChild
           variant="card"
           requireRefractionInLight={false}
           tintMode="uniform"
           tintAlpha={0.78}
           light_group="modal"
-        />
-        <div ref={content_ref} className="relative z-10 flex flex-col p-6">
-          <div className="text-left">
-            <h2
-              id={title_id}
-              className="text-[17px] font-semibold leading-[1.35] tracking-[-0.015em] text-fg"
-            >
-              {title}
-            </h2>
-            {description ? (
-              <p
-                id={description_id}
-                className="mt-2 text-[14px] leading-[1.55] text-fg-soft"
+        >
+          <div ref={content_ref} className="relative z-10 flex flex-col p-6">
+            <div className="text-left">
+              <h2
+                id={title_id}
+                className="text-[17px] font-semibold leading-[1.35] tracking-[-0.015em] text-fg"
               >
-                {description}
-              </p>
-            ) : null}
-          </div>
-
-          {children ? <div className="mt-3.5">{children}</div> : null}
-
-          <div
-            className={cn(
-              "mt-6",
-              has_two_actions ? "grid grid-cols-2 gap-3" : "flex flex-col gap-2.5",
-            )}
-          >
-            {actions.map((action, index) => {
-              const variant = action.variant ?? "default";
-              return (
-                <button
-                  key={`${action.label}-${index}`}
-                  type="button"
-                  disabled={action.disabled}
-                  onClick={() => void action.onClick?.()}
-                  className={cn(
-                    "inline-flex h-11 min-h-11 w-full items-center justify-center rounded-pill px-4 text-[15px] leading-none",
-                    "transition-[background-color,opacity,transform] duration-[var(--duration-instant)]",
-                    "active:scale-[0.97] motion-reduce:transition-none",
-                    "disabled:cursor-not-allowed disabled:opacity-50",
-                    ACTION_VARIANT_CLASS[variant],
-                  )}
+                {title}
+              </h2>
+              {description ? (
+                <p
+                  id={description_id}
+                  className="mt-2 text-[14px] leading-[1.55] text-fg-soft"
                 >
-                  {action.label}
-                </button>
-              );
-            })}
+                  {description}
+                </p>
+              ) : null}
+            </div>
+
+            {children ? <div className="mt-3.5">{children}</div> : null}
+
+            <div
+              className={cn(
+                "mt-6",
+                has_two_actions ? "grid grid-cols-2 gap-3" : "flex flex-col gap-2.5",
+              )}
+            >
+              {actions.map((action, index) => {
+                const variant = action.variant ?? "default";
+                return (
+                  <button
+                    key={`${action.label}-${index}`}
+                    type="button"
+                    disabled={action.disabled}
+                    onClick={() => void action.onClick?.()}
+                    className={cn(
+                      "inline-flex h-11 min-h-11 w-full items-center justify-center rounded-pill px-4 text-[15px] leading-none",
+                      "transition-[background-color,opacity,transform] duration-[var(--duration-instant)]",
+                      "active:scale-[0.97] motion-reduce:transition-none",
+                      "disabled:cursor-not-allowed disabled:opacity-50",
+                      ACTION_VARIANT_CLASS[variant],
+                    )}
+                  >
+                    {action.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </LiquidGlassSurface>
       </Presence>
     </OverlayPortal>
   );

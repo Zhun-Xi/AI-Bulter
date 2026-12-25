@@ -214,42 +214,17 @@ export function PillTrack<T extends string = string>({
     }
   }
 
-  return (
-    <div
-      ref={bar_ref}
-      role={is_navigation ? "tablist" : "radiogroup"}
-      aria-label={aria_label}
-      data-no-swipe=""
-      onPointerDown={handle_pointer_down}
-      className={cn(
-        "relative flex select-none",
-        is_glass
-          ? is_vertical
-            ? "w-fit flex-col items-center gap-1 rounded-pill p-1"
-            : "h-[var(--mobile-tab-bar-height)] items-center rounded-pill p-1"
-          : "w-full items-stretch rounded-full bg-fg/[0.055] p-1",
-        className,
-      )}
-    >
-      {is_glass ? (
-        <LiquidGlassSurface
-          asBackground
-          variant="capsule"
-          requireRefractionInLight={false}
-          tintMode="subtle"
-          tintAlpha={tint_alpha}
-        />
-      ) : null}
-
+  const track_children = (
+    <>
       {/* 选中胶囊：glass 用 clip-path（可拉伸变形），surface 用 transform + 尺寸并保留阴影。 */}
       <span
         ref={pill_ref}
         aria-hidden="true"
         className={cn(
-          "pointer-events-none z-[1]",
+          "pointer-events-none",
           is_glass
-            ? "absolute inset-0 bg-[var(--color-tab-pill-bg)]"
-            : "absolute left-0 top-0 rounded-full bg-surface shadow-[var(--shadow-segment-pill)]",
+            ? "absolute inset-0 z-[3] bg-[var(--color-tab-pill-bg)]"
+            : "absolute left-0 top-0 z-[1] rounded-full bg-surface shadow-[var(--shadow-segment-pill)]",
         )}
         style={{ opacity: 0 }}
       />
@@ -355,6 +330,39 @@ export function PillTrack<T extends string = string>({
           </button>
         );
       })}
-    </div>
+    </>
   );
+
+  const track_props = {
+    ref: bar_ref,
+    role: is_navigation ? "tablist" : "radiogroup",
+    "aria-label": aria_label,
+    "data-no-swipe": "",
+    onPointerDown: handle_pointer_down,
+    className: cn(
+      "relative flex select-none",
+      is_glass
+        ? is_vertical
+          ? "w-fit flex-col items-center gap-1 rounded-pill p-1"
+          : "h-[var(--mobile-tab-bar-height)] items-center rounded-pill p-1"
+        : "w-full items-stretch rounded-full bg-fg/[0.055] p-1",
+      className,
+    ),
+  };
+
+  if (is_glass) {
+    return (
+      <LiquidGlassSurface
+        asChild
+        variant="capsule"
+        requireRefractionInLight={false}
+        tintMode="subtle"
+        tintAlpha={tint_alpha}
+      >
+        <div {...track_props}>{track_children}</div>
+      </LiquidGlassSurface>
+    );
+  }
+
+  return <div {...track_props}>{track_children}</div>;
 }

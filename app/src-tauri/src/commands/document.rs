@@ -55,6 +55,107 @@ pub struct UploadedImage {
     pub size_bytes: u64,
 }
 
+/// 媒体按内容寻址写入 `<数据目录>/raw/attachments/<sha256>.<ext>`，返回受管副本路径。
+async fn store_managed_media(
+    data_dir: &Path,
+    source: &Path,
+    bytes: &[u8],
+) -> AppResult<std::path::PathBuf> {
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_else(|| "bin".to_string());
+    let dir = data_dir.join(ATTACHMENT_IMAGE_DIR);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|err| AppError::Document(format!("创建附件目录失败: {err}")))?;
+    let digest = sha256_hex_bytes(bytes);
+    let target = dir.join(format!("{digest}.{extension}"));
+    if tokio::fs::metadata(&target).await.is_err() {
+        tokio::fs::write(&target, bytes)
+            .await
+            .map_err(|err| AppError::Document(format!("保存附件失败: {err}")))?;
+    }
+    Ok(std::path::absolute(&target).unwrap_or(target))
+}
+
+/// 清洗前端传来的展示名：只保留文件名部分，去掉控制字符与首尾空白。
+fn sanitize_pasted_name(name: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(|value| !value.is_control())
+        .collect::<String>();
+    let trimmed = base.trim();
+    if trimmed.is_empty() {
+        "粘贴的文件".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn store_pasted_core(
+    data_dir: &Path,
+    name: &str,
+    data_base64: &str,
+) -> AppResult<UploadedDocument> {
+    let bytes = base64_decode(data_base64)
+        .map_err(|message| AppError::Document(format!("剪贴板数据无法解析: {message}")))?;
+    if bytes.is_empty() {
+        return Err(AppError::Document("剪贴板内容为空".into()));
+    }
+    if bytes.len() as u64 > MAX_MEDIA_BYTES {
+        return Err(AppError::Document(format!(
+            "粘贴的文件超过 {} MB 上限",
+            MAX_MEDIA_BYTES / 1024 / 1024
+        )));
+    }
+    let display_name = sanitize_pasted_name(name);
+    // 媒体直接写入受管目录，避免 raw/pasted 再留一份重复副本。
+    if let Some((kind, mime_type)) = media_info(Path::new(&display_name)) {
+        let source_path = store_managed_media(data_dir, Path::new(&display_name), &bytes)
+            .await?
+            .to_string_lossy()
+            .into_owned();
+        return Ok(UploadedDocument {
+            name: display_name,
+            text: String::new(),
+            warnings: Vec::new(),
+            source_path: Some(source_path),
+            kind: kind.to_string(),
+            mime_type: Some(mime_type.to_string()),
+            data_base64: Some(base64_encode(&bytes)),
+            images: Vec::new(),
+        });
+    }
+    // 文档写入持久化的 raw/pasted；提取完成后仍保留原件，便于后续打开原文件。
+    let dir = data_dir.join("raw").join("pasted");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|err| AppError::Document(format!("创建粘贴目录失败: {err}")))?;
+    let target = dir.join(format!("{}-{display_name}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&target, &bytes)
+        .await
+        .map_err(|err| AppError::Document(format!("保存粘贴文件失败: {err}")))?;
+    let target_text = target.to_string_lossy().into_owned();
+    match extract_document_core_named(data_dir, &target_text, Some(&display_name)).await {
+        Ok(mut document) => {
+            // 文档附件的 sourcePath 指向 raw/pasted 原文件（不是仅供提取的临时副本）。
+            document.source_path = std::path::absolute(&target)
+                .ok()
+                .map(|value| value.to_string_lossy().into_owned());
+            Ok(document)
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&target).await;
+            Err(error)
+        }
+    }
+}
+
 /// 按扩展名推断媒体类别与 MIME；不是媒体时返回 `None`。
 fn media_info(path: &Path) -> Option<(&'static str, &'static str)> {
     let extension = path
@@ -115,16 +216,39 @@ pub async fn extract_document_for_upload(
     extract_document_core(&state.data_dir, &path).await
 }
 
+/// 剪贴板里的文件没有本地路径：把字节交给后端暂存，再复用统一的提取链路。
+/// 前端只传展示名与 base64，后端负责清洗文件名、限制体积与落盘。
+#[tauri::command]
+pub async fn store_pasted_attachment(
+    state: State<'_, AppState>,
+    name: String,
+    data_base64: String,
+) -> AppResult<UploadedDocument> {
+    store_pasted_core(&state.data_dir, &name, &data_base64).await
+}
+
 /// 命令的实际实现；与 `State` 解耦，便于单元测试直接注入数据目录。
 pub(crate) async fn extract_document_core(data_dir: &Path, path: &str) -> AppResult<UploadedDocument> {
+    extract_document_core_named(data_dir, path, None).await
+}
+
+async fn extract_document_core_named(
+    data_dir: &Path,
+    path: &str,
+    display_name: Option<&str>,
+) -> AppResult<UploadedDocument> {
     reject_android_uri(path)?;
     let media = media_info(Path::new(path));
-    let name = Path::new(path)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .map(strip_uuid_prefix)
+    let name = display_name
         .map(str::to_string)
-        .unwrap_or_else(|| path.to_string());
+        .unwrap_or_else(|| {
+            Path::new(path)
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(strip_uuid_prefix)
+                .map(str::to_string)
+                .unwrap_or_else(|| path.to_string())
+        });
     // 图片/视频不做文本提取，直接读字节交给前端，发送时再编码进多模态消息体。
     if let Some((kind, mime_type)) = media {
         let metadata = tokio::fs::metadata(path)
@@ -143,14 +267,17 @@ pub(crate) async fn extract_document_core(data_dir: &Path, path: &str) -> AppRes
         let bytes = tokio::fs::read(path)
             .await
             .map_err(|err| AppError::Document(format!("读取文件失败（{path}）: {err}")))?;
-        let source_path = std::path::absolute(Path::new(path))
-            .ok()
-            .map(|value| value.to_string_lossy().into_owned());
+        // 媒体统一复制到应用受管目录：原文件之后被移动/删除，模型读取和界面预览都不受影响；
+        // 内容寻址保证同一张图重复添加只落一份。
+        let source_path = store_managed_media(data_dir, Path::new(path), &bytes)
+            .await?
+            .to_string_lossy()
+            .into_owned();
         return Ok(UploadedDocument {
             name,
             text: String::new(),
             warnings: Vec::new(),
-            source_path,
+            source_path: Some(source_path),
             kind: kind.to_string(),
             mime_type: Some(mime_type.to_string()),
             data_base64: Some(base64_encode(&bytes)),
@@ -318,6 +445,52 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
         });
     }
     encoded
+}
+
+/// 标准 base64 解码；容忍换行/空白与缺失的末尾填充，遇到非法字符直接报错。
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    fn value_of(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    let trimmed = match cleaned.iter().position(|byte| *byte == b'=') {
+        Some(index) => &cleaned[..index],
+        None => &cleaned[..],
+    };
+    if trimmed.len() % 4 == 1 {
+        return Err("base64 长度不合法".into());
+    }
+    let mut output = Vec::with_capacity(trimmed.len() / 4 * 3 + 2);
+    let mut chunk = [0u8; 4];
+    let mut chunk_len = 0usize;
+    for &byte in trimmed {
+        let value = value_of(byte).ok_or_else(|| "base64 含有非法字符".to_string())?;
+        chunk[chunk_len] = value;
+        chunk_len += 1;
+        if chunk_len == 4 {
+            output.push((chunk[0] << 2) | (chunk[1] >> 4));
+            output.push((chunk[1] << 4) | (chunk[2] >> 2));
+            output.push((chunk[2] << 6) | chunk[3]);
+            chunk_len = 0;
+        }
+    }
+    if chunk_len == 2 {
+        output.push((chunk[0] << 2) | (chunk[1] >> 4));
+    } else if chunk_len == 3 {
+        output.push((chunk[0] << 2) | (chunk[1] >> 4));
+        output.push((chunk[1] << 4) | (chunk[2] >> 2));
+    }
+    Ok(output)
 }
 
 fn join_sections(sections: &[DocumentTextSection]) -> String {
@@ -702,6 +875,61 @@ mod tests {
         let landed = land_document_images(&dir, &[], &[], &mut warnings).expect("空输入应成功");
         assert!(landed.is_empty());
         assert!(!dir.join(ATTACHMENT_IMAGE_DIR).exists(), "无图片时不应创建目录");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base64_decode_round_trips_and_rejects_invalid_input() {
+        for sample in [b"".as_slice(), b"f", b"fo", b"foo", b"hello world"] {
+            let encoded = base64_encode(sample);
+            assert_eq!(base64_decode(&encoded).expect("解码应成功"), sample);
+        }
+        assert_eq!(
+            base64_decode("aGVs\nbG8=").expect("空白应被容忍"),
+            b"hello"
+        );
+        assert!(base64_decode("not-base64!").is_err());
+    }
+
+    #[tokio::test]
+    async fn pasted_image_is_stored_as_content_addressed_copy() {
+        let dir = temp_data_dir();
+        let first = store_pasted_core(&dir, "粘贴的图片1.png", "aGVsbG8=")
+            .await
+            .expect("图片应保存成功");
+        assert_eq!(first.name, "粘贴的图片1.png");
+        assert_eq!(first.kind, "image");
+        assert_eq!(first.mime_type.as_deref(), Some("image/png"));
+        let path = first.source_path.expect("应返回受管副本路径");
+        assert!(path.contains("raw"), "应落在数据目录 raw 下：{path}");
+        assert!(path.contains("attachments"), "应落在受管附件目录：{path}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+
+        let second = store_pasted_core(&dir, "another-name.png", "aGVsbG8=")
+            .await
+            .expect("同内容图片应复用副本");
+        assert_eq!(second.name, "another-name.png", "展示名应与存储名解耦");
+        assert_eq!(
+            second.source_path.as_deref(),
+            Some(path.as_str()),
+            "同内容应命中同一内容寻址路径"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pasted_document_extracts_text_and_keeps_source() {
+        let dir = temp_data_dir();
+        let encoded = base64_encode("粘贴的文本内容".as_bytes());
+        let document = store_pasted_core(&dir, "note.txt", &encoded)
+            .await
+            .expect("文本文件应提取成功");
+        assert_eq!(document.name, "note.txt");
+        assert_eq!(document.kind, "text");
+        assert!(document.text.contains("粘贴的文本内容"));
+        let source = document.source_path.expect("文档应保留 raw/pasted 原件");
+        assert!(source.contains("pasted"), "文档原件路径：{source}");
+        assert!(std::fs::metadata(&source).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -130,6 +130,7 @@ function SessionSidebarImpl({
     resetDraftMode();
     clearDraft();
     useChatStore.getState().clear();
+    useComposeDraftStore.getState().requestNewSession();
     on_navigate?.();
     navigate("/chat");
   }

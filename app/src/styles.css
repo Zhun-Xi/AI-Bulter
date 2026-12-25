@@ -309,7 +309,8 @@ html.dark {
 
 /*
  * 顶部一块很淡的高光，让渐变不至于从上到下像一条直线。
- * 只用 transform 做极缓慢的漂移，不触发重排；减少动态效果时停住。
+ * 保持静止：此前的无限漂移会让上层 backdrop-filter 液态玻璃每帧重新合成，
+ * 导致 WebView2 renderer 持续向 GPU 进程推帧（空闲时仍有几十 MB/s 的 I/O）。
  */
 .theme-background__glow {
   position: absolute;
@@ -323,27 +324,11 @@ html.dark {
     rgba(255, 255, 255, 0.55) 0%,
     rgba(255, 255, 255, 0) 68%
   );
-  animation: theme-glow-drift 26s var(--ease-in-out) infinite alternate;
-  will-change: transform;
+  transform: translate3d(-4%, 0, 0);
 }
 
 html[data-theme="pure-white"] .theme-background__glow {
   display: none;
-}
-
-@keyframes theme-glow-drift {
-  from {
-    transform: translate3d(-4%, 0, 0) scale(1);
-  }
-  to {
-    transform: translate3d(4%, 3%, 0) scale(1.08);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .theme-background__glow {
-    animation: none;
-  }
 }
 
 /* ── 页面切换 ───────────────────────────────────────────────── */
@@ -375,6 +360,58 @@ html[data-theme="pure-white"] .theme-background__glow {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* ── 对话输入区富文本与内联提及 ─────────────────────────────── */
+
+.composer-editor {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  max-height: 212px;
+  padding: 10px 4px;
+  overflow-y: auto;
+  outline: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  font-size: 15px;
+  line-height: 24px;
+}
+
+@media (pointer: coarse) {
+  .composer-editor {
+    font-size: 16px;
+    line-height: 24px;
+  }
+}
+
+.composer-editor[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  left: 4px;
+  top: 10px;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--color-fg) 55%, transparent);
+  white-space: nowrap;
+}
+
+.composer-mention {
+  display: inline;
+  margin: 0;
+  padding: 1px 4px;
+  border-radius: 6px;
+  background: var(--color-accent-soft);
+  /* 字体完全继承编辑区，避免提及在视觉上比普通正文更大。 */
+  font: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  color: var(--color-accent);
+  white-space: nowrap;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  cursor: default;
 }
 
 /* ── Markdown 排版 ──────────────────────────────────────────── */
@@ -751,6 +788,70 @@ html[data-theme="pure-white"] .theme-background__glow {
   }
 }
 
+/* ── 首页 idle 三选一轮播短语：与思考摘要相同的模糊、上移、淡出切换 ── */
+
+.idle-phrase-slot {
+  --idle-phrase-height: 1.25em;
+  --idle-phrase-fade: calc(var(--idle-phrase-height) * 0.3);
+  position: relative;
+  display: inline-block;
+  width: 4em;
+  height: var(--idle-phrase-height);
+}
+
+/* 上下各保留 0.3 * height 透明过渡区，与 .summary-mask-viewport 同一处理。 */
+.idle-phrase-viewport {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  box-sizing: border-box;
+  height: calc(var(--idle-phrase-height) + var(--idle-phrase-fade) * 2);
+  padding-top: var(--idle-phrase-fade);
+  padding-bottom: var(--idle-phrase-fade);
+  overflow: hidden;
+  transform: translateY(-50%);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--idle-phrase-fade),
+    #000 calc(var(--idle-phrase-fade) + var(--idle-phrase-height)),
+    transparent calc(var(--idle-phrase-fade) * 2 + var(--idle-phrase-height))
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--idle-phrase-fade),
+    #000 calc(var(--idle-phrase-fade) + var(--idle-phrase-height)),
+    transparent calc(var(--idle-phrase-fade) * 2 + var(--idle-phrase-height))
+  );
+}
+
+.idle-phrase-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--idle-phrase-fade);
+  height: var(--idle-phrase-height);
+  line-height: var(--idle-phrase-height);
+  display: block;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.idle-phrase-line-exit {
+  pointer-events: none;
+  animation: summary-swap-exit 300ms ease-in-out both;
+  will-change: transform, opacity, filter;
+}
+
+.idle-phrase-line-enter {
+  animation: summary-swap-enter 300ms ease-in-out both;
+  will-change: transform, opacity, filter;
+}
+
 /* 旧文本：模糊、变透明、上移；新文本：由模糊渐清晰、渐显、上移，相同 translateY 与 ease-in-out。 */
 .summary-line-exit {
   pointer-events: none;
@@ -857,11 +958,13 @@ html[data-theme="pure-white"] .theme-background__glow {
     color: var(--color-fg-soft);
   }
 
-  .summary-line-exit {
+  .summary-line-exit,
+  .idle-phrase-line-exit {
     display: none;
   }
 
   .summary-line-enter,
+  .idle-phrase-line-enter,
   .summary-icon-pop,
   .message-actions-reveal {
     animation: summary-swap-fade-only 0.01ms linear both !important;

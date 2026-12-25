@@ -1,11 +1,17 @@
 import {
+  Children,
+  cloneElement,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
+  type ReactElement,
   type ReactNode,
 } from "react";
+import { cn } from "@/shared/lib/cn";
+import { composeRefs } from "@/shared/lib/refs";
 import { prefersReducedMotion } from "./reduced_motion";
 
 /**
@@ -29,6 +35,12 @@ export interface PresenceMotion {
 export interface PresenceProps {
   open: boolean;
   motion: PresenceMotion;
+  /**
+   * 把动画直接落到唯一子元素（保留其 props / ref / children），
+   * 让被 transform / opacity 动画驱动的元素本身上承担 `backdrop-filter` 等玻璃材质，
+   * 避免动画祖先成为 Backdrop Root 导致子级折射与模糊在动画期间失效。
+   */
+  asChild?: boolean;
   className?: string;
   style?: CSSProperties;
   /** 纯装饰层（遮罩）不传；内容层必传。 */
@@ -41,6 +53,14 @@ export interface PresenceProps {
   "aria-hidden"?: boolean;
   id?: string;
   onClick?: (event: ReactMouseEvent<HTMLDivElement>) => void;
+}
+
+interface PresenceHostProps {
+  className?: string;
+  style?: CSSProperties;
+  ref?: React.Ref<HTMLDivElement>;
+  children?: ReactNode;
+  [key: string]: unknown;
 }
 
 /** 读出元素此刻的真实样式，作为续播的起点。 */
@@ -58,6 +78,7 @@ function collectKeys(motion: PresenceMotion): string[] {
     new Set([
       ...Object.keys(motion.enter.from),
       ...Object.keys(motion.enter.to),
+      ...Object.keys(motion.exit.from),
       ...Object.keys(motion.exit.to),
     ]),
   );
@@ -70,10 +91,15 @@ function collectKeys(motion: PresenceMotion): string[] {
  * 取消退场并从当前那一帧的样式反向续播，不会跳回起点也不会闪一下。
  * 动画走 Web Animations API，结束信号是 `finished`（取消时 reject），
  * 不依赖 `animationend`，所以这里可以放心用 transform 之外的关键帧。
+ *
+ * 退场结束后不能先 `cancel()` 再等 React 卸载：取消 fill 会让元素在卸载前
+ * 瞬间回到静止样式（表现为关闭动画播完后闪一下正常状态）。这里保留 fill
+ * 直到 DOM 真正移除，再在提交后的 effect 里清理动画。
  */
 export function Presence({
   open,
   motion,
+  asChild = false,
   className,
   style,
   children,
@@ -109,48 +135,52 @@ export function Presence({
     }
 
     const token = (token_ref.current += 1);
-    animation_ref.current?.cancel();
-    animation_ref.current = null;
-    settled_target_ref.current = null;
-    element.dataset.state = target;
-
     const spec = target === "open" ? motion.enter : motion.exit;
     const keys = collectKeys(motion);
+    // 先读取当前正在展示的那一帧，再取消旧动画：中途打断才能真正无缝续播。
     const from =
       target === "open" && is_fresh_ref.current
         ? spec.from
         : readCurrentFrame(element, keys);
     is_fresh_ref.current = false;
 
+    animation_ref.current?.cancel();
+    animation_ref.current = null;
+    settled_target_ref.current = null;
+    element.dataset.state = target;
+
     const finish = (): void => {
       if (token_ref.current !== token) {
         return;
       }
-      animation_ref.current = null;
       settled_target_ref.current = target;
+      if (target === "open") {
+        // 入场用 fill 钉住终点直到交还样式；交还后 CSS 静止态（如堆叠 transform）才能生效。
+        animation_ref.current = null;
+      }
       if (target === "closed") {
         setRendered(false);
         on_exit_ref.current?.();
       }
     };
 
-    if (prefersReducedMotion()) {
-      // 减少动态效果：直接落到终点，但仍走微任务，保证退场后一定卸载。
-      Object.assign(element.style, target === "open" ? motion.enter.to : motion.exit.to);
-      queueMicrotask(finish);
-      return;
-    }
-
+    const reduced_motion = prefersReducedMotion();
     const animation = element.animate([from, spec.to], {
-      duration: spec.duration,
-      easing: spec.easing,
+      duration: reduced_motion ? 0 : spec.duration,
+      easing: reduced_motion ? "linear" : spec.easing,
       fill: "both",
     });
     animation_ref.current = animation;
     void animation.finished
       .then(() => {
-        // fill: both 会把终点样式钉住；动画结束后交还给样式表。
-        animation.cancel();
+        if (token_ref.current !== token) {
+          return;
+        }
+        if (target === "open") {
+          // 入场落定后交还样式表；静止态没有动画副作用，不会成为 Backdrop Root。
+          animation.cancel();
+        }
+        // 退场不在此处 cancel：保持最后一帧 fill，等 React 真正卸载 DOM 后再清理。
         finish();
       })
       .catch(() => {
@@ -158,8 +188,39 @@ export function Presence({
       });
   }, [open, motion]);
 
+  // 退场 DOM 真正卸载后，再取消那条钉在已脱离节点上的 fill 动画。
+  useEffect(() => {
+    if (is_rendered) {
+      return;
+    }
+    animation_ref.current?.cancel();
+    animation_ref.current = null;
+  }, [is_rendered]);
+
   if (!is_rendered) {
     return null;
+  }
+
+  if (asChild) {
+    const host = Children.only(children) as ReactElement<PresenceHostProps>;
+    const {
+      children: host_children,
+      className: host_class,
+      style: host_style,
+      ref: host_ref,
+      ...host_rest
+    } = host.props;
+    return cloneElement(
+      host,
+      {
+        ...rest,
+        ...host_rest,
+        className: cn(host_class, className),
+        style: host_style || style ? { ...host_style, ...style } : undefined,
+        ref: composeRefs<HTMLDivElement>(element_ref, host_ref),
+      },
+      host_children,
+    );
   }
 
   return (

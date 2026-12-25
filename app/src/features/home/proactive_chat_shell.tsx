@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useOutlet } from "react-router-dom";
 import { PanelLeft, SquarePen } from "lucide-react";
+import { listConversations } from "@/api/conversation_api";
 import type {
   ConversationAttachment,
+  ConversationSummary,
   ModelConfigView,
 } from "@/types/domain";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
@@ -14,11 +16,17 @@ import {
   resolveNewSessionModelSelection,
   writeLastUsedModel,
 } from "@/shared/lib/new_session_model_preference";
+import {
+  findContinuableTopicConversation,
+  isWithinTopicContinuityWindow,
+} from "@/shared/lib/topic_continuity";
 import { useAppStore } from "@/stores/app_store";
 import {
   stopGenerationForConversation,
   useChatStore,
+  type SendMessageOptions,
 } from "@/stores/chat_store";
+import { useComposeDraftStore } from "@/stores/compose_draft_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
 import { useHistoryStore } from "@/features/history/history_store";
@@ -47,6 +55,7 @@ interface ComposerBindingProps {
   selection: ChatModelSelection;
   on_selection_change: (selection: ChatModelSelection) => void;
   on_manage_configs: () => void;
+  conversation_id: string | null;
 }
 
 const HOME_PATH = "/chat";
@@ -261,7 +270,8 @@ function ShellLayerTitle({
  * - 统一注册顶栏与底栏（底部导航栏本身不动）；
  * - 固定底部 ChatComposer overlay，层切换期间不移动、不重挂载；
  * - 主内容层容器在首页/历史之间切换并做滑入过渡；
- * - 首页发送/未绑定历史发送创建非临时会话后立即绑定并进入历史。
+ * - 首页/未绑定历史发送：20 分钟防抖内复用最近会话并绑定进入历史，
+ *   超过窗口或用户显式新建会话才创建新会话。
  */
 export function ProactiveChatShell() {
   const location = useLocation();
@@ -402,7 +412,7 @@ export function ProactiveChatShell() {
     useProactiveLayerStore.getState().set_model_selection(model_selection);
   }, [model_selection]);
 
-  // 路由层联动：进入首页解除历史绑定并清空视图；进入未绑定历史清空视图以便首次发送新建会话。
+  // 路由层联动：进入首页解除历史绑定并清空视图；进入未绑定历史清空视图以便发送时按防抖复用或新建。
   // 有退场历史层正在淡出时，延迟到退场结束再清绑定与 chat_store，避免淡出第一帧列表内容跳变。
   useEffect(() => {
     if (location.pathname === HOME_PATH) {
@@ -433,7 +443,7 @@ export function ProactiveChatShell() {
     }
   }, [location.pathname]);
 
-  // 首页/未绑定历史首次发送创建会话后：立即绑定并切到全部历史；已处于历史则仅绑定。
+  // 首页/未绑定历史发送：新建会话后立即绑定并切到全部历史；复用已有会话在发送前已绑定。
   useEffect(() => {
     if (!pending_send_ref.current) {
       return;
@@ -658,6 +668,99 @@ export function ProactiveChatShell() {
     };
   }
 
+  /** 载入会话快照；成功标准是快照已落到当前视图，而不只是 id 已切换。 */
+  async function loadConversationSnapshot(conversation_id: string): Promise<boolean> {
+    const chat = useChatStore.getState();
+    if (
+      chat.conversation_id === conversation_id &&
+      chat.conversation?.id === conversation_id
+    ) {
+      return true;
+    }
+    if (chat.conversation_id !== null) {
+      useChatStore.getState().clear();
+    }
+    await useChatStore.getState().loadConversation(conversation_id);
+    return useChatStore.getState().conversation?.id === conversation_id;
+  }
+
+  /** 取全量会话列表（不受侧栏搜索过滤影响），挑出 20 分钟内可沿用的最近普通会话。 */
+  async function resolveContinuableConversation(
+    now: number,
+  ): Promise<ConversationSummary | null> {
+    let summaries = useSessionStore.getState().conversations;
+    try {
+      summaries = await listConversations();
+    } catch {
+      // 列表读取失败时退回缓存，最坏情况退回新建会话。
+    }
+    return findContinuableTopicConversation(summaries, now);
+  }
+
+  /**
+   * 在既有会话继续发送：先载入快照、绑定并进入历史，再追加本轮消息。
+   * 返回 null 表示前置载入失败（调用方退回新建），false 表示当前会话仍在生成等发送失败。
+   */
+  async function sendInContinuableConversation(
+    conversation_id: string,
+    content: string,
+    send_options: SendMessageOptions,
+  ): Promise<boolean | null> {
+    const loaded = await loadConversationSnapshot(conversation_id);
+    if (!loaded) {
+      return null;
+    }
+    useHistoryStore.getState().set_bound_conversation(conversation_id);
+    useHistoryStore.getState().request_scroll_to_bottom();
+    if (location.pathname !== "/chat/history") {
+      enter_history_layer(navigate);
+    }
+    if (
+      useChatStore.getState().is_generating ||
+      useChatStore.getState().active_generation_ids.includes(conversation_id)
+    ) {
+      pushToast("当前会话仍在生成，请稍候或停止后继续发送", "info");
+      return false;
+    }
+    return useChatStore.getState().sendMessage(content, send_options);
+  }
+
+  /** 新建非临时会话：清掉旧视图/绑定，发送首条消息并交给待绑定 effect 接管。 */
+  async function sendInNewConversation(
+    content: string,
+    send_options: SendMessageOptions,
+  ): Promise<boolean> {
+    if (useChatStore.getState().conversation_id !== null) {
+      useChatStore.getState().clear();
+    }
+    if (
+      location.pathname === "/chat/history" &&
+      useHistoryStore.getState().bound_conversation_id !== null
+    ) {
+      useHistoryStore.getState().set_bound_conversation(null);
+    }
+    pending_send_ref.current = true;
+    useHistoryStore.getState().request_scroll_to_bottom();
+    try {
+      const succeeded = await useChatStore.getState().sendMessage(content, send_options);
+      // 极快响应时 started 的 state 更新可能晚于 sendMessage resolve：
+      // 只要已经拿到会话 id，就保留待绑定标记交给上面的 effect 完成绑定/切层；
+      // 只有确实没有创建会话时才清理，避免留在原页面。
+      if (!useChatStore.getState().conversation_id) {
+        pending_send_ref.current = false;
+      }
+      if (succeeded) {
+        useComposeDraftStore.getState().clearNewSessionRequest();
+      }
+      return succeeded;
+    } catch (error) {
+      if (!useChatStore.getState().conversation_id) {
+        pending_send_ref.current = false;
+      }
+      throw error;
+    }
+  }
+
   async function handleSend(
     content: string,
     attachments: ConversationAttachment[],
@@ -670,48 +773,56 @@ export function ProactiveChatShell() {
       pushToast(NO_MODEL_MESSAGE, "error");
       return false;
     }
-    const bound = useHistoryStore.getState().bound_conversation_id;
-    const send_options = {
+    const send_options: SendMessageOptions = {
       isTemp: false,
       modelConfigId: selection.config_id,
       model: selection.model,
       reasoningEffort: selection.reasoning_effort,
       attachments,
     };
+    const now = Date.now();
+    const bound = location.pathname === "/chat/history"
+      ? useHistoryStore.getState().bound_conversation_id
+      : null;
+    const force_new = useComposeDraftStore.getState().new_session_requested;
 
-    if (location.pathname === "/chat/history" && bound) {
-      if (useChatStore.getState().conversation_id !== bound) {
-        await useChatStore.getState().loadConversation(bound);
-        if (useChatStore.getState().conversation_id !== bound) {
-          pushToast("无法加载当前会话，请稍后重试", "error");
-          return false;
+    // 1. 历史层已绑定会话：20 分钟窗口内继续该会话；超过窗口才切新话题。
+    if (bound && !force_new) {
+      const loaded = await loadConversationSnapshot(bound);
+      if (!loaded) {
+        pushToast("无法加载当前会话，请稍后重试", "error");
+        return false;
+      }
+      const last_activity =
+        useChatStore.getState().conversation?.lastMessageAt ??
+        useSessionStore
+          .getState()
+          .conversations.find((item) => item.id === bound)?.lastMessageAt;
+      if (
+        last_activity === undefined ||
+        isWithinTopicContinuityWindow(last_activity, now)
+      ) {
+        useHistoryStore.getState().request_scroll_to_bottom();
+        return useChatStore.getState().sendMessage(content, send_options);
+      }
+      // 已超过 20 分钟：落到下面的新建分支。
+    } else if (!bound && !force_new) {
+      // 2. 首页 / 未绑定历史：20 分钟内沿用最近会话；没有可沿用的才新建普通会话。
+      const continuable = await resolveContinuableConversation(now);
+      if (continuable) {
+        const continued = await sendInContinuableConversation(
+          continuable.id,
+          content,
+          send_options,
+        );
+        if (continued !== null) {
+          return continued;
         }
       }
-      useHistoryStore.getState().request_scroll_to_bottom();
-      return useChatStore.getState().sendMessage(content, send_options);
     }
 
-    // 首页发送 / 未绑定历史首次发送：始终新建非临时会话。
-    if (useChatStore.getState().conversation_id !== null) {
-      useChatStore.getState().clear();
-    }
-    pending_send_ref.current = true;
-    useHistoryStore.getState().request_scroll_to_bottom();
-    try {
-      const succeeded = await useChatStore.getState().sendMessage(content, send_options);
-      // 极快响应时 started 的 state 更新可能晚于 sendMessage resolve：
-      // 只要已经拿到会话 id，就保留待绑定标记交给上面的 effect 完成绑定/切层；
-      // 只有确实没有创建会话时才清理，避免留在原页面。
-      if (!useChatStore.getState().conversation_id) {
-        pending_send_ref.current = false;
-      }
-      return succeeded;
-    } catch (error) {
-      if (!useChatStore.getState().conversation_id) {
-        pending_send_ref.current = false;
-      }
-      throw error;
-    }
+    // 3. 超过防抖窗口、显式新建会话或没有可复用会话：新建非临时会话。
+    return sendInNewConversation(content, send_options);
   }
 
   async function handleStop(): Promise<void> {
@@ -742,6 +853,8 @@ export function ProactiveChatShell() {
     selection: model_selection,
     on_selection_change: commitSelection,
     on_manage_configs: () => navigate("/settings/model"),
+    // 首页新会话为 null（首条消息创建会话后由目标节点认领）；历史页绑定当前会话。
+    conversation_id: is_history ? bound_conversation_id : null,
   };
 
   const history_title = history_visible_conversation_id
@@ -764,15 +877,18 @@ export function ProactiveChatShell() {
       ]
     : [];
 
+  function handleHistoryNewSession(): void {
+    useComposeDraftStore.getState().requestNewSession();
+    exit_history_layer(navigate);
+  }
+
   const right_actions: PageHeaderAction[] = [
     is_history
       ? {
           id: "new-session",
           label: "新建会话",
           render: (
-            <NewSessionHeaderAction
-              on_click={() => exit_history_layer(navigate)}
-            />
+            <NewSessionHeaderAction on_click={handleHistoryNewSession} />
           ),
         }
       : {

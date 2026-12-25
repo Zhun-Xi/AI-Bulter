@@ -21,6 +21,7 @@ import {
 } from "@/ui/primitives/dialog";
 import { Button } from "@/ui/primitives/button";
 import { AnimatedBubble } from "./animated_bubble";
+import { MESSAGE_CARD_RECIPES, MESSAGE_CARD_ROW_CLASS } from "./message_card_style";
 
 const MEMORY_CATEGORY_LABEL: Record<MemoryCategory, string> = {
   profile: "个人资料",
@@ -112,9 +113,9 @@ function ScheduleFeatureCard({
       full_width
       align="start"
       animate={is_loading}
-      clip_radius="20px"
-      className="rounded-card bg-surface shadow-card"
-      inner_class_name="px-4 py-3"
+      clip_radius={MESSAGE_CARD_RECIPES.feature.clip_radius}
+      className={MESSAGE_CARD_RECIPES.feature.shell_class}
+      inner_class_name={MESSAGE_CARD_RECIPES.feature.inner_class}
     >
       <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-fg-soft">
         <CalendarDays size={14} className="shrink-0 text-accent" />
@@ -147,7 +148,10 @@ function ScheduleFeatureCard({
             return (
               <li
                 key={record.id}
-                className="flex min-w-0 items-center gap-2 rounded-control bg-hover/65 px-2.5 py-2 transition-colors hover:bg-hover"
+                className={cn(
+                  MESSAGE_CARD_ROW_CLASS,
+                  "flex min-w-0 items-center gap-2 transition-colors hover:bg-hover",
+                )}
               >
                 {record.kind === "todo" ? (
                   <button
@@ -290,9 +294,9 @@ function MemoryFeatureCard({
       full_width
       align="start"
       animate={is_loading}
-      clip_radius="20px"
-      className="rounded-card bg-surface shadow-card"
-      inner_class_name="px-4 py-3"
+      clip_radius={MESSAGE_CARD_RECIPES.feature.clip_radius}
+      className={MESSAGE_CARD_RECIPES.feature.shell_class}
+      inner_class_name={MESSAGE_CARD_RECIPES.feature.inner_class}
     >
       <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-fg-soft">
         <Brain size={14} className="shrink-0 text-accent" />
@@ -313,7 +317,7 @@ function MemoryFeatureCard({
           {records.map((memory) => (
             <li
               key={memory.id}
-              className="rounded-control bg-hover/65 px-3 py-2 text-[13.5px] leading-relaxed text-fg"
+              className={cn(MESSAGE_CARD_ROW_CLASS, "text-[13.5px] leading-relaxed text-fg")}
             >
               <p className="whitespace-pre-wrap break-words">{memory.content}</p>
               <p className="mt-1 text-[11.5px] text-muted">

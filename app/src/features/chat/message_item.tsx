@@ -1,6 +1,15 @@
-import { useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
-import { FileText, Layers, RefreshCw } from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import { Layers, RefreshCw } from "lucide-react";
 import type {
+  ConversationAttachment,
   ConversationNode,
   MessageBlock,
   ToolApprovalDecision,
@@ -9,11 +18,30 @@ import type {
 import { cn } from "@/shared/lib/cn";
 import { formatGenerationError } from "@/shared/lib/generation_error";
 import { useLongPress } from "@/shared/lib/use_long_press";
+import { useAppStore } from "@/stores/app_store";
 import { Button } from "@/ui/primitives/button";
 import { MarkdownContent } from "@/ui/primitives/markdown_content";
+import {
+  AttachmentFullscreenPreview,
+  AttachmentTile,
+  type FullscreenPreviewState,
+} from "./attachment_tile";
+import {
+  flight_attachment_kind,
+  is_image_attachment,
+  resolve_attachment_preview_url,
+  sort_attachments,
+} from "./attachment_model";
 import { AnimatedBubble } from "./animated_bubble";
 import { BranchSwitcher } from "./branch_switcher";
 import { FeatureCardBlock } from "./feature_card_block";
+import { MESSAGE_CARD_RECIPES } from "./message_card_style";
+import {
+  cancel_message_flight,
+  claim_message_flight,
+  get_message_flight_snapshot,
+  subscribe_message_flight,
+} from "./message_flight";
 import { MessageActions } from "./message_actions";
 import type { ChatModelSelection } from "./model_selector";
 import { collectSavedItems, SavedItemsCards } from "./saved_items_card";
@@ -38,6 +66,8 @@ export interface MessageItemProps {
   /** 当前展开「…」菜单的消息 id；同一时刻只允许一条。 */
   open_actions_node_id: string | null;
   on_actions_open_change: (node_id: string | null) => void;
+  /** 所属会话 id；用于发送后认领消息飞行过渡的目标节点。 */
+  conversation_id?: string | null;
   /** 历史列表等非当前 chat_store 会话的节点集合与动作覆盖。 */
   nodes?: ConversationNode[];
   on_edit?: (node_id: string, content: string) => Promise<boolean>;
@@ -69,6 +99,7 @@ export function MessageItem({
   persistent_summary_bar = null,
   open_actions_node_id,
   on_actions_open_change,
+  conversation_id = null,
   nodes,
   on_edit,
   on_delete,
@@ -76,6 +107,62 @@ export function MessageItem({
   on_activate,
 }: MessageItemProps) {
   const is_user = node.role === "user";
+  const [is_flight_target, setFlightTarget] = useState(false);
+  const [preview, setPreview] = useState<FullscreenPreviewState | null>(null);
+  const sorted_attachments = is_user ? sort_attachments(node.attachments) : [];
+  const pushToast = useAppStore((state) => state.pushToast);
+  const node_ref = useRef(node);
+  node_ref.current = node;
+
+  // 新用户节点挂载时尝试认领当前飞行；幂等，StrictMode 双挂载与快照刷新不会重复触发。
+  // 用本地 state 在 layout 阶段同步隐藏真实气泡（先于绘制），避免等 store 订阅生效闪一帧。
+  useLayoutEffect(() => {
+    if (!is_user) {
+      return;
+    }
+    const current = node_ref.current;
+    const claimed = claim_message_flight({
+      node_id: current.id,
+      conversation_id: conversation_id ?? null,
+      content: current.content,
+      attachments: sort_attachments(current.attachments).map((attachment) => ({
+        name: attachment.name,
+        kind: flight_attachment_kind(attachment),
+        image_count: attachment.images?.length ?? 0,
+        preview_url: resolve_attachment_preview_url(attachment),
+      })),
+      created_at: current.createdAt,
+    });
+    if (claimed) {
+      setFlightTarget(true);
+    }
+  }, [is_user, node.id, conversation_id]);
+
+  // 飞行结束/取消/被替换后恢复真实气泡可见；兜底超时防止任何异常让气泡永久隐藏。
+  useEffect(() => {
+    if (!is_flight_target) {
+      return;
+    }
+    const sync = (): void => {
+      const flight = get_message_flight_snapshot();
+      if (!flight || flight.target_node_id !== node.id) {
+        setFlightTarget(false);
+      }
+    };
+    sync();
+    const unsubscribe = subscribe_message_flight(sync);
+    const fallback_timer = window.setTimeout(() => {
+      const flight = get_message_flight_snapshot();
+      if (flight && flight.target_node_id === node.id) {
+        cancel_message_flight(flight.id);
+      }
+      setFlightTarget(false);
+    }, 5000);
+    return () => {
+      unsubscribe();
+      window.clearTimeout(fallback_timer);
+    };
+  }, [is_flight_target, node.id]);
   const is_assistant = node.role === "assistant";
   const is_streaming = node.status === "streaming";
   const round_pending = is_assistant && (is_streaming || is_round_pending || Boolean(summary_bar_slot));
@@ -144,24 +231,53 @@ export function MessageItem({
 
   const last_text_block_id = findLastTextBlockId(blocks);
 
+  function previewSentAttachment(attachment: ConversationAttachment): void {
+    if (!is_image_attachment(attachment)) {
+      return;
+    }
+    const url = resolve_attachment_preview_url(attachment);
+    if (!url) {
+      pushToast("图片预览不可用，可能原文件已被移动或删除", "error");
+      return;
+    }
+    setPreview({ name: attachment.name, url });
+  }
+
   return (
     <div className={cn("group flex w-full gap-2.5", is_user ? "justify-end" : "justify-start")}>
       <div
+        data-flight-node-id={is_user ? node.id : undefined}
+        style={is_flight_target ? { visibility: "hidden" } : undefined}
         className={cn(
           "flex w-full min-w-0 max-w-full flex-col gap-2 md:max-w-[680px]",
           is_user ? "items-end" : "items-start",
         )}
       >
         {is_user ? (
-          <AnimatedBubble
-            align="end"
-            clip_radius="22px 22px 8px 22px"
-            className="rounded-[22px] rounded-br-[8px] bg-bubble-user text-bubble-user-fg"
-            inner_class_name="px-4 py-2.5 text-[15px] leading-[1.7]"
-            {...bubble_menu_handlers}
-          >
-            <p className="whitespace-pre-wrap break-words">{node.content}</p>
-          </AnimatedBubble>
+          <>
+            {sorted_attachments.length > 0 ? (
+              <div className="flex max-w-full flex-wrap justify-end gap-2">
+                {sorted_attachments.map((attachment, index) => (
+                  <AttachmentTile
+                    key={`${attachment.name}-${index}`}
+                    attachment={attachment}
+                    data-flight-attachment={index}
+                    onDoubleClick={() => previewSentAttachment(attachment)}
+                    className={cn(is_image_attachment(attachment) && "cursor-zoom-in")}
+                  />
+                ))}
+              </div>
+            ) : null}
+            <AnimatedBubble
+              align="end"
+              clip_radius="22px 22px 8px 22px"
+              className="rounded-[22px] rounded-br-[8px] bg-bubble-user text-bubble-user-fg"
+              inner_class_name="px-4 py-2.5 text-[15px] leading-[1.7]"
+              {...bubble_menu_handlers}
+            >
+              <p className="whitespace-pre-wrap break-words">{node.content}</p>
+            </AnimatedBubble>
+          </>
         ) : is_assistant ? (
           <>
             {blocks.map((block) =>
@@ -170,9 +286,9 @@ export function MessageItem({
                   key={block.id}
                   align="start"
                   animate={is_streaming && block.id === last_text_block_id}
-                  clip_radius="20px"
-                  className="rounded-card bg-surface text-fg shadow-card"
-                  inner_class_name="px-4 py-3 text-[15px] leading-[1.7]"
+                  clip_radius={MESSAGE_CARD_RECIPES.content.clip_radius}
+                  className={MESSAGE_CARD_RECIPES.content.shell_class}
+                  inner_class_name={MESSAGE_CARD_RECIPES.content.inner_class}
                   {...bubble_menu_handlers}
                 >
                   <MarkdownContent
@@ -203,8 +319,9 @@ export function MessageItem({
             {!hide_empty_streaming_card && (!has_visible_blocks || has_error_message) ? (
               <AnimatedBubble
                 align="start"
-                className="rounded-card bg-surface text-fg shadow-card"
-                inner_class_name="px-4 py-3 text-[15px] leading-[1.7]"
+                clip_radius={MESSAGE_CARD_RECIPES.content.clip_radius}
+                className={MESSAGE_CARD_RECIPES.content.shell_class}
+                inner_class_name={MESSAGE_CARD_RECIPES.content.inner_class}
                 {...bubble_menu_handlers}
               >
                 {!has_visible_blocks && !has_error_message ? (
@@ -249,8 +366,9 @@ export function MessageItem({
         ) : (
           <AnimatedBubble
             align="start"
-            className="rounded-card bg-surface/70 text-muted"
-            inner_class_name="px-3 py-2 text-[15px] leading-[1.7]"
+            clip_radius={MESSAGE_CARD_RECIPES.muted.clip_radius}
+            className={MESSAGE_CARD_RECIPES.muted.shell_class}
+            inner_class_name={MESSAGE_CARD_RECIPES.muted.inner_class}
             {...bubble_menu_handlers}
           >
             {has_content ? (
@@ -260,33 +378,6 @@ export function MessageItem({
             )}
           </AnimatedBubble>
         )}
-
-        {node.attachments.length > 0 ? (
-          <div className={cn("flex max-w-full flex-wrap gap-1.5", is_user && "justify-end")}>
-            {node.attachments.map((attachment, index) => {
-              const image_count = attachment.images?.length ?? 0;
-              const title =
-                attachment.kind === "image" || attachment.kind === "video"
-                  ? `${attachment.name} · ${attachment.kind === "video" ? "视频" : "图片"}`
-                  : `${attachment.name} · ${attachment.text.length} 字${
-                      image_count > 0 ? ` · 含 ${image_count} 张图片` : ""
-                    }`;
-              return (
-                <span
-                  key={`${attachment.name}-${index}`}
-                  title={title}
-                  className="inline-flex max-w-[240px] items-center gap-1.5 rounded-pill bg-surface/80 px-2.5 py-1 text-[11.5px] text-fg-soft"
-                >
-                  <FileText size={12} className="shrink-0" />
-                  <span className="truncate">{attachment.name}</span>
-                  {image_count > 0 ? (
-                    <span className="shrink-0 text-[10.5px]">图片 × {image_count}</span>
-                  ) : null}
-                </span>
-              );
-            })}
-          </div>
-        ) : null}
 
         {summary_bar_slot ? (
           summary_bar_slot
@@ -351,6 +442,7 @@ export function MessageItem({
           on_regenerate={on_regenerate}
         />
       </div>
+      <AttachmentFullscreenPreview preview={preview} on_close={() => setPreview(null)} />
     </div>
   );
 }

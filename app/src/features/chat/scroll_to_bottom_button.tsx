@@ -35,6 +35,8 @@ export interface UseScrollToBottomOptions {
   content_ref?: RefObject<HTMLElement | null>;
   /** 是否允许展示（加载中或空态传 false）。 */
   enabled?: boolean;
+  /** 外部平滑滚动进行中：隐藏按钮并跳过内部贴底状态机，避免和外部 rAF 滚动抢时序。 */
+  is_suppressed_ref?: RefObject<boolean>;
   /** 点击回到底部并启动滚动时回调（可用于提前恢复自动贴底标记）。 */
   on_scroll_start?: () => void;
   /** 平滑滚动到达底部或降级跳转完成时回调（可用于虚拟列表最终对齐）。 */
@@ -55,6 +57,7 @@ export function useScrollToBottom({
   scroll_ref,
   content_ref,
   enabled = true,
+  is_suppressed_ref,
   on_scroll_start,
   on_reach_bottom,
 }: UseScrollToBottomOptions): UseScrollToBottomResult {
@@ -104,6 +107,10 @@ export function useScrollToBottom({
       set_visible_if_changed(false);
       return;
     }
+    if (is_suppressed_ref?.current) {
+      set_visible_if_changed(false);
+      return;
+    }
 
     const scroll_top = container.scrollTop;
     const distance = container.scrollHeight - scroll_top - container.clientHeight;
@@ -137,7 +144,7 @@ export function useScrollToBottom({
     } else if (distance >= SHOW_SCROLL_BUTTON_THRESHOLD_PX) {
       set_visible_if_changed(true);
     }
-  }, [enabled, scroll_ref, set_visible_if_changed, stop_auto_scroll]);
+  }, [enabled, is_suppressed_ref, scroll_ref, set_visible_if_changed, stop_auto_scroll]);
 
   const scroll_to_bottom = useCallback(() => {
     const container = scroll_ref.current;

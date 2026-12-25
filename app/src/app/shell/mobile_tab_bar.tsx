@@ -71,6 +71,42 @@ export function MobileTabBar({
     handleTrailingClick();
   }
 
+  function renderTrailingButton(
+    entry: NavEntry,
+    button_class: string,
+    aria_current?: "page",
+  ) {
+    const Icon = entry.icon;
+    return (
+      <button
+        type="button"
+        aria-label={entry.label}
+        aria-current={aria_current}
+        onPointerDown={handleTrailingPointerDown}
+        onClick={handleTrailingClickEvent}
+        className={button_class}
+      >
+        <Icon
+          size={21}
+          strokeWidth={is_trailing_active ? 2.15 : 1.75}
+          className="relative z-10"
+          aria-hidden="true"
+        />
+        <span className="relative z-10">{entry.label}</span>
+      </button>
+    );
+  }
+
+  const trailing_button_class = cn(
+    "pointer-events-auto relative flex size-[var(--mobile-tab-bar-height)] shrink-0 flex-col items-center justify-center gap-[3px] rounded-full",
+    "text-[10.5px] font-medium leading-none tracking-[0.01em] shadow-[var(--shadow-tab-bar)]",
+    "transition-[color,transform] duration-[var(--duration-instant)] ease-[var(--ease-out)]",
+    "fine:active:scale-[0.93] motion-reduce:transition-none motion-reduce:active:scale-100",
+    is_trailing_active
+      ? "bg-accent font-semibold text-accent-fg"
+      : "text-[var(--color-tab-inactive-fg)]",
+  );
+
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30">
       {/* 底部对比度增强渐变：在底栏与主内容区之间铺一层薄渐变，避免硬切割。 */}
@@ -104,39 +140,19 @@ export function MobileTabBar({
 
         {/* 右侧独立悬浮圆形玻璃钮（默认：设置，对应 Apple HIG 独立角色圆钮） */}
         {trailingEntry ? (
-          <button
-            type="button"
-            aria-label={trailingEntry.label}
-            aria-current={is_trailing_active ? "page" : undefined}
-            onPointerDown={handleTrailingPointerDown}
-            onClick={handleTrailingClickEvent}
-            className={cn(
-              "pointer-events-auto relative flex size-[var(--mobile-tab-bar-height)] shrink-0 flex-col items-center justify-center gap-[3px] rounded-full",
-              "text-[10.5px] font-medium leading-none tracking-[0.01em] shadow-[var(--shadow-tab-bar)]",
-              "transition-[color,transform] duration-[var(--duration-instant)] ease-[var(--ease-out)]",
-              "fine:active:scale-[0.93] motion-reduce:transition-none motion-reduce:active:scale-100",
-              is_trailing_active
-                ? "bg-accent font-semibold text-accent-fg"
-                : "text-[var(--color-tab-inactive-fg)]",
-            )}
-          >
-            {is_trailing_active ? null : (
-              <LiquidGlassSurface
-                asBackground
-                variant="capsule"
-                requireRefractionInLight={false}
-                tintMode="subtle"
-                tintAlpha={0.44}
-              />
-            )}
-            <trailingEntry.icon
-              size={21}
-              strokeWidth={is_trailing_active ? 2.15 : 1.75}
-              className="relative z-10"
-              aria-hidden="true"
-            />
-            <span className="relative z-10">{trailingEntry.label}</span>
-          </button>
+          is_trailing_active ? (
+            renderTrailingButton(trailingEntry, trailing_button_class, "page")
+          ) : (
+            <LiquidGlassSurface
+              asChild
+              variant="capsule"
+              requireRefractionInLight={false}
+              tintMode="subtle"
+              tintAlpha={0.44}
+            >
+              {renderTrailingButton(trailingEntry, trailing_button_class)}
+            </LiquidGlassSurface>
+          )
         ) : null}
       </nav>
     </div>

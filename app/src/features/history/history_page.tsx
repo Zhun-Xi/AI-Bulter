@@ -35,6 +35,7 @@ import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
 import { useAppStore, readErrorMessage } from "@/stores/app_store";
 import { resolveNewSessionModelSelection } from "@/shared/lib/new_session_model_preference";
+import { TOPIC_CONTINUITY_GAP_MS } from "@/shared/lib/topic_continuity";
 import {
   ProcessDrawer,
   type ProcessRoundArchive,
@@ -63,8 +64,7 @@ const EMPTY_MODEL_SELECTION: ChatModelSelection = {
   reasoning_effort: null,
 };
 
-/** 相邻用户 prompt 间隔达到 10 分钟即视为非连续对话，插入时间 + 话题分段标签。 */
-const HISTORY_CONTINUITY_GAP_MS = 10 * 60 * 1000;
+/** 相邻用户 prompt 间隔达到 20 分钟即视为非连续对话，插入时间 + 话题分段标签。 */
 /** 分段标签自身高度估算（mt-3 + 两行 20px 文本 + mb-5），仅用于虚拟列表未测量前占位。 */
 const HISTORY_SEGMENT_LABEL_HEIGHT = 72;
 
@@ -491,7 +491,7 @@ export function HistoryPage() {
         const segment_label =
           is_user &&
           previous_user_prompt_at !== null &&
-          node.createdAt - previous_user_prompt_at >= HISTORY_CONTINUITY_GAP_MS
+          node.createdAt - previous_user_prompt_at >= TOPIC_CONTINUITY_GAP_MS
             ? { timestamp: node.createdAt, title: round_title }
             : null;
         if (is_user) {
@@ -740,6 +740,7 @@ export function HistoryPage() {
               render_item={(item) => (
                 <HistoryRoundItem
                   node={item.node}
+                  conversation_id={item.conversation_id}
                   segment_label={item.segment_label}
                   is_generating={item.is_generating}
                   model_selection={item.model_selection}

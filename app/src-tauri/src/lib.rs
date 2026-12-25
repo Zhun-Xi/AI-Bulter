@@ -143,6 +143,7 @@ pub fn run() {
             commands::app::get_chat_process_settings,
             commands::app::save_chat_process_settings,
             commands::document::extract_document_for_upload,
+            commands::document::store_pasted_attachment,
             commands::conversation::list_conversations,
             commands::conversation::list_active_generations,
             commands::conversation::list_conversation_folders,

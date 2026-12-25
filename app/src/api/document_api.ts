@@ -160,6 +160,16 @@ function pickWithNativeBridge(
   });
 }
 
+function bytes_to_base64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk_size = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunk_size) {
+    const chunk = bytes.subarray(offset, offset + chunk_size);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
 function read_extension(name: string): string {
   const index = name.lastIndexOf(".");
   return index >= 0 ? name.slice(index + 1).toLowerCase() : "";
@@ -198,11 +208,8 @@ async function read_browser_file(file: File): Promise<UploadedDocument> {
   if (BROWSER_IMAGE_EXTENSIONS.has(extension)) {
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
-    let binary = "";
-    for (const byte of bytes) {
-      binary += String.fromCharCode(byte);
-    }
     const mime_type = file.type || `image/${extension === "jpg" ? "jpeg" : extension}`;
+    const data_base64 = bytes_to_base64(bytes);
     return {
       name: file.name,
       text: "",
@@ -210,7 +217,8 @@ async function read_browser_file(file: File): Promise<UploadedDocument> {
       sourcePath: null,
       kind: "image",
       mimeType: mime_type,
-      dataBase64: btoa(binary),
+      dataBase64: data_base64,
+      previewUrl: `data:${mime_type};base64,${data_base64}`,
     };
   }
   if (!BROWSER_TEXT_EXTENSIONS.has(extension)) {
@@ -231,6 +239,63 @@ export async function read_browser_files(files: File[]): Promise<DocumentPickRes
     }
     failures.push({
       name: files[index].name,
+      message: result.reason instanceof Error ? result.reason.message : "读取文件失败",
+    });
+  });
+  return { documents, failures };
+}
+
+/**
+ * 读取剪贴板里的文件。桌面端没有本地路径，逐个把字节交给后端落盘再解析；
+ * 浏览器预览继续走内存读取。
+ */
+export async function read_clipboard_files(
+  files: File[],
+  display_names: string[],
+): Promise<DocumentPickResult> {
+  const documents: UploadedDocument[] = [];
+  const failures: DocumentPickResult["failures"] = [];
+  if (isTauriEnv()) {
+    const results = await Promise.allSettled(
+      files.map(async (file, index) => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const name = display_names[index] ?? file.name ?? "粘贴的文件";
+        return invokeCommand<UploadedDocument>("store_pasted_attachment", {
+          name,
+          dataBase64: bytes_to_base64(bytes),
+        });
+      }),
+    );
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") {
+        documents.push(result.value);
+        return;
+      }
+      failures.push({
+        name: display_names[index] ?? files[index].name ?? "粘贴的文件",
+        message: result.reason instanceof Error ? result.reason.message : "读取剪贴板文件失败",
+      });
+    });
+    return { documents, failures };
+  }
+  const results = await Promise.allSettled(
+    files.map((file, index) => {
+      // 剪贴板里的 File 可能没有可用文件名（如 blob）；用已生成的展示名补全扩展名再读。
+      const display_name = display_names[index] ?? file.name ?? "粘贴的文件";
+      const named =
+        display_name && display_name !== file.name
+          ? new File([file], display_name, { type: file.type, lastModified: file.lastModified })
+          : file;
+      return read_browser_file(named);
+    }),
+  );
+  results.forEach((result, index) => {
+    if (result.status === "fulfilled") {
+      documents.push(result.value);
+      return;
+    }
+    failures.push({
+      name: display_names[index] ?? files[index].name ?? "粘贴的文件",
       message: result.reason instanceof Error ? result.reason.message : "读取文件失败",
     });
   });

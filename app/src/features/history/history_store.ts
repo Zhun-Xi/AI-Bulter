@@ -25,7 +25,7 @@ export interface HistoryState {
   is_refreshing: boolean;
   is_loaded_once: boolean;
   error: string | null;
-  /** 本次历史访问绑定的会话；null 表示未绑定，发送时新建会话。 */
+  /** 本次历史访问绑定的会话；null 表示未绑定，发送时按 20 分钟防抖复用最近会话或新建。 */
   bound_conversation_id: string | null;
   /** 递增请求：历史列表应滚到底部（用户发送消息后）。 */
   scroll_to_bottom_nonce: number;

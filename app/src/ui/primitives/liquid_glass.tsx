@@ -1,5 +1,8 @@
 import {
+  Children,
+  cloneElement,
   createContext,
+  Fragment,
   memo,
   useContext,
   useEffect,
@@ -9,9 +12,12 @@ import {
   useState,
   type ComponentProps,
   type CSSProperties,
+  type ReactElement,
   type ReactNode,
+  type Ref,
 } from "react";
 import { cn } from "@/shared/lib/cn";
+import { composeRefs } from "@/shared/lib/refs";
 import { useLightReceiver } from "@/ui/motion/use_light_field";
 import { LiquidGlassFilter } from "./liquid_glass_filter";
 import {
@@ -144,8 +150,18 @@ export interface LiquidGlassSurfaceProps extends Omit<ComponentProps<"div">, "ch
   /**
    * 作为背景层使用时的快捷开关：定位铺满父容器（`absolute inset-0 pointer-events-none`），
    * 不包裹业务内容，直接作为任意卡片/输入条/导航栏的液态玻璃背景合成层。
+   *
+   * 注意：背景层是 `backdrop-filter` 的宿主，**不能**位于带有 opacity / transform 动画
+   * 或 `will-change` 的祖先之下（Chromium 会把该祖先当作 Backdrop Root，玻璃在动画期间
+   * 直接透明）。这类宿主请改用 `asChild`，让玻璃材质直接落在动画元素本身上。
    */
   asBackground?: boolean;
+  /**
+   * 把玻璃材质直接合并到唯一子元素（透传其 class/style/ref/children）：
+   * 子元素自身成为 `backdrop-filter` 宿主，因此对它自己做 transform / scale / opacity
+   * 动画时，折射与模糊在动画全程都保持有效。
+   */
+  asChild?: boolean;
   /** 覆盖模糊半径（px） */
   blurRadius?: number;
   /** 覆盖模糊模式：gaussian 或 progressive（4 级方向渐进） */
@@ -237,6 +253,14 @@ function buildGlassShadow(isDark: boolean, tier: LiquidGlassTier): string {
   return `${outerShadow}, 0 0 0 0.5px rgb(16 24 40 / 0.06), ${innerShadow}`;
 }
 
+interface GlassHostProps {
+  className?: string;
+  style?: CSSProperties;
+  ref?: Ref<HTMLDivElement>;
+  children?: ReactNode;
+  [key: string]: unknown;
+}
+
 /**
  * 可复用的 Kimi 液态玻璃合成组件。
  *
@@ -244,6 +268,9 @@ function buildGlassShadow(isDark: boolean, tier: LiquidGlassTier): string {
  * 1. **容器模式**：直接包裹内容，自动向下提供 `LocalGlassFlat` 防嵌套上下文；
  * 2. **背景模式（`asBackground`）**：作为 `absolute inset-0` 背景合成层放进任意现有组件，
  *    零侵入替换卡片、胶囊、导航栏、输入条背景。
+ *
+ * 会做 transform / scale / opacity 动画或带 `will-change` 的组件请使用 `asChild`：
+ * 让 `backdrop-filter` 直接落在动画元素本身上，避免被祖先的 Backdrop Root 截断。
  */
 export const LiquidGlassSurface = memo(function LiquidGlassSurface({
   variant = "surface",
@@ -254,6 +281,7 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
   requireRefractionInLight = true,
   allowNesting = false,
   asBackground = false,
+  asChild = false,
   blurRadius,
   blurMode,
   progressiveDirection = "bottom",
@@ -277,6 +305,7 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
   className,
   contentClassName,
   style,
+  ref,
   children,
   ...rest
 }: LiquidGlassSurfaceProps) {
@@ -376,7 +405,7 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
 
   const shadow_value = useMemo(() => buildGlassShadow(is_dark, tier), [is_dark, tier]);
 
-  const root_style = useMemo<CSSProperties>(() => {
+  const glass_style = useMemo<CSSProperties>(() => {
     const base: CSSProperties & Record<string, string | number | undefined> = {
       background: tint_bg,
       boxShadow: shadow_value,
@@ -390,38 +419,18 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
       base.backdropFilter = backdrop_filter;
       base.WebkitBackdropFilter = backdrop_filter;
     }
-    return style ? { ...base, ...style } : base;
-  }, [tint_bg, shadow_value, rim_gradient, is_dark, borderRadius, backdrop_filter, style]);
+    return base;
+  }, [tint_bg, shadow_value, rim_gradient, is_dark, borderRadius, backdrop_filter]);
 
-  const body =
-    asBackground || children === undefined ? null : (
-      <div className={cn("liquid-glass__content", contentClassName)}>
-        {tier !== "fallback" ? (
-          <GlassFlatProvider flat>{children}</GlassFlatProvider>
-        ) : (
-          children
-        )}
-      </div>
-    );
+  const host = asChild ? (Children.only(children) as ReactElement<GlassHostProps>) : null;
+  const radius_key = [borderRadius ?? "", className ?? "", host?.props.className ?? ""].join("|");
 
-  return (
-    <div
-      ref={root_ref}
-      data-glass-tier={tier}
-      data-glass-tone={is_dark ? "dark" : "light"}
-      aria-hidden={asBackground ? true : rest["aria-hidden"]}
-      className={cn(
-        "liquid-glass",
-        asBackground && "liquid-glass--bg",
-        className,
-      )}
-      style={root_style}
-      {...rest}
-    >
+  const layers = (
+    <Fragment key="liquid-glass-layers">
       <LiquidGlassFilter
         id={filter_id}
         enabled={is_lens}
-        radiusKey={borderRadius ?? className ?? ""}
+        radiusKey={radius_key}
         refractionHeightRatio={resolved_refraction_height}
         refractionAmountRatio={resolved_refraction_amount}
         depthEffect={resolved_depth}
@@ -459,7 +468,63 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
       ) : null}
 
       <div className="liquid-glass__rim" aria-hidden="true" />
+    </Fragment>
+  );
 
+  if (host) {
+    const {
+      children: host_children,
+      className: host_class,
+      style: host_style,
+      ref: host_ref,
+      ...host_rest
+    } = host.props;
+    // 宿主自身的 Tailwind shadow 通过 `--tw-shadow` 动态叠加，保留 hover / focus 阴影切换。
+    const merged_style: CSSProperties = {
+      ...host_style,
+      ...glass_style,
+      boxShadow: `var(--tw-shadow, 0 0 #0000), ${shadow_value}`,
+      ...style,
+    };
+    const merged_props: Record<string, unknown> = {
+      ...rest,
+      ...host_rest,
+      className: cn("liquid-glass", host_class, className),
+      style: merged_style,
+      ref: composeRefs<HTMLDivElement>(root_ref, ref, host_ref),
+      "data-glass-tier": tier,
+      "data-glass-tone": is_dark ? "dark" : "light",
+    };
+    return cloneElement(host, merged_props, layers, ...Children.toArray(host_children));
+  }
+
+  const root_style: CSSProperties = style ? { ...glass_style, ...style } : glass_style;
+  const body =
+    asBackground || children === undefined ? null : (
+      <div className={cn("liquid-glass__content", contentClassName)}>
+        {tier !== "fallback" ? (
+          <GlassFlatProvider flat>{children}</GlassFlatProvider>
+        ) : (
+          children
+        )}
+      </div>
+    );
+
+  return (
+    <div
+      ref={composeRefs<HTMLDivElement>(root_ref, ref)}
+      data-glass-tier={tier}
+      data-glass-tone={is_dark ? "dark" : "light"}
+      aria-hidden={asBackground ? true : rest["aria-hidden"]}
+      className={cn(
+        "liquid-glass",
+        asBackground && "liquid-glass--bg",
+        className,
+      )}
+      style={root_style}
+      {...rest}
+    >
+      {layers}
       {body}
     </div>
   );

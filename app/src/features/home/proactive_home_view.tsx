@@ -12,14 +12,27 @@ import { useHistoryStore } from "@/features/history/history_store";
 import { enter_history_layer } from "./proactive_layer_nav";
 import { useProactiveLayerStore } from "./proactive_layer_store";
 import { useProactiveHomeStore } from "./proactive_store";
+import { IdleHintPhrase } from "./idle_hint_phrase";
 import { WidgetGrid } from "./widget_grid";
 
 const WELCOME_TEXT = "让我们先聊聊，我来接手你的安排。";
-const IDLE_TEXT = "今天暂时闲下来了呢，或者你告诉我帮你排上。";
 const MATCHED_TITLE = "我帮你整理好了这些事情：";
 
 const CENTERED_TEXT_CLASS =
   "max-w-[560px] text-balance text-center text-[24px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]";
+
+function IdleText() {
+  return (
+    <p className={CENTERED_TEXT_CLASS}>
+      <span className="block">今天暂时闲下来了呢</span>
+      <span className="block">或者</span>
+      <span className="flex items-center justify-center whitespace-nowrap">
+        <IdleHintPhrase />
+        <span>，我帮你排上</span>
+      </span>
+    </p>
+  );
+}
 
 function home_content_key(data: {
   state: string;
@@ -159,7 +172,7 @@ export function ProactiveHomeView() {
             key={content_key}
             className="fade-rise flex flex-1 items-center justify-center px-3 md:px-6"
           >
-            <p className={CENTERED_TEXT_CLASS}>{IDLE_TEXT}</p>
+            <IdleText />
           </div>
         ) : data?.state === "matched" && data.widgets.length > 0 ? (
           <div key={content_key} className="fade-rise flex flex-col">
@@ -172,7 +185,7 @@ export function ProactiveHomeView() {
           </div>
         ) : data?.state === "matched" ? (
           <div className="flex flex-1 items-center justify-center px-3 md:px-6">
-            <p className={CENTERED_TEXT_CLASS}>{IDLE_TEXT}</p>
+            <IdleText />
           </div>
         ) : null}
       </div>

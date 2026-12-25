@@ -168,6 +168,8 @@ export function DialogContent({
   const presentation = resolveDialogPresentation(size, breakpoint);
   const is_modal = presentation === "modal";
   const content_ref = useRef<HTMLDivElement | null>(null);
+  // 玻璃材质即动画宿主本身；底部抽屉拖拽也直接移动整块玻璃，而不是只拖内容。
+  const panel_ref = useRef<HTMLDivElement | null>(null);
 
   useFocusTrap(content_ref, is_open, is_modal);
   useScrollLock(is_open);
@@ -184,6 +186,7 @@ export function DialogContent({
           />
         )}
         <Presence
+          asChild
           open={is_open}
           motion={CONTENT_MOTION[presentation]}
           role="dialog"
@@ -207,7 +210,8 @@ export function DialogContent({
           )}
         >
           <LiquidGlassSurface
-            asBackground
+            ref={panel_ref}
+            asChild
             variant="card"
             requireRefractionInLight={false}
             tintMode="uniform"
@@ -215,13 +219,14 @@ export function DialogContent({
             light_group="modal"
             refraction={refraction}
             blur={blur}
-          />
-          <div ref={content_ref} className="relative z-10 flex min-h-0 flex-1 flex-col" {...props}>
-            {presentation === "sheet" ? (
-              <SheetDragHandle content_ref={content_ref} on_close={() => setOpen(false)} />
-            ) : null}
-            {children}
-          </div>
+          >
+            <div ref={content_ref} className="relative z-10 flex min-h-0 flex-1 flex-col" {...props}>
+              {presentation === "sheet" ? (
+                <SheetDragHandle content_ref={panel_ref} on_close={() => setOpen(false)} />
+              ) : null}
+              {children}
+            </div>
+          </LiquidGlassSurface>
         </Presence>
       </OverlayPortal>
     </DialogPresentationContext.Provider>
@@ -252,19 +257,26 @@ function animateSheetSettle(
     on_done();
     return;
   }
-  element
-    .animate(
-      [
-        { transform: `translate3d(0, ${from}px, 0)` },
-        { transform: `translate3d(0, ${to}px, 0)` },
-      ],
-      {
-        duration: settleDuration(distance, velocity),
-        easing: velocityMatchedEasing((velocity * 200) / Math.max(distance, 1)),
-        fill: "both",
-      },
-    )
-    .finished.then(on_done, () => {});
+  const animation = element.animate(
+    [
+      { transform: `translate3d(0, ${from}px, 0)` },
+      { transform: `translate3d(0, ${to}px, 0)` },
+    ],
+    {
+      duration: settleDuration(distance, velocity),
+      easing: velocityMatchedEasing((velocity * 200) / Math.max(distance, 1)),
+      fill: "both",
+    },
+  );
+  animation.finished.then(
+    () => {
+      // 先写回终点内联样式再取消 fill，避免取消后回到拖动旧位置闪一下。
+      element.style.transform = `translate3d(0, ${to}px, 0)`;
+      animation.cancel();
+      on_done();
+    },
+    () => {},
+  );
 }
 
 function SheetDragHandle({
@@ -275,6 +287,7 @@ function SheetDragHandle({
   on_close: () => void;
 }) {
   const [extent, setExtent] = useState(320);
+  const transition_ref = useRef("");
 
   useDrag({
     enabled: true,
@@ -285,6 +298,8 @@ function SheetDragHandle({
     on_start: () => {
       const element = content_ref.current;
       if (element) {
+        transition_ref.current = element.style.transitionProperty;
+        element.style.transitionProperty = "none";
         setExtent(element.offsetHeight);
       }
     },
@@ -309,6 +324,7 @@ function SheetDragHandle({
           on_close();
         } else {
           element.style.transform = "";
+          element.style.transitionProperty = transition_ref.current;
         }
       });
     },

@@ -4,6 +4,7 @@ import type { ToolApprovalDecision, ToolCallStatus, ToolCallView } from "@/types
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/ui/primitives/button";
 import { Collapse } from "@/ui/primitives/collapse";
+import { MESSAGE_CARD_ROW_CLASS, messageCardClass } from "./message_card_style";
 
 const STATUS_LABEL: Record<ToolCallStatus, string> = {
   running: "执行中",
@@ -81,7 +82,7 @@ export function ToolCallCard({
   }
 
   return (
-    <div className="mt-1 w-full max-w-full scroll-mt-4 rounded-control bg-surface/70 px-3 py-2">
+    <div className={cn(messageCardClass("approval"), "w-full max-w-full scroll-mt-4")}>
       <div className="flex min-w-0 items-center gap-1.5">
         <Wrench size={12} className="shrink-0 text-muted" />
         <span className="min-w-0 flex-1 truncate text-[12.5px] text-fg">{display_name}</span>
@@ -120,7 +121,7 @@ export function ToolCallCard({
       </button>
 
       <Collapse open={is_expanded}>
-        <div className="mt-1 min-w-0 rounded-control bg-hover px-2.5 py-2">
+        <div className={cn(MESSAGE_CARD_ROW_CLASS, "mt-1 min-w-0")}>
           <p className="text-[11px] text-muted">技术详情</p>
           <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-[11.5px]">
             <dt className="text-muted">模型可见名</dt>
@@ -162,7 +163,12 @@ export function ToolCallCard({
       {is_awaiting_approval ? (
         <div className="mt-2 border-t border-line pt-2">
           {approval_summary ?? tool_call.approvalSummary ? (
-            <div className="rounded-control bg-surface px-2.5 py-2 text-[12.5px] leading-relaxed break-words text-fg">
+            <div
+              className={cn(
+                MESSAGE_CARD_ROW_CLASS,
+                "text-[12.5px] leading-relaxed break-words text-fg",
+              )}
+            >
               {approval_summary ?? tool_call.approvalSummary}
             </div>
           ) : null}

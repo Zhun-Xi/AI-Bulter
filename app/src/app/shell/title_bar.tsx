@@ -188,27 +188,28 @@ export function TitleBar({ sidebar_open, on_toggle_sidebar }: TitleBarProps) {
 
         {is_desktop ? (
           <div className="flex h-full shrink-0 items-center pr-3">
-            <div className="relative flex items-center gap-1 rounded-pill p-1 transition-shadow duration-[var(--duration-instant)] fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]">
-              <LiquidGlassSurface
-                asBackground
-                variant="capsule"
-                requireRefractionInLight={false}
-                tintMode="subtle"
-                tintAlpha={0.52}
-              />
-              <TitleBarButton label="最小化" onClick={handleMinimize}>
-                <Minus size={17} />
-              </TitleBarButton>
-              <TitleBarButton
-                label={is_maximized ? "还原" : "最大化"}
-                onClick={handleToggleMaximize}
-              >
-                {is_maximized ? <Minimize size={17} /> : <Maximize size={17} />}
-              </TitleBarButton>
-              <TitleBarButton label="关闭" tone="danger" onClick={handleClose}>
-                <X size={17} />
-              </TitleBarButton>
-            </div>
+            <LiquidGlassSurface
+              asChild
+              variant="capsule"
+              requireRefractionInLight={false}
+              tintMode="subtle"
+              tintAlpha={0.52}
+            >
+              <div className="relative flex items-center gap-1 rounded-pill p-1 transition-shadow duration-[var(--duration-instant)] fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]">
+                <TitleBarButton label="最小化" onClick={handleMinimize}>
+                  <Minus size={17} />
+                </TitleBarButton>
+                <TitleBarButton
+                  label={is_maximized ? "还原" : "最大化"}
+                  onClick={handleToggleMaximize}
+                >
+                  {is_maximized ? <Minimize size={17} /> : <Maximize size={17} />}
+                </TitleBarButton>
+                <TitleBarButton label="关闭" tone="danger" onClick={handleClose}>
+                  <X size={17} />
+                </TitleBarButton>
+              </div>
+            </LiquidGlassSurface>
           </div>
         ) : null}
       </div>

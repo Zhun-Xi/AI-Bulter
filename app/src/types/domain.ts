@@ -80,6 +80,8 @@ export interface ConversationAttachment {
   kind?: AttachmentKind;
   /** 图片/视频的 MIME；文档为 null。 */
   mimeType?: string | null;
+  /** 浏览器预览的图片 data URL；桌面端由 sourcePath 经 asset protocol 解析。 */
+  previewUrl?: string | null;
   /** 文档内嵌图片；纯文本与媒体附件为空。 */
   images?: ConversationAttachmentImage[];
 }
@@ -100,6 +102,8 @@ export interface UploadedDocument {
   mimeType?: string | null;
   /** 图片/视频的 base64 载荷；不落库，仅随本次请求发送。 */
   dataBase64?: string | null;
+  /** 浏览器预览时直接可用的图片 data URL。 */
+  previewUrl?: string | null;
   /** 文档内嵌图片；纯文本与媒体附件为空。 */
   images?: ConversationAttachmentImage[];
 }

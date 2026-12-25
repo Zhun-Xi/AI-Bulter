@@ -8,6 +8,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { get_message_flight_snapshot } from "@/features/chat/message_flight";
+import {
+  animate_scroll_to_bottom,
+  type SmoothScrollHandle,
+} from "@/features/chat/smooth_scroll";
 
 const OVERSCAN_ITEMS = 4;
 const LOAD_OLDER_THRESHOLD_PX = 400;
@@ -187,6 +192,9 @@ export function HistoryVirtualList<T extends { key: string }>({
   const scroll_frame_ref = useRef(0);
   const settle_frame_ref = useRef(0);
   const wrapper_ref = useRef<HTMLDivElement | null>(null);
+  const smooth_scroll_ref = useRef<SmoothScrollHandle | null>(null);
+  const smooth_bottom_pending_ref = useRef(false);
+  const last_settled_target_ref = useRef<string | null>(null);
   const last_nonce_ref = useRef(scroll_to_bottom_nonce);
   const last_reported_key_ref = useRef<string | null>(null);
   const mounted_ref = useRef(true);
@@ -638,6 +646,7 @@ export function HistoryVirtualList<T extends { key: string }>({
       near_bottom_ref.current = true;
       force_bottom_ref.current = false;
       pending_bottom_pin_ref.current = true;
+      smooth_bottom_pending_ref.current = false;
       pending_scroll_delta_ref.current = 0;
       sync_layout_passes_ref.current = 0;
       reveal_retries_ref.current = 0;
@@ -661,6 +670,7 @@ export function HistoryVirtualList<T extends { key: string }>({
     if (!revealed_ref.current) {
       committed_layout_ref.current = layout;
       pending_bottom_pin_ref.current = false;
+      smooth_bottom_pending_ref.current = false;
       pending_scroll_delta_ref.current = 0;
 
       if (sync_layout_passes_ref.current < MAX_SYNC_LAYOUT_PASSES) {
@@ -694,17 +704,51 @@ export function HistoryVirtualList<T extends { key: string }>({
     }
 
     // 3. 已揭示态：先消费本次 DOM 提交对应的滚动位置修正（此时 scrollHeight 与各行 top 均已最新）。
+    const is_smooth_scrolling = smooth_scroll_ref.current !== null;
     if (
       force_bottom_ref.current ||
       pending_bottom_pin_ref.current ||
-      (keys_changed && near_bottom_ref.current)
+      (keys_changed && (near_bottom_ref.current || is_smooth_scrolling))
     ) {
       force_bottom_ref.current = false;
       pending_bottom_pin_ref.current = false;
       pending_scroll_delta_ref.current = 0;
       committed_layout_ref.current = layout;
-      set_scroll_top_programmatic(scroll_el, scroll_el.scrollHeight);
-      near_bottom_ref.current = true;
+      // 发送消息后的贴底：与消息飞行同步平滑滚动 1s，而不是瞬间跳到底部；
+      // 流式增长等后续贴底仍直接落底，不重复触发平滑滚动。
+      const flight = get_message_flight_snapshot();
+      const target_id = flight?.target_node_id ?? null;
+      const is_send_pin = Boolean(
+        target_id && items_ref.current.some((item) => item.key === target_id),
+      );
+      if (is_smooth_scrolling && is_send_pin && target_id !== null) {
+        // 平滑滚动已在进行：新节点稍后挂载并认领时只登记目标，不重启动画。
+        last_settled_target_ref.current = target_id;
+      }
+      const should_start_smooth =
+        !is_smooth_scrolling &&
+        (smooth_bottom_pending_ref.current ||
+          (is_send_pin && target_id !== null && last_settled_target_ref.current !== target_id));
+      if (should_start_smooth) {
+        smooth_bottom_pending_ref.current = false;
+        if (target_id !== null) {
+          last_settled_target_ref.current = target_id;
+        }
+        smooth_scroll_ref.current?.cancel();
+        smooth_scroll_ref.current = animate_scroll_to_bottom(scroll_el, {
+          on_finish: () => {
+            smooth_scroll_ref.current = null;
+          },
+          on_cancel: () => {
+            smooth_scroll_ref.current = null;
+          },
+        });
+        near_bottom_ref.current = true;
+      } else if (!is_smooth_scrolling) {
+        smooth_bottom_pending_ref.current = false;
+        set_scroll_top_programmatic(scroll_el, scroll_el.scrollHeight);
+        near_bottom_ref.current = true;
+      }
     } else if (keys_changed && previous_committed) {
       // 顶部加载更早页 / 删除导致项集合变化：基于此刻实时 scrollTop 与上一份已提交布局恢复锚点。
       const pending_delta = pending_scroll_delta_ref.current;
@@ -792,6 +836,7 @@ export function HistoryVirtualList<T extends { key: string }>({
     last_nonce_ref.current = scroll_to_bottom_nonce;
     force_bottom_ref.current = true;
     pending_bottom_pin_ref.current = true;
+    smooth_bottom_pending_ref.current = true;
     near_bottom_ref.current = true;
     if (has_positioned_ref.current) {
       setLayoutTick((tick) => tick + 1);
@@ -837,6 +882,8 @@ export function HistoryVirtualList<T extends { key: string }>({
         window.cancelAnimationFrame(scroll_frame_ref.current);
         scroll_frame_ref.current = 0;
       }
+      smooth_scroll_ref.current?.cancel();
+      smooth_scroll_ref.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

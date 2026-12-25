@@ -5,7 +5,9 @@ import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
 import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { ChatColumnWidthProvider, type ChatColumnWidthStore } from "./animated_bubble";
+import { get_message_flight_snapshot } from "./message_flight";
 import { MessageItem } from "./message_item";
+import { animate_scroll_to_bottom, type SmoothScrollHandle } from "./smooth_scroll";
 import type { ChatModelSelection } from "./model_selector";
 import { ProcessDrawer, type ProcessRoundArchive } from "./process_drawer";
 import { ScrollToBottomButton, useScrollToBottom } from "./scroll_to_bottom_button";
@@ -35,6 +37,7 @@ function resolveFinalSummaryItem(node: ConversationNode): SummaryItem | null {
  */
 export function MessageList({ model_selection, top_offset = true }: MessageListProps) {
   const nodes = useChatStore((state) => state.nodes);
+  const conversation_id = useChatStore((state) => state.conversation_id);
   const active_node_id = useChatStore((state) => state.active_node_id);
   const assistant_node_id = useChatStore((state) => state.assistant_node_id);
   const is_loading = useChatStore((state) => state.is_loading);
@@ -193,6 +196,8 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
 
   const container_ref = useRef<HTMLDivElement | null>(null);
   const content_ref = useRef<HTMLDivElement | null>(null);
+  const smooth_scroll_ref = useRef<SmoothScrollHandle | null>(null);
+  const is_smooth_scrolling_ref = useRef(false);
   const is_near_bottom_ref = useRef(true);
   const previous_active_id_ref = useRef<string | null>(null);
   const previous_pending_approval_id_ref = useRef<string | null>(null);
@@ -202,6 +207,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     scroll_ref: container_ref,
     content_ref,
     enabled: !is_initial_loading && active_path.length > 0,
+    is_suppressed_ref: is_smooth_scrolling_ref,
     on_scroll_start: () => {
       is_near_bottom_ref.current = true;
     },
@@ -215,17 +221,75 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     const is_active_changed = previous_active_id_ref.current !== active_node_id;
     previous_active_id_ref.current = active_node_id;
     if (is_active_changed) {
-      container.scrollTop = container.scrollHeight;
+      smooth_scroll_ref.current?.cancel();
+      smooth_scroll_ref.current = null;
+      is_smooth_scrolling_ref.current = false;
+      // 发送消息后的贴底：与消息飞行同步平滑滚动 1s，而不是瞬间跳到底部；
+      // 切换会话/分支等其它 active 变化仍直接落底。
+      const flight = get_message_flight_snapshot();
+      const last_user = [...active_path].reverse().find((node) => node.role === "user");
+      const is_send_scroll = Boolean(
+        flight && last_user && flight.target_node_id === last_user.id,
+      );
+      if (is_send_scroll) {
+        is_smooth_scrolling_ref.current = true;
+        smooth_scroll_ref.current = animate_scroll_to_bottom(container, {
+          on_finish: () => {
+            smooth_scroll_ref.current = null;
+            is_smooth_scrolling_ref.current = false;
+            scroll_bottom.sync();
+          },
+          on_cancel: () => {
+            smooth_scroll_ref.current = null;
+            is_smooth_scrolling_ref.current = false;
+            scroll_bottom.sync();
+          },
+        });
+      } else {
+        container.scrollTop = container.scrollHeight;
+      }
       is_near_bottom_ref.current = true;
       scroll_bottom.sync();
       return;
     }
-    if (is_near_bottom_ref.current && !scroll_bottom.is_auto_scrolling_ref.current) {
+    if (
+      is_near_bottom_ref.current &&
+      !scroll_bottom.is_auto_scrolling_ref.current &&
+      !is_smooth_scrolling_ref.current
+    ) {
       container.scrollTop = container.scrollHeight;
       is_near_bottom_ref.current = true;
     }
     scroll_bottom.sync();
   }, [active_node_id, active_path.length, last_blocks_fingerprint, scroll_bottom.sync]);
+
+  // 用户滚轮/触摸打断平滑贴底：立即交还滚动控制。
+  useEffect(() => {
+    const container = container_ref.current;
+    if (!container) {
+      return;
+    }
+    const interrupt = (): void => {
+      if (smooth_scroll_ref.current) {
+        smooth_scroll_ref.current.cancel();
+      }
+    };
+    container.addEventListener("wheel", interrupt, { passive: true });
+    container.addEventListener("touchstart", interrupt, { passive: true });
+    return () => {
+      container.removeEventListener("wheel", interrupt);
+      container.removeEventListener("touchstart", interrupt);
+    };
+  }, []);
+
+  useEffect(
+    () => () => {
+      smooth_scroll_ref.current?.cancel();
+      smooth_scroll_ref.current = null;
+      is_smooth_scrolling_ref.current = false;
+    },
+    [],
+  );
 
   const pending_approval_id = pending_approval?.toolCallId ?? null;
 
@@ -277,6 +341,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
         !pending_approval_id &&
         is_near_bottom_ref.current &&
         !scroll_bottom.is_auto_scrolling_ref.current &&
+        !is_smooth_scrolling_ref.current &&
         scroll_raf === null
       ) {
         scroll_raf = window.requestAnimationFrame(() => {
@@ -285,6 +350,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
           if (
             is_near_bottom_ref.current &&
             !scroll_bottom.is_auto_scrolling_ref.current &&
+            !is_smooth_scrolling_ref.current &&
             next_scroll_height > last_scroll_height
           ) {
             container.scrollTop = next_scroll_height;
@@ -352,6 +418,10 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
       return;
     }
     if (scroll_bottom.is_auto_scrolling_ref.current) {
+      return;
+    }
+    if (is_smooth_scrolling_ref.current) {
+      is_near_bottom_ref.current = true;
       return;
     }
     const distance =
@@ -447,6 +517,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
                   on_resolve_approval={resolveToolApproval}
                   open_actions_node_id={open_actions_node_id}
                   on_actions_open_change={setOpenActionsNodeId}
+                  conversation_id={conversation_id}
                   on_view_process={
                     node.role === "assistant" ? () => setDrawerRoundId(node.id) : undefined
                   }

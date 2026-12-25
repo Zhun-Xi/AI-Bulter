@@ -90,29 +90,34 @@ export const SettingsOverlay = memo(function SettingsOverlay({
         className="fixed left-0 top-[var(--app-top)] z-40 h-[var(--app-height)] w-full bg-[#101828]/28"
         onClick={on_close}
       />
+      {/*
+       * asChild 会把这里的 className 合并到玻璃宿主 div 上：
+       * 只放定位 / 尺寸 / 圆角等外壳样式，不要放 flex / flex-col 等布局方向类，
+       * 否则会覆盖宿主自身的 `flex`（左右两栏），导致侧栏与内容上下堆叠。
+       */}
       <Presence
+        asChild
         open={is_open}
         motion={PANEL_MOTION}
         role="dialog"
         aria-modal
         aria-label="设置"
-        className="fixed left-1/2 top-[calc(var(--app-top)+var(--app-height)/2)] z-40 h-[min(700px,calc(var(--app-height)-64px))] w-[min(960px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2"
+        className="fixed left-1/2 top-[calc(var(--app-top)+var(--app-height)/2)] z-40 h-[min(700px,calc(var(--app-height)-64px))] w-[min(960px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[30px] shadow-float outline-none"
       >
-        <div
-          ref={panel_ref}
-          tabIndex={-1}
-          className="relative flex h-full min-h-0 overflow-hidden rounded-[30px] shadow-float outline-none"
+        <LiquidGlassSurface
+          asChild
+          variant="card"
+          requireRefractionInLight={false}
+          tintMode="uniform"
+          tintAlpha={0.78}
+          light_group="modal"
         >
-          <LiquidGlassSurface
-            asBackground
-            variant="card"
-            requireRefractionInLight={false}
-            tintMode="uniform"
-            tintAlpha={0.78}
-            light_group="modal"
-          />
-          <SettingsEmbeddedContext.Provider value>
-            <div className="relative z-10 flex h-full min-h-0 w-full">
+          <div
+            ref={panel_ref}
+            tabIndex={-1}
+            className="relative z-10 flex h-full min-h-0 w-full"
+          >
+            <SettingsEmbeddedContext.Provider value>
               <aside className="flex w-[216px] shrink-0 flex-col bg-glass-rail px-3 pb-4 pt-4">
                 <div className="mb-2 flex items-center justify-between px-1.5">
                   <span className="text-[12.5px] font-semibold tracking-[0.01em] text-fg-soft">
@@ -142,9 +147,9 @@ export const SettingsOverlay = memo(function SettingsOverlay({
               >
                 <SettingsRouteContent />
               </div>
-            </div>
-          </SettingsEmbeddedContext.Provider>
-        </div>
+            </SettingsEmbeddedContext.Provider>
+          </div>
+        </LiquidGlassSurface>
       </Presence>
     </OverlayPortal>
   );
