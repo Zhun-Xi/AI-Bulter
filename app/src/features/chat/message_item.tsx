@@ -38,6 +38,15 @@ export interface MessageItemProps {
   /** 当前展开「…」菜单的消息 id；同一时刻只允许一条。 */
   open_actions_node_id: string | null;
   on_actions_open_change: (node_id: string | null) => void;
+  /** 历史列表等非当前 chat_store 会话的节点集合与动作覆盖。 */
+  nodes?: ConversationNode[];
+  on_edit?: (node_id: string, content: string) => Promise<boolean>;
+  on_delete?: (node_id: string) => Promise<boolean>;
+  on_regenerate?: (
+    assistant_node_id: string,
+    model_selection: ChatModelSelection,
+  ) => Promise<void> | void;
+  on_activate?: (node_id: string) => Promise<boolean> | void;
 }
 
 /**
@@ -60,6 +69,11 @@ export function MessageItem({
   persistent_summary_bar = null,
   open_actions_node_id,
   on_actions_open_change,
+  nodes,
+  on_edit,
+  on_delete,
+  on_regenerate,
+  on_activate,
 }: MessageItemProps) {
   const is_user = node.role === "user";
   const is_assistant = node.role === "assistant";
@@ -292,7 +306,12 @@ export function MessageItem({
                 {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
                 {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
                 {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
-                <BranchSwitcher node_id={node.id} disabled={is_generating} />
+                <BranchSwitcher
+                  node_id={node.id}
+                  disabled={is_generating}
+                  nodes={nodes}
+                  on_activate={on_activate}
+                />
               </div>
             </div>
           ) : (
@@ -308,7 +327,12 @@ export function MessageItem({
               {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
               {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
               {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
-              <BranchSwitcher node_id={node.id} disabled={is_generating} />
+              <BranchSwitcher
+                node_id={node.id}
+                disabled={is_generating}
+                nodes={nodes}
+                on_activate={on_activate}
+              />
             </div>
           )
         ) : null}
@@ -321,6 +345,10 @@ export function MessageItem({
           is_generating={is_generating}
           model_selection={model_selection}
           on_view_process={is_assistant ? on_view_process : undefined}
+          nodes={nodes}
+          on_edit={on_edit}
+          on_delete={on_delete}
+          on_regenerate={on_regenerate}
         />
       </div>
     </div>

@@ -54,6 +54,7 @@ import { EmptyState } from "@/ui/primitives/feedback";
 import { MarqueeText } from "@/ui/primitives/marquee_text";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/primitives/menu";
 import { SegmentedControl } from "@/ui/primitives/segmented_control";
+import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { GroupLabel, Surface } from "@/ui/primitives/surface";
 import { Switch } from "@/ui/primitives/switch";
 import {
@@ -124,9 +125,9 @@ function ModelSettingsLayout({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
+      <ElasticScrollView
         data-page-content=""
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]"
+        className="min-h-0 flex-1 px-4 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]"
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5">
           {is_narrow && description ? (
@@ -134,7 +135,7 @@ function ModelSettingsLayout({
           ) : null}
           {children}
         </div>
-      </div>
+      </ElasticScrollView>
     </div>
   );
 }

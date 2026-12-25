@@ -2,11 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent } from "r
 import {
   ArrowUp,
   FileText,
-  History,
-  Lightbulb,
-  ListTodo,
   Loader2,
-  PenLine,
   Plus,
   Square,
   X,
@@ -52,19 +48,6 @@ const COLLAPSED_TEXTAREA_CLIP_RIGHT = 88;
 /** 窄屏展开态文本域上移量（px）：底栏高度 44 + 行间距 2 = 46。 */
 const EXPANDED_TEXTAREA_OFFSET_Y = -(STACKED_TEXTAREA_MIN_HEIGHT + STACKED_ROW_GAP);
 
-interface ComposerSuggestion {
-  label: string;
-  prompt: string;
-  icon: typeof PenLine;
-}
-
-const SUGGESTIONS: ComposerSuggestion[] = [
-  { label: "记一件事", prompt: "帮我记一下：", icon: PenLine },
-  { label: "整理今天的待办", prompt: "帮我整理今天要做的事：", icon: ListTodo },
-  { label: "回顾上周", prompt: "回顾一下上周发生过什么", icon: History },
-  { label: "给我一些思路", prompt: "关于这件事给我一些思路：", icon: Lightbulb },
-];
-
 export interface ChatComposerProps {
   is_generating: boolean;
   /** 返回 `false` 表示发送失败，此时会把内容与附件回填。 */
@@ -77,7 +60,6 @@ export interface ChatComposerProps {
   selection: ChatModelSelection;
   on_selection_change: (selection: ChatModelSelection) => void;
   on_manage_configs: () => void;
-  show_suggestions?: boolean;
   /** 受控草稿；不传时使用组件内部状态。 */
   draft_text?: string;
   on_draft_change?: (text: string) => void;
@@ -99,7 +81,6 @@ export function ChatComposer({
   selection,
   on_selection_change,
   on_manage_configs,
-  show_suggestions = false,
   draft_text,
   on_draft_change,
 }: ChatComposerProps) {
@@ -472,11 +453,6 @@ export function ChatComposer({
     }
   }
 
-  function applySuggestion(prompt: string): void {
-    updateDraft(prompt);
-    textarea_ref.current?.focus();
-  }
-
   return (
     <div className="relative flex w-full flex-col gap-1.5">
       {is_dragging ? (
@@ -708,32 +684,6 @@ export function ChatComposer({
           </button>
         )}
       </div>
-
-      {show_suggestions ? (
-        /*
-         * 手机用两列网格：四个快捷项排成整齐的 2×2，比自由换行（3+1）稳定。
-         * 手机上整组排到输入胶囊上方（order-first），输入贴着底栏，拇指不挪手就能够到。
-         */
-        <div className="grid grid-cols-2 gap-2 max-md:order-first max-md:mb-1 md:flex md:flex-wrap md:items-center md:justify-center">
-          {SUGGESTIONS.map((suggestion) => {
-            const Icon = suggestion.icon;
-            return (
-              <button
-                key={suggestion.label}
-                type="button"
-                onClick={() => applySuggestion(suggestion.prompt)}
-                className={cn(
-                  "inline-flex touch:h-11 items-center justify-center gap-1.5 rounded-pill bg-surface/80 px-3.5 py-2",
-                  "text-[13px] text-fg transition-colors hover:bg-surface",
-                )}
-              >
-                <Icon size={13} className="shrink-0 text-muted" />
-                <span className="truncate">{suggestion.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
 
       <AttachmentSheet
         open={is_sheet_open}

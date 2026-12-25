@@ -44,6 +44,7 @@ export function SummaryBar({
   const reduced_motion = prefersReducedMotion();
   const [exiting, setExiting] = useState<{ item: SummaryItem; key: number } | null>(null);
   const [text_width_px, setTextWidthPx] = useState<number | null>(null);
+  const [chevron_ready, setChevronReady] = useState(false);
 
   const track_ref = useRef<HTMLDivElement | null>(null);
   const measure_ref = useRef<HTMLSpanElement | null>(null);
@@ -92,6 +93,9 @@ export function SummaryBar({
       if (!measure_el || !track_el) {
         return;
       }
+      if (track_el.clientWidth <= 0) {
+        return;
+      }
       const natural_width = Math.ceil(measure_el.getBoundingClientRect().width);
       // 预留右侧 `>` 与间距宽度，避免箭头溢出容器。
       const available_width = Math.max(48, Math.floor(track_el.clientWidth - 24));
@@ -106,6 +110,18 @@ export function SummaryBar({
     observer.observe(track_el);
     return () => observer.disconnect();
   }, [current.text, transition_key]);
+
+  // 首次测出真实位置并完成首帧落位后，再开启 `>` 的位移过渡，
+  // 避免首帧挂载时因 getBoundingClientRect 强制同步样式计算而从 left: 0 滑到目标位置。
+  useEffect(() => {
+    if (text_width_px === null || chevron_ready) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      setChevronReady(true);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [text_width_px, chevron_ready]);
 
   return (
     <div
@@ -216,7 +232,9 @@ export function SummaryBar({
               opacity: text_width_px !== null ? 1 : 0,
               transition: reduced_motion
                 ? "none"
-                : `transform ${TRANSITION_DURATION_MS}ms ease-in-out, opacity 160ms ease, color 180ms ease`,
+                : chevron_ready
+                  ? `transform ${TRANSITION_DURATION_MS}ms ease-in-out, color 180ms ease`
+                  : "color 180ms ease",
             }}
           >
             <ChevronRight size={14} />

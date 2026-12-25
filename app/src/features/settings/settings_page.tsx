@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { ChevronLeft } from "lucide-react";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { GroupCard, GroupLabel, SettingRow } from "@/ui/primitives/surface";
+import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import {
   CONNECTOR_SETTINGS_ENTRIES,
   GENERAL_SETTINGS_ENTRIES,
@@ -43,9 +44,9 @@ export function SettingsPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
+      <ElasticScrollView
         data-page-content=""
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:py-6"
+        className="min-h-0 flex-1 px-4 pb-6 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:py-6"
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5">
           <section className="flex flex-col gap-2">
@@ -76,7 +77,7 @@ export function SettingsPage() {
             </GroupCard>
           </section>
         </div>
-      </div>
+      </ElasticScrollView>
     </div>
   );
 }
@@ -120,9 +121,9 @@ export function SettingsDetailLayout({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
+      <ElasticScrollView
         data-page-content=""
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]"
+        className="min-h-0 flex-1 px-4 pb-6 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]"
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
           {is_narrow && description ? (
@@ -130,7 +131,7 @@ export function SettingsDetailLayout({
           ) : null}
           {children}
         </div>
-      </div>
+      </ElasticScrollView>
     </div>
   );
 }

@@ -5,8 +5,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::error::{AppError, AppResult};
 use crate::store::models::{
-    ConversationNode, ConversationSnapshot, ConversationSummary, MessageBlock, NodeStatus,
-    SummaryItem, shorten_preview,
+    ChatRole, ConversationNode, ConversationSnapshot, ConversationSummary, MessageBlock,
+    NodeStatus, SummaryItem, shorten_preview,
 };
 
 use super::{DEFAULT_CONVERSATION_TITLE, TEMP_ID_PREFIX, now_millis};
@@ -116,6 +116,20 @@ impl TempSessionStore {
     pub fn contains_session(&self, conversation_id: &str) -> bool {
         self.lock()
             .map(|sessions| sessions.contains_key(conversation_id))
+            .unwrap_or(false)
+    }
+
+    /// 内存临时会话中是否存在用户节点（供「是否为新用户」判定；草稿不算）。
+    pub fn has_any_user_node(&self) -> bool {
+        self.lock()
+            .map(|sessions| {
+                sessions.values().any(|session| {
+                    session
+                        .nodes
+                        .iter()
+                        .any(|node| node.role == ChatRole::User)
+                })
+            })
             .unwrap_or(false)
     }
 

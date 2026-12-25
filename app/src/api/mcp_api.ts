@@ -1,34 +1,67 @@
-import { invokeCommand } from "@/api/transport";
+import {
+  deletePlugin,
+  listPlugins,
+  saveMcpPlugin,
+  setPluginEnabled,
+  testPlugin,
+} from "@/api/plugin_api";
 import type {
   McpServerInput,
   McpServerTestResult,
   McpServerView,
+  McpTransport,
+  PluginView,
 } from "@/types/domain";
 
-export function listMcpServers(): Promise<McpServerView[]> {
-  return invokeCommand<McpServerView[]>("list_mcp_servers");
+/**
+ * 兼容层：旧 MCP 页面与记忆模块仍通过这里调用；
+ * 底层统一走插件命令与 plugins 状态，不再维护第二套存储。
+ */
+function toMcpServerView(view: PluginView): McpServerView {
+  const transport: McpTransport =
+    view.source === "builtin"
+      ? { kind: "builtin", provider: view.builtinProvider ?? "" }
+      : (view.mcpTransport ?? { kind: "stdio", command: "", args: [], env: [] });
+  return {
+    id: view.id,
+    name: view.name,
+    transport,
+    enabled: view.enabled,
+    isBuiltin: view.source === "builtin",
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
+  };
 }
 
-export function saveMcpServer(input: McpServerInput): Promise<McpServerView> {
-  return invokeCommand<McpServerView>("save_mcp_server", { input });
+export async function listMcpServers(): Promise<McpServerView[]> {
+  const plugins = await listPlugins();
+  return plugins
+    .filter((view) => view.source === "mcp" || view.builtinProvider !== null)
+    .map(toMcpServerView);
 }
 
-export function deleteMcpServer(server_id: string): Promise<void> {
-  return invokeCommand<void>("delete_mcp_server", { serverId: server_id });
+export async function saveMcpServer(input: McpServerInput): Promise<McpServerView> {
+  const view = await saveMcpPlugin({
+    id: input.id ?? null,
+    name: input.name,
+    transport: input.transport,
+    enabled: input.enabled ?? null,
+  });
+  return toMcpServerView(view);
 }
 
-export function setMcpServerEnabled(
+export async function deleteMcpServer(server_id: string): Promise<void> {
+  return deletePlugin(server_id);
+}
+
+export async function setMcpServerEnabled(
   server_id: string,
   enabled: boolean,
 ): Promise<McpServerView> {
-  return invokeCommand<McpServerView>("set_mcp_server_enabled", {
-    serverId: server_id,
-    enabled,
-  });
+  const view = await setPluginEnabled(server_id, enabled);
+  return toMcpServerView(view);
 }
 
-export function testMcpServer(server_id: string): Promise<McpServerTestResult> {
-  return invokeCommand<McpServerTestResult>("test_mcp_server", {
-    serverId: server_id,
-  });
+export async function testMcpServer(server_id: string): Promise<McpServerTestResult> {
+  return testPlugin(server_id);
 }

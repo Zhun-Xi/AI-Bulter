@@ -39,6 +39,12 @@ export function usePageContentEnter(): void {
     if (previous_path === null || previous_path === pathname) {
       return;
     }
+    // 主动服务首页 ↔ 全部历史由 ProactiveChatShell 做主内容层滑动过渡，
+    // 这里跳过以免与层动效叠加成双重动画。
+    const is_home = (path: string) => path === "/chat" || path === "/chat/history";
+    if (is_home(previous_path) && is_home(pathname)) {
+      return;
+    }
     if (prefersReducedMotion()) {
       return;
     }

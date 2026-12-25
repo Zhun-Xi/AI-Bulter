@@ -9,7 +9,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import type { MemoryEmbeddingStatus } from "@/types/domain";
-import { setMcpServerEnabled } from "@/api/mcp_api";
+import { setPluginEnabled } from "@/api/plugin_api";
 import { useAppStore } from "@/stores/app_store";
 import { useMemoryEmbeddingStore } from "@/stores/memory_embedding_store";
 import { Button } from "@/ui/primitives/button";
@@ -149,7 +149,7 @@ export function useEmbeddingDownloadPrompt(): EmbeddingPromptState {
         markPromptDismissed();
       }
       try {
-        await setMcpServerEnabled(BUILTIN_MEMORY_SERVER_ID, false);
+        await setPluginEnabled(BUILTIN_MEMORY_SERVER_ID, false);
         setMemoryEnabled(false);
         pushToast("已暂闭记忆功能；可随时在「设置 → 模型配置」配置记忆模型");
       } catch (error) {
@@ -367,7 +367,7 @@ export function EmbeddingEnablePrompt({
       description={
         is_already_enabled
           ? "记忆功能当前已开启，接下来 AI 就能在对话中检索、新增、更新记忆。"
-          : "启用后 AI 可以在对话中检索、新增、更新记忆。随时可在「设置 → MCP」或模型配置中调整。"
+          : "启用后 AI 可以在对话中检索、新增、更新记忆。随时可在「设置 → 插件」或模型配置中调整。"
       }
       actions={
         is_already_enabled

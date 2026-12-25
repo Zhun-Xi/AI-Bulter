@@ -81,13 +81,24 @@ pub fn list_occurrences(
     range_end: i64,
     kind: Option<ScheduleKind>,
 ) -> AppResult<Vec<ScheduleOccurrence>> {
+    list_occurrences_at(db, range_start, range_end, kind, now_millis())
+}
+
+/// 同 `list_occurrences`，但由调用方注入统一 `now`（用于主动服务数据提供者与固定时间测试，
+/// 保证「已逾期」派生与事件窗口使用同一个时间种子）。
+pub fn list_occurrences_at(
+    db: &Database,
+    range_start: i64,
+    range_end: i64,
+    kind: Option<ScheduleKind>,
+    now: i64,
+) -> AppResult<Vec<ScheduleOccurrence>> {
     if range_end < range_start {
         return Err(AppError::InvalidInput("查询窗口结束必须不早于起点".into()));
     }
     if range_end - range_start > MAX_RANGE_SPAN_MS {
         return Err(AppError::InvalidInput("查询窗口不能超过 366 天".into()));
     }
-    let now = now_millis();
     let records = list_schedules(db, kind, None)?;
     let mut occurrences = Vec::new();
     for record in &records {

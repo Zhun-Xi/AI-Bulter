@@ -533,7 +533,7 @@ async fn drive_agent_with_process(
     let memory_enabled = registry
         .all_definitions()
         .iter()
-        .any(|definition| definition.server_id == crate::memory::BUILTIN_MEMORY_SERVER_ID);
+        .any(|definition| crate::memory::is_builtin_memory_server_id(&definition.server_id));
     let recall_block = load_recall_block(state, &memory_context).await;
     // 媒体能力在一次运行内不变：先算好，避免每轮装配都查库。
     let media_capability = if model.allows_image {
@@ -1552,47 +1552,16 @@ async fn run_tool_stage(
             finished_at: None,
         };
 
-        // 内置 UI 交互工具（show_cards / send_message_to_user）始终进程内自动放行，不触发审批。
-        if ui_tools::is_ui_tool(&server_id) {
-            let result = match ui_tools::execute_ui_tool(&tool_name, &stripped_arguments, now_millis())
-            {
-                Ok((reply, block)) => {
-                    if let MessageBlock::Text { ref content, .. } = block
-                        && let Some(detail) = summary_item.detail.as_mut()
-                    {
-                        detail.main_content = Some(content.clone());
-                    }
-                    blocks.push(block.clone());
-                    sink.emit(ChatStreamEvent::BlockAdded { block });
-                    ToolCallResult::success(reply)
-                }
-                Err(message) => ToolCallResult::failure(message),
-            };
-            view.finished_at = Some(now_millis());
-            if result.is_error {
-                view.status = ToolCallStatus::Error;
-                view.error_message = Some(result.content.clone());
-            } else {
-                view.status = ToolCallStatus::Success;
-                view.result_preview = Some(result.content.clone());
-            }
-            update_tool_summary_item(&mut summary_item, &view, process_items, sink);
-            sink.emit(ChatStreamEvent::ToolCallFinished {
-                tool_call_id: call.id.clone(),
-                status: view.status,
-                result_preview: view.result_preview.clone(),
-                error_message: view.error_message.clone(),
-            });
-            push_tool_message(messages, protocol_messages, call, result.content);
-            tool_views.push(view);
-            continue;
-        }
-
+        // 内置交互类工具由插件声明自动放行，不触发审批；统一走下面的执行器返回消息块。
+        let auto_approve = state.plugins.is_tool_auto_approved(&server_id, &tool_name);
         // delete_memory / delete_schedule 忽略长期 allow 规则，强制逐次审批；
         // 始终允许在内部按本次允许处理。
-        let force_approval = memory::is_force_approval_tool(&server_id, &tool_name)
-            || schedule::is_force_approval_tool(&server_id, &tool_name);
-        let policy = if force_approval {
+        let force_approval = !auto_approve
+            && (memory::is_force_approval_tool(&server_id, &tool_name)
+                || schedule::is_force_approval_tool(&server_id, &tool_name));
+        let policy = if auto_approve {
+            Some("allow".to_string())
+        } else if force_approval {
             None
         } else {
             read_approval_policy(state, &call.name)
@@ -1659,7 +1628,7 @@ async fn run_tool_stage(
             );
         }
 
-        let result = match decision {
+        let mut result = match decision {
             ToolApprovalDecision::Deny => {
                 view.status = ToolCallStatus::Denied;
                 // 拒绝原因写进 error_message，卡片不必再靠状态推断。
@@ -1695,6 +1664,17 @@ async fn run_tool_stage(
                 }
             }
         };
+
+        // 内部工具（如系统交互插件）可携带消息块：统一在此落为 MessageBlock 并广播事件。
+        for block in std::mem::take(&mut result.blocks) {
+            if let MessageBlock::Text { content, .. } = &block
+                && let Some(detail) = summary_item.detail.as_mut()
+            {
+                detail.main_content = Some(content.clone());
+            }
+            blocks.push(block.clone());
+            sink.emit(ChatStreamEvent::BlockAdded { block });
+        }
 
         view.finished_at = Some(now_millis());
         if decision != ToolApprovalDecision::Deny {
@@ -1910,7 +1890,9 @@ mod tests {
     use crate::store::db::Database;
     use crate::store::migration;
     use crate::store::models::NodeOrigin;
-    use crate::store::{conversation_store, mcp_store, node_store};
+    use crate::plugin::PluginHost;
+    use crate::store::plugin_store;
+    use crate::store::{conversation_store, node_store};
     use crate::tools::definitions::{build_builtin_echo_definition, ToolDefinition, ToolSource};
 
     const ECHO_MODEL_NAME: &str = "builtin-echo__echo";
@@ -1924,6 +1906,7 @@ mod tests {
                 Ok(())
             })
             .expect("迁移失败");
+        let plugins = PluginHost::new(&database).expect("插件宿主初始化失败");
         AppState {
             db: database,
             temp_sessions: TempSessionStore::new(),
@@ -1931,6 +1914,7 @@ mod tests {
             secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
+            plugins,
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
             memory: crate::memory::MemoryService::new(std::env::temp_dir()),
             data_dir: std::path::PathBuf::from("."),
@@ -1952,6 +1936,7 @@ mod tests {
             data_dir.clone(),
             Arc::new(FakeEmbedder::new(FAKE_MEMORY_DIM)),
         );
+        let plugins = PluginHost::new(&database).expect("插件宿主初始化失败");
         (
             AppState {
                 db: database,
@@ -1960,6 +1945,7 @@ mod tests {
                 secrets: SecretStore::new(&std::env::temp_dir()),
                 approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
                 mcp: crate::mcp::McpManager::new(),
+                plugins,
                 compaction_cache: crate::llm::compaction::CompactionCache::new(),
                 memory,
                 data_dir,
@@ -2038,8 +2024,9 @@ mod tests {
     fn enable_echo(state: &AppState) {
         state
             .db
-            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
+            .with_conn(|conn| plugin_store::set_plugin_enabled(conn, "builtin-echo", true))
             .expect("启用内置 Echo 失败");
+        state.plugins.bump_revision();
     }
 
     fn allow_echo(state: &AppState) {

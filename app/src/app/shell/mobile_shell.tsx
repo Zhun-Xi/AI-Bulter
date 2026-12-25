@@ -45,7 +45,7 @@ export function MobileShell() {
   // 每次渲染都新建一个箭头函数会让 memo 完全失效。
   const drawer_content = useMemo(
     () => (
-      <SessionSidebar on_navigate={closeSessionDrawer} show_destinations={false} />
+      <SessionSidebar on_navigate={closeSessionDrawer} />
     ),
     [closeSessionDrawer],
   );

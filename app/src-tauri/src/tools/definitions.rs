@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::store::models::MessageBlock;
 use crate::tools::naming;
 
 const BUILTIN_ECHO_SERVER_ID: &str = "builtin-echo";
@@ -46,20 +47,28 @@ pub struct ToolCallRequest {
 }
 
 /// 一次工具调用的执行结果，错误也以结果形式回填给模型。
+/// 内部工具可附带消息块（如交互工具的正文气泡/功能卡片）；外部 MCP 结果只含文本。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallResult {
     pub ok: bool,
     pub content: String,
     pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<MessageBlock>,
 }
 
 impl ToolCallResult {
     pub fn success(content: String) -> Self {
+        Self::success_with_blocks(content, Vec::new())
+    }
+
+    pub fn success_with_blocks(content: String, blocks: Vec<MessageBlock>) -> Self {
         Self {
             ok: true,
             content,
             is_error: false,
+            blocks,
         }
     }
 
@@ -68,6 +77,7 @@ impl ToolCallResult {
             ok: false,
             content: message,
             is_error: true,
+            blocks: Vec::new(),
         }
     }
 }
@@ -136,5 +146,15 @@ mod tests {
         assert!(!failure.ok);
         assert!(failure.is_error);
         assert_eq!(failure.content, "boom");
+        assert!(failure.blocks.is_empty());
+
+        let block = MessageBlock::Text {
+            id: "b1".into(),
+            content: "你好".into(),
+            created_at: 1,
+        };
+        let with_blocks = ToolCallResult::success_with_blocks("ok".into(), vec![block.clone()]);
+        assert!(with_blocks.ok);
+        assert_eq!(with_blocks.blocks, vec![block]);
     }
 }

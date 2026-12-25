@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { AlertCircle, ArrowUpRight, GitBranch, PanelLeft, SquarePen } from "lucide-react";
 import type {
   ConversationAttachment,
@@ -82,9 +82,6 @@ export function ChatPage() {
   const effective_config_id = useModelConfigStore((state) => state.effective_config_id);
   const is_configs_loading = useModelConfigStore((state) => state.is_loading);
   const refreshModelConfigs = useModelConfigStore((state) => state.refresh);
-  const draft_text = useComposeDraftStore((state) => state.draft_text);
-  const setDraftText = useComposeDraftStore((state) => state.setDraftText);
-  const draft_mode = useComposeDraftStore((state) => state.draft_mode);
   const resetDraftMode = useComposeDraftStore((state) => state.resetDraftMode);
   const openSessionDrawer = useAppStore((state) => state.openSessionDrawer);
 
@@ -366,21 +363,7 @@ export function ChatPage() {
     });
   }
 
-  async function handleStartConversation(
-    content: string,
-    attachments: ConversationAttachment[],
-  ): Promise<boolean> {
-    const selection = resolveSendSelection();
-    return useChatStore.getState().sendMessage(content, {
-      isTemp: draft_mode === "temp",
-      modelConfigId: selection.config_id,
-      model: selection.model,
-      reasoningEffort: selection.reasoning_effort,
-      attachments,
-    });
-  }
-
-  /** 新建会话：回到草稿页并清掉临时模式。 */
+  /** 新建会话：回到主动服务首页并清掉临时模式。 */
   function handleNewSession(): void {
     resetDraftMode();
     navigate("/chat");
@@ -543,6 +526,10 @@ export function ChatPage() {
   const has_not_configured_banner = Boolean(is_not_configured && has_messages);
   const has_top_banner = has_temp_banner || has_not_configured_banner;
 
+  if (!conversationId) {
+    return <Navigate to="/chat" replace />;
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       {has_top_banner ? (
@@ -583,22 +570,8 @@ export function ChatPage() {
             }
           />
         </div>
-      ) : !conversationId ? (
-        <ChatHero
-          on_send={handleStartConversation}
-          binding={composer_binding}
-          draft_text={draft_text}
-          on_draft_change={setDraftText}
-          is_temp={draft_mode === "temp"}
-        />
       ) : is_loading ? (
         <MessageList model_selection={model_selection} top_offset={!has_top_banner} />
-      ) : !has_messages ? (
-        <ChatHero
-          on_send={handleSend}
-          binding={composer_binding}
-          is_temp={Boolean(conversation?.isTemp)}
-        />
       ) : (
         <div
           ref={chat_body_ref}
@@ -661,63 +634,6 @@ export function ChatPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
-  );
-}
-
-/** 空会话主视觉：居中标题 + 贴底输入条 + 四枚快捷气泡。 */
-function ChatHero({
-  on_send,
-  binding,
-  draft_text,
-  on_draft_change,
-  is_temp = false,
-}: {
-  on_send: (
-    content: string,
-    attachments: ConversationAttachment[],
-  ) => boolean | Promise<boolean>;
-  binding: ComposerBindingProps;
-  draft_text?: string;
-  on_draft_change?: (text: string) => void;
-  is_temp?: boolean;
-}) {
-  return (
-    /*
-     * 桌面端整块垂直居中（视觉平衡）。
-     * 手机上把输入条贴到导航栏上方：标题区吃满剩余空间（flex-1 居中），
-     * 输入条固定在底部——单手拇指不挪手就能够到输入框与发送键。
-     */
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] pt-[calc(16px+var(--page-header-offset))] md:justify-center md:px-6 md:pb-16">
-      <div className="flex w-full max-w-[780px] flex-col max-md:min-h-0 max-md:flex-1 md:mx-auto">
-        {/* 只给主内容打标记：下面的输入条属于「底部输入区」，换页时原地不动。 */}
-        <div
-          data-page-content=""
-          className="flex flex-1 items-center justify-center pb-6 text-center md:mb-10 md:block md:flex-none md:pb-0"
-        >
-          <div>
-            <h2 className="text-[24px] font-medium leading-[1.25] tracking-[-0.03em] text-fg md:text-[32px]">
-              开始一段对话
-            </h2>
-            {is_temp ? (
-              <p className="mt-2 flex justify-center">
-                <span className="inline-flex items-center rounded-pill bg-surface/80 px-3 py-1 text-[12.5px] font-medium text-fg-soft">
-                  临时会话：关闭应用后不会保存
-                </span>
-              </p>
-            ) : null}
-          </div>
-        </div>
-        <div className="shrink-0">
-          <ChatComposer
-            {...binding}
-            on_send={on_send}
-            show_suggestions
-            draft_text={draft_text}
-            on_draft_change={on_draft_change}
-          />
-        </div>
-      </div>
     </div>
   );
 }

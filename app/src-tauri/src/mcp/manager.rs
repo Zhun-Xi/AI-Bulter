@@ -18,12 +18,10 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
-use crate::mcp::builtin_echo;
 use crate::mcp::config::{
-    McpServerTestResult, McpToolInfo, McpTransport, loose_tool_parameters_schema,
+    McpServerConfig, McpServerTestResult, McpToolInfo, McpTransport, loose_tool_parameters_schema,
     parse_transport_json,
 };
-use crate::store::mcp_store::McpServerRow;
 
 /// 建立连接（含初始化握手）的超时。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -64,11 +62,13 @@ impl McpManager {
         }
     }
 
-    /// 列出服务器工具并缓存目录；内置服务器不建立真实连接。
-    pub async fn list_tools(&self, server: &McpServerRow) -> AppResult<Vec<McpToolInfo>> {
+    /// 列出服务器工具并缓存目录；仅处理外部 stdio/http，内置传输不再建立连接。
+    pub async fn list_tools(&self, server: &McpServerConfig) -> AppResult<Vec<McpToolInfo>> {
         let transport = parse_transport_json(&server.transport_json)?;
-        if let McpTransport::Builtin { provider } = &transport {
-            return builtin_tools(provider);
+        if transport.is_builtin() {
+            return Err(AppError::InvalidInput(
+                "内置 MCP 插件已迁至插件宿主，不再由 MCP 管理器连接".into(),
+            ));
         }
 
         let mut connections = self.connections.lock().await;
@@ -97,16 +97,18 @@ impl McpManager {
         Ok(connection.tools.clone())
     }
 
-    /// 调用服务器工具，返回模型的文本结果。
+    /// 调用服务器工具，返回模型的文本结果；仅处理外部 stdio/http。
     pub async fn call_tool(
         &self,
-        server: &McpServerRow,
+        server: &McpServerConfig,
         tool_name: &str,
         arguments: Value,
     ) -> AppResult<String> {
         let transport = parse_transport_json(&server.transport_json)?;
-        if let McpTransport::Builtin { provider } = &transport {
-            return call_builtin(provider, tool_name, &arguments);
+        if transport.is_builtin() {
+            return Err(AppError::InvalidInput(
+                "内置 MCP 插件工具已迁至插件宿主，不再由 MCP 管理器执行".into(),
+            ));
         }
 
         let arguments = match arguments {
@@ -141,7 +143,7 @@ impl McpManager {
     }
 
     /// 连通性测试：连接并列出工具，失败返回可读原因而不是抛错。
-    pub async fn test_server(&self, server: &McpServerRow) -> McpServerTestResult {
+    pub async fn test_server(&self, server: &McpServerConfig) -> McpServerTestResult {
         let started = Instant::now();
         match self.list_tools(server).await {
             Ok(tools) => McpServerTestResult {
@@ -216,7 +218,7 @@ impl McpManager {
 /// rmcp 的 `Transport::name()` 默认返回 `std::any::type_name::<Self>()`，
 /// 于是错误链里会出现 `WorkerTransport<StreamableHttpClientWorker<Client>>`
 /// 这类对用户毫无意义的长串。这里按失败类型给出可执行建议。
-fn humanize_mcp_error(server: &McpServerRow, raw: &str) -> String {
+fn humanize_mcp_error(server: &McpServerConfig, raw: &str) -> String {
     let lower = raw.to_lowercase();
     let target = describe_server_target(server);
 
@@ -240,7 +242,7 @@ fn humanize_mcp_error(server: &McpServerRow, raw: &str) -> String {
 }
 
 /// 服务器对人类可读的定位描述：名称 + 地址/命令。
-fn describe_server_target(server: &McpServerRow) -> String {
+fn describe_server_target(server: &McpServerConfig) -> String {
     match crate::mcp::config::parse_transport_json(&server.transport_json) {
         Ok(crate::mcp::config::McpTransport::Http { url, .. }) => {
             format!("「{}」（{url}）", server.name)
@@ -282,45 +284,7 @@ fn strip_rust_type_names(raw: &str) -> String {
         .to_string()
 }
 
-fn builtin_tools(provider: &str) -> AppResult<Vec<McpToolInfo>> {    if provider == crate::memory::builtin_mcp::PROVIDER {
-        return Ok(crate::memory::builtin_mcp::tool_infos());
-    }
-    if provider == crate::schedule::builtin_mcp::PROVIDER {
-        return Ok(crate::schedule::builtin_mcp::tool_infos());
-    }
-    if provider == builtin_echo::PROVIDER {
-        return Ok(vec![builtin_echo::tool_info()]);
-    }
-    Err(AppError::InvalidInput(format!(
-        "不支持的内置 MCP 提供者: {provider}"
-    )))
-}
-
-fn call_builtin(provider: &str, tool_name: &str, arguments: &Value) -> AppResult<String> {
-    if provider == crate::memory::builtin_mcp::PROVIDER {
-        return Err(AppError::Mcp(
-            "内置记忆工具需通过 Agent 工具执行器调用".into(),
-        ));
-    }
-    if provider == crate::schedule::builtin_mcp::PROVIDER {
-        return Err(AppError::Mcp(
-            "内置日程工具需通过 Agent 工具执行器调用".into(),
-        ));
-    }
-    if provider != builtin_echo::PROVIDER {
-        return Err(AppError::InvalidInput(format!(
-            "不支持的内置 MCP 提供者: {provider}"
-        )));
-    }
-    if tool_name != builtin_echo::TOOL_NAME {
-        return Err(AppError::InvalidInput(format!(
-            "内置 Echo 不支持工具 {tool_name}"
-        )));
-    }
-    builtin_echo::execute(arguments).map_err(AppError::Mcp)
-}
-
-async fn connect_with_retry(server: &McpServerRow) -> AppResult<Connection> {
+async fn connect_with_retry(server: &McpServerConfig) -> AppResult<Connection> {
     let mut last_error: Option<AppError> = None;
     for attempt in 0..=CONNECT_RETRIES {
         let outcome = tokio::time::timeout(CONNECT_TIMEOUT, connect_once(server)).await;
@@ -356,7 +320,7 @@ async fn connect_with_retry(server: &McpServerRow) -> AppResult<Connection> {
         .unwrap_or_else(|| AppError::Mcp(format!("连接 MCP 服务器「{}」失败", server.name))))
 }
 
-async fn connect_once(server: &McpServerRow) -> AppResult<Connection> {
+async fn connect_once(server: &McpServerConfig) -> AppResult<Connection> {
     let transport = parse_transport_json(&server.transport_json)?;
     let client: RunningService<RoleClient, ()> = match transport {
         McpTransport::Stdio { command, args, env } => {
@@ -396,7 +360,7 @@ async fn connect_once(server: &McpServerRow) -> AppResult<Connection> {
 }
 
 fn http_transport_config(
-    server: &McpServerRow,
+    server: &McpServerConfig,
     url: &str,
     headers: &[crate::mcp::config::McpHeader],
 ) -> AppResult<StreamableHttpClientTransportConfig> {
@@ -431,7 +395,10 @@ fn tool_parameters_from_input_schema(input_schema: &serde_json::Map<String, Valu
     Value::Object(input_schema.clone())
 }
 
-async fn load_tool_catalog(connection: &mut Connection, server: &McpServerRow) -> AppResult<()> {
+async fn load_tool_catalog(
+    connection: &mut Connection,
+    server: &McpServerConfig,
+) -> AppResult<()> {
     let outcome = tokio::time::timeout(CALL_TIMEOUT, connection.client.list_tools(None)).await;
     match outcome {
         Ok(Ok(result)) => {
@@ -510,110 +477,45 @@ fn call_result_text(result: &rmcp::model::CallToolResult) -> String {
 mod tests {
     use super::*;
 
-    fn row(id: &str, transport_json: &str) -> McpServerRow {
-        McpServerRow {
+    fn config(id: &str, transport_json: &str) -> McpServerConfig {
+        McpServerConfig {
             id: id.to_string(),
             name: format!("服务器-{id}"),
             transport_json: transport_json.to_string(),
-            enabled: true,
-            is_builtin: false,
-            created_at: 1,
-            updated_at: 1,
         }
     }
 
     #[tokio::test]
-    async fn builtin_echo_lists_and_executes_without_connection() {
+    async fn builtin_transport_is_rejected_without_connecting() {
         let manager = McpManager::new();
-        let echo_row = row(
+        let echo = config(
             "builtin-echo",
             "{\"kind\":\"builtin\",\"provider\":\"echo\"}",
         );
-
-        let tools = manager.list_tools(&echo_row).await.expect("内置工具应可用");
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].name, "echo");
-
-        let text = manager
-            .call_tool(&echo_row, "echo", serde_json::json!({ "text": "hi" }))
-            .await
-            .expect("内置 Echo 应执行成功");
-        assert_eq!(text, "hi");
-
-        assert!(
-            manager
-                .call_tool(&echo_row, "echo", serde_json::json!({}))
-                .await
-                .is_err()
-        );
-        assert!(
-            manager
-                .call_tool(&echo_row, "missing", serde_json::json!({}))
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn builtin_test_server_reports_tool_and_ok() {
-        let manager = McpManager::new();
-        let echo_row = row(
-            "builtin-echo",
-            "{\"kind\":\"builtin\",\"provider\":\"echo\"}",
-        );
-        let result = manager.test_server(&echo_row).await;
-        assert!(result.ok);
-        assert_eq!(result.tools.len(), 1);
-        assert_eq!(result.tools[0].name, "echo");
-    }
-
-    #[tokio::test]
-    async fn builtin_memory_lists_six_tools_without_connection() {
-        let manager = McpManager::new();
-        let memory_row = row(
-            "builtin-memory",
-            "{\"kind\":\"builtin\",\"provider\":\"memory\"}",
-        );
-
-        let tools = manager.list_tools(&memory_row).await.expect("内置工具应可用");
-        assert_eq!(tools.len(), 6);
-        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "search_memory",
-                "list_memories",
-                "search_evidence",
-                "add_memory",
-                "update_memory",
-                "delete_memory",
-            ]
-        );
-
-        let result = manager.test_server(&memory_row).await;
-        assert!(result.ok);
-        assert_eq!(result.tools.len(), 6);
 
         let err = manager
-            .call_tool(&memory_row, "search_memory", serde_json::json!({ "query": "x" }))
+            .list_tools(&echo)
             .await
-            .expect_err("内置记忆工具不由 MCP 管理器执行");
-        assert!(matches!(err, AppError::Mcp(_)));
-        assert!(err.to_string().contains("Agent 工具执行器"));
-    }
-
-    #[tokio::test]
-    async fn unknown_builtin_provider_is_rejected() {
-        let manager = McpManager::new();
-        let unknown = row("builtin-unknown", "{\"kind\":\"builtin\",\"provider\":\"nope\"}");
-        let err = manager.list_tools(&unknown).await.expect_err("未知提供者应报错");
+            .expect_err("内置传输不应由 MCP 管理器连接");
         assert!(matches!(err, AppError::InvalidInput(_)));
+        assert!(err.to_string().contains("插件宿主"));
+
+        let err = manager
+            .call_tool(&echo, "echo", serde_json::json!({ "text": "hi" }))
+            .await
+            .expect_err("内置传输不应由 MCP 管理器执行");
+        assert!(matches!(err, AppError::InvalidInput(_)));
+        assert!(err.to_string().contains("插件宿主"));
+
+        let result = manager.test_server(&echo).await;
+        assert!(!result.ok);
+        assert!(result.tools.is_empty());
     }
 
     #[tokio::test]
     async fn failed_stdio_connection_reports_readable_error() {
         let manager = McpManager::new();
-        let broken = row(
+        let broken = config(
             "broken",
             "{\"kind\":\"stdio\",\"command\":\"ai-bulter-missing-command-xyz\"}",
         );
@@ -632,7 +534,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_transport_json_is_reported_before_connecting() {
         let manager = McpManager::new();
-        let broken = row("bad", "{not json");
+        let broken = config("bad", "{not json");
         let err = manager
             .list_tools(&broken)
             .await
@@ -649,14 +551,10 @@ mod tests {
 
     #[test]
     fn humanize_mcp_error_strips_rust_generics_and_guides_user() {
-        let row = McpServerRow {
+        let row = McpServerConfig {
             id: "srv".into(),
             name: "测试服务器".into(),
             transport_json: "{\"kind\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\"}".into(),
-            enabled: true,
-            is_builtin: false,
-            created_at: 1,
-            updated_at: 1,
         };
         let raw = "MCP 操作失败: 连接 MCP 服务器「测试服务器」失败: Send message error                    Transport [rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<reqwest::async_impl::client::Client>>]                    error: Client error: error sending request for url (http://127.0.0.1:9/mcp),                    when send initialize request";
         let message = humanize_mcp_error(&row, raw);

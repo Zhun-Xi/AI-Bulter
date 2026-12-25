@@ -25,6 +25,7 @@ import {
 import { useAppStore } from "@/stores/app_store";
 import { useMemoryEmbeddingStore } from "@/stores/memory_embedding_store";
 import { Button } from "@/ui/primitives/button";
+import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { Alert } from "@/ui/primitives/alert";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { usePageChrome } from "@/app/shell/page_chrome";
@@ -431,9 +432,9 @@ export function MemoryPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
+      <ElasticScrollView
         data-page-content=""
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pb-8"
+        className="min-h-0 flex-1 px-3 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pb-8"
       >
         <div className="mx-auto flex w-full max-w-[880px] flex-col gap-3">
           <MemorySettingsPanel
@@ -530,7 +531,7 @@ export function MemoryPage() {
             ) : null}
           </div>
         </div>
-      </div>
+      </ElasticScrollView>
 
       {detail_id ? (
         <MemoryDetailDialog

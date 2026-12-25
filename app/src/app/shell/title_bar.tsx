@@ -135,7 +135,7 @@ function TitleBarButton({
       className={cn(
         "flex w-[46px] items-center justify-center text-muted transition-colors",
         tone === "danger"
-          ? "hover:bg-[#e81123] hover:text-white"
+          ? "hover:bg-window-close hover:text-white"
           : "hover:bg-hover hover:text-fg",
       )}
     >

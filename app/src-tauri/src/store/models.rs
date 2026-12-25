@@ -697,6 +697,49 @@ pub struct AppMeta {
     pub platform: String,
 }
 
+/// 全历史列表键集游标：按 `(sort_at, user_node_id)` 升序稳定定位。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCursor {
+    pub sort_at: i64,
+    pub user_node_id: String,
+}
+
+/// 全历史列表中的一个轮次：活跃分支上的用户节点及其后到下一个用户节点前的节点。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRound {
+    pub user_node_id: String,
+    pub conversation_id: String,
+    /// 查询时取会话当前标题。
+    pub title: String,
+    pub sort_at: i64,
+    /// 实际正文/结构化数据全部来自 `conversation_nodes`。
+    pub nodes: Vec<ConversationNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub rounds: Vec<HistoryRound>,
+    pub has_more_older: bool,
+    pub has_more_newer: bool,
+    pub older_cursor: Option<HistoryCursor>,
+    pub newer_cursor: Option<HistoryCursor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHistoryRoundsParams {
+    #[serde(default)]
+    pub cursor: Option<HistoryCursor>,
+    /// `older` 或 `newer`；由查询层校验并转为 `InvalidInput`。
+    pub direction: String,
+    /// 默认 30，最大 100；非正整数报 `InvalidInput`。
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
 /// 会话列表预览文本：压平换行并按字符截断，避免截断到半个 UTF-8 字符。
 pub fn shorten_preview(text: &str) -> String {
     let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");

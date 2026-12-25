@@ -5,6 +5,7 @@ import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import type { ScheduleKind, ScheduleOccurrence, ScheduleRecord } from "@/types/domain";
 import { OCCURRENCE_WINDOW_DAYS, useScheduleStore } from "@/stores/schedule_store";
 import { Button } from "@/ui/primitives/button";
+import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { SelectDropdown } from "@/ui/primitives/select";
 import { usePageChrome } from "@/app/shell/page_chrome";
 import { ScheduleDetailDialog } from "./schedule_detail_dialog";
@@ -131,107 +132,104 @@ export function SchedulePage() {
        * 时间线视图在手机上由时间线自己滚动（工具栏与日期留在上方），
        * 页面不再整体滚动；列表视图与桌面端仍由页面整体滚动。
        */}
-      <div
+      <ElasticScrollView
         // 换页动效只作用于这一块：标题区原地不动。
         data-page-content=""
         className={cn(
           "flex min-h-0 flex-1 flex-col px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pb-8",
           view === "timeline" ? "max-md:overflow-hidden md:overflow-y-auto" : "overflow-y-auto",
         )}
+        content_class_name={cn(
+          "mx-auto flex max-w-[880px] flex-col gap-3",
+          view === "timeline" && "max-md:min-h-0 max-md:flex-1",
+        )}
       >
-        <div
-          className={cn(
-            "mx-auto flex w-full max-w-[880px] flex-col gap-3",
-            view === "timeline" && "max-md:min-h-0 max-md:flex-1",
-          )}
-        >
-          {/*
-           * 手机上拆成两行：视图切换 + 类型筛选一行，日期导航独占一行（箭头贴两侧，拇指够得着）。
-           */}
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {VIEW_OPTIONS.map((option) => {
-              const is_current = view === option.value;
-              return (
-                <Button
-                  key={option.value}
-                  size="sm"
-                  variant={is_current ? "primary" : "secondary"}
-                  aria-pressed={is_current}
-                  onClick={() => setView(option.value)}
-                >
-                  <option.icon size={14} />
-                  {option.label}
-                </Button>
-              );
-            })}
+        {/*
+         * 手机上拆成两行：视图切换 + 类型筛选一行，日期导航独占一行（箭头贴两侧，拇指够得着）。
+         */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {VIEW_OPTIONS.map((option) => {
+            const is_current = view === option.value;
+            return (
+              <Button
+                key={option.value}
+                size="sm"
+                variant={is_current ? "primary" : "secondary"}
+                aria-pressed={is_current}
+                onClick={() => setView(option.value)}
+              >
+                <option.icon size={14} />
+                {option.label}
+              </Button>
+            );
+          })}
 
-            <div className="ml-auto w-28">
-              <SelectDropdown
-                aria_label="日程类型筛选"
-                value={kind_filter}
-                options={KIND_FILTER_OPTIONS}
-                onChange={(next) => setKindFilter(next as KindFilter)}
-              />
-            </div>
-
-            {view === "timeline" ? (
-              <div className="flex items-center gap-1 max-md:w-full max-md:justify-between">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label="前一天"
-                  onClick={() => step_day(-1)}
-                >
-                  <ChevronLeft size={15} />
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    const now = new Date();
-                    setTimelineDate(
-                      new Date(now.getFullYear(), now.getMonth(), now.getDate()),
-                    );
-                  }}
-                >
-                  今天
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label="后一天"
-                  onClick={() => step_day(1)}
-                >
-                  <ChevronRight size={15} />
-                </Button>
-              </div>
-            ) : (
-              <span className="text-[12px] text-muted max-md:w-full">
-                未来 {OCCURRENCE_WINDOW_DAYS} 天
-              </span>
-            )}
+          <div className="ml-auto w-28">
+            <SelectDropdown
+              aria_label="日程类型筛选"
+              value={kind_filter}
+              options={KIND_FILTER_OPTIONS}
+              onChange={(next) => setKindFilter(next as KindFilter)}
+            />
           </div>
 
-          {is_loading && occurrences.length === 0 ? (
-            <div className="rounded-card bg-surface px-4 py-16 text-center text-[13px] text-muted shadow-card">
-              正在加载日程…
+          {view === "timeline" ? (
+            <div className="flex items-center gap-1 max-md:w-full max-md:justify-between">
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="前一天"
+                onClick={() => step_day(-1)}
+              >
+                <ChevronLeft size={15} />
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const now = new Date();
+                  setTimelineDate(
+                    new Date(now.getFullYear(), now.getMonth(), now.getDate()),
+                  );
+                }}
+              >
+                今天
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="后一天"
+                onClick={() => step_day(1)}
+              >
+                <ChevronRight size={15} />
+              </Button>
             </div>
-          ) : view === "timeline" ? (
-            <ScheduleTimelineView
-              date={timeline_date}
-              occurrences={filtered_occurrences}
-              on_open={setDetailOccurrence}
-              on_toggle={toggle_occurrence}
-            />
           ) : (
-            <ScheduleListView
-              occurrences={filtered_occurrences}
-              on_open={setDetailOccurrence}
-              on_toggle={toggle_occurrence}
-            />
+            <span className="text-[12px] text-muted max-md:w-full">
+              未来 {OCCURRENCE_WINDOW_DAYS} 天
+            </span>
           )}
         </div>
-      </div>
+
+        {is_loading && occurrences.length === 0 ? (
+          <div className="rounded-card bg-surface px-4 py-16 text-center text-[13px] text-muted shadow-card">
+            正在加载日程…
+          </div>
+        ) : view === "timeline" ? (
+          <ScheduleTimelineView
+            date={timeline_date}
+            occurrences={filtered_occurrences}
+            on_open={setDetailOccurrence}
+            on_toggle={toggle_occurrence}
+          />
+        ) : (
+          <ScheduleListView
+            occurrences={filtered_occurrences}
+            on_open={setDetailOccurrence}
+            on_toggle={toggle_occurrence}
+          />
+        )}
+      </ElasticScrollView>
 
       <ScheduleEditorDialog
         open={editor_open}

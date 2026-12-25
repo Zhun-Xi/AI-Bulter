@@ -27,6 +27,14 @@ export interface MessageActionsProps {
   model_selection: ChatModelSelection;
   /** 仅助手消息注入：打开“查看过程”抽屉。 */
   on_view_process?: () => void;
+  /** 历史列表等非当前 chat_store 会话的动作覆盖；不传时走 chat_store。 */
+  nodes?: ConversationNode[];
+  on_edit?: (node_id: string, content: string) => Promise<boolean>;
+  on_delete?: (node_id: string) => Promise<boolean>;
+  on_regenerate?: (
+    assistant_node_id: string,
+    model_selection: ChatModelSelection,
+  ) => Promise<void> | void;
 }
 
 /** 收集节点可复制的正文（多气泡按空行拼接，旧节点退回 content）。 */
@@ -50,13 +58,18 @@ export function MessageActions({
   is_generating,
   model_selection,
   on_view_process,
+  nodes: provided_nodes,
+  on_edit,
+  on_delete,
+  on_regenerate,
 }: MessageActionsProps) {
   const is_narrow = useIsNarrow();
   const pushToast = useAppStore((state) => state.pushToast);
-  const nodes = useChatStore((state) => state.nodes);
+  const store_nodes = useChatStore((state) => state.nodes);
   const editNode = useChatStore((state) => state.editNode);
   const deleteNode = useChatStore((state) => state.deleteNode);
   const regenerateMessage = useChatStore((state) => state.regenerateMessage);
+  const nodes = provided_nodes ?? store_nodes;
 
   const [is_edit_open, setEditOpen] = useState(false);
   const [is_delete_open, setDeleteOpen] = useState(false);
@@ -95,7 +108,9 @@ export function MessageActions({
       return;
     }
     setSaving(true);
-    const succeeded = await editNode(node.id, content);
+    const succeeded = on_edit
+      ? await on_edit(node.id, content)
+      : await editNode(node.id, content);
     setSaving(false);
     if (succeeded) {
       setEditOpen(false);
@@ -108,7 +123,7 @@ export function MessageActions({
       return;
     }
     setDeleting(true);
-    const succeeded = await deleteNode(node.id);
+    const succeeded = on_delete ? await on_delete(node.id) : await deleteNode(node.id);
     setDeleting(false);
     if (succeeded) {
       setDeleteOpen(false);
@@ -145,13 +160,17 @@ export function MessageActions({
           {is_assistant ? (
             <MenuItem
               disabled={is_locked}
-              onSelect={() =>
-                void regenerateMessage(node.id, {
-                  modelConfigId: model_selection.config_id,
-                  model: model_selection.model,
-                  reasoningEffort: model_selection.reasoning_effort,
-                })
-              }
+              onSelect={() => {
+                if (on_regenerate) {
+                  void on_regenerate(node.id, model_selection);
+                } else {
+                  void regenerateMessage(node.id, {
+                    modelConfigId: model_selection.config_id,
+                    model: model_selection.model,
+                    reasoningEffort: model_selection.reasoning_effort,
+                  });
+                }
+              }}
             >
               <RefreshCw size={15} />
               重新生成

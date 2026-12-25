@@ -2,14 +2,15 @@ import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/shared/lib/cn";
 import { LiquidGlassSurface } from "./liquid_glass";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "tonal";
 export type ButtonSize = "sm" | "md" | "lg";
 
 /**
  * 按钮变体。
  *
- * `primary` 是全站唯一带主题强调色的按钮，一个画面里最多出现一次；
- * 其余操作用 `secondary`（白底描边）与 `ghost`（无底）。
+ * `primary` 是全站唯一带主题强调色实底的按钮，一个内容画面里最多出现一次；
+ * 其余操作用 `secondary`（白底描边）、`ghost`（无底）、`tonal`（强调色浅底）
+ * 与 `danger`（浅红底）。
  */
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
@@ -19,6 +20,8 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
   ghost: "text-fg-soft hover:bg-hover hover:text-fg disabled:text-muted disabled:opacity-60",
   danger:
     "bg-danger-soft text-danger hover:bg-danger/15 disabled:text-danger/50 disabled:opacity-60",
+  tonal:
+    "bg-accent-soft text-accent hover:bg-accent/15 active:bg-accent/20 disabled:bg-line disabled:text-muted",
 };
 
 // 触控环境下（touch 变体）统一抬到 44px 热区；桌面保持紧凑。
@@ -63,7 +66,7 @@ export interface IconButtonProps
   /** 供无障碍与原生 hover 提示使用。 */
   label: string;
   variant?: "ghost" | "secondary" | "primary";
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
   children: ReactNode;
 }
 
@@ -88,6 +91,7 @@ export function IconButton({
         "hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
         variant === "secondary" && "border border-line-strong bg-surface text-fg",
         variant === "primary" && "bg-accent text-accent-fg hover:bg-accent hover:opacity-92",
+        size === "xs" && "size-7 touch:size-11",
         size === "sm" && "size-8 touch:size-11",
         size === "md" && "size-9 touch:size-11",
         size === "lg" && "size-11 touch:size-12",

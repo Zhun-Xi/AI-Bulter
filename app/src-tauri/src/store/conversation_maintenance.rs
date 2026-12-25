@@ -34,9 +34,11 @@ pub fn repair_conversations(conn: &mut Connection) -> AppResult<RepairReport> {
     let mut report = RepairReport::default();
 
     let tx = conn.transaction()?;
+    let mut affected_conversations = Vec::new();
     for conversation_id in conversation_ids {
         let mut nodes = node_store::list_nodes_of_conversation(&tx, &conversation_id)?;
         let known_ids: HashSet<String> = nodes.iter().map(|node| node.id.clone()).collect();
+        let mut affected = false;
 
         for node in nodes.iter_mut() {
             let Some(parent_id) = node.parent_id.as_deref() else {
@@ -50,18 +52,26 @@ pub fn repair_conversations(conn: &mut Connection) -> AppResult<RepairReport> {
             node.updated_at = now;
             write_repaired_parent(&tx, node)?;
             report.orphan_parent_repairs += 1;
+            affected = true;
         }
 
         let active_node_id = node_store::get_active_node_id_of_conversation(&tx, &conversation_id)?;
         let active_invalid = active_node_id
             .as_deref()
             .is_some_and(|id| !known_ids.contains(id));
-        if !active_invalid {
-            continue;
+        if active_invalid {
+            let next_active = latest_leaf_id(&nodes);
+            node_store::set_active_node_id_in_tx(&tx, &conversation_id, next_active.as_deref())?;
+            report.active_node_repairs += 1;
+            affected = true;
         }
-        let next_active = latest_leaf_id(&nodes);
-        node_store::set_active_node_id_in_tx(&tx, &conversation_id, next_active.as_deref())?;
-        report.active_node_repairs += 1;
+        if affected {
+            affected_conversations.push(conversation_id);
+        }
+    }
+    // 修复改变了活跃路径/父子关系时同步重建历史索引，避免后续启动索引漂移。
+    for conversation_id in &affected_conversations {
+        crate::history::index::reconcile_conversation(&tx, conversation_id)?;
     }
     tx.commit()?;
 

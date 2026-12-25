@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 16;
+pub const LATEST_SCHEMA_VERSION: i32 = 18;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -58,6 +58,11 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (
         16,
         include_str!("../../migrations/0016_model_metadata_dialect.sql"),
+    ),
+    (17, include_str!("../../migrations/0017_plugins.sql")),
+    (
+        18,
+        include_str!("../../migrations/0018_history_round_links.sql"),
     ),
 ];
 
@@ -117,28 +122,43 @@ mod tests {
                     "conversation_nodes",
                     "model_configs",
                     "app_settings",
-                    "mcp_servers",
+                    "plugins",
                     "tool_approval_rules",
                     "conversation_folders",
+                    "history_round_links",
                 ] {
                     assert!(table_exists(conn, table), "表 {table} 不存在");
                 }
+                for index in [
+                    "idx_history_round_links_order",
+                    "idx_history_round_links_conversation",
+                ] {
+                    assert!(index_exists(conn, index), "索引 {index} 不存在");
+                }
+                assert!(
+                    !table_exists(conn, "mcp_servers"),
+                    "旧表 mcp_servers 应在 0017 迁移后删除"
+                );
 
-                // 内置 Echo 随迁移预置且默认停用。
-                let (name, transport_json, enabled, is_builtin): (String, String, i64, i64) = conn
-                    .query_row(
-                        "SELECT name, transport_json, enabled, is_builtin \
-                         FROM mcp_servers WHERE id = 'builtin-echo'",
-                        [],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )?;
-                assert_eq!(name, "内置 Echo（联调）");
+                // 内置 Echo 随迁移预置且默认停用；传输/provider 语义保留。
+                let (source, mcp_transport_json, enabled, is_system): (
+                    String,
+                    Option<String>,
+                    i64,
+                    i64,
+                ) = conn.query_row(
+                    "SELECT source, mcp_transport_json, enabled, is_system \
+                     FROM plugins WHERE id = 'builtin-echo'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?;
+                assert_eq!(source, "builtin");
                 assert_eq!(
-                    transport_json,
-                    "{\"kind\":\"builtin\",\"provider\":\"echo\"}"
+                    mcp_transport_json.as_deref(),
+                    Some("{\"kind\":\"builtin\",\"provider\":\"echo\"}")
                 );
                 assert_eq!(enabled, 0, "内置 Echo 默认应停用");
-                assert_eq!(is_builtin, 1);
+                assert_eq!(is_system, 0);
 
                 // 0009：记忆库表与索引。
                 for table in [
@@ -164,20 +184,41 @@ mod tests {
                 }
 
                 // 内置记忆库随迁移预置且默认启用。
-                let (name, transport_json, enabled, is_builtin): (String, String, i64, i64) = conn
-                    .query_row(
-                        "SELECT name, transport_json, enabled, is_builtin \
-                         FROM mcp_servers WHERE id = 'builtin-memory'",
-                        [],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )?;
-                assert_eq!(name, "内置记忆库");
+                let (source, mcp_transport_json, enabled, is_system): (
+                    String,
+                    Option<String>,
+                    i64,
+                    i64,
+                ) = conn.query_row(
+                    "SELECT source, mcp_transport_json, enabled, is_system \
+                     FROM plugins WHERE id = 'builtin-memory'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?;
+                assert_eq!(source, "builtin");
                 assert_eq!(
-                    transport_json,
-                    "{\"kind\":\"builtin\",\"provider\":\"memory\"}"
+                    mcp_transport_json.as_deref(),
+                    Some("{\"kind\":\"builtin\",\"provider\":\"memory\"}")
                 );
                 assert_eq!(enabled, 1, "内置记忆库默认应启用");
-                assert_eq!(is_builtin, 1);
+                assert_eq!(is_system, 0);
+
+                // 内置交互工具为系统插件：始终启用、不可禁用。
+                let (source, mcp_transport_json, enabled, is_system): (
+                    String,
+                    Option<String>,
+                    i64,
+                    i64,
+                ) = conn.query_row(
+                    "SELECT source, mcp_transport_json, enabled, is_system \
+                     FROM plugins WHERE id = 'builtin-ui'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?;
+                assert_eq!(source, "builtin");
+                assert!(mcp_transport_json.is_none());
+                assert_eq!(enabled, 1, "内置交互工具默认应启用");
+                assert_eq!(is_system, 1, "内置交互工具应为系统插件");
 
                 // 除 delete_memory 外的五个工具预置 allow，delete_memory 不预置。
                 let allowed: i64 = conn.query_row(
@@ -205,20 +246,24 @@ mod tests {
                 }
 
                 // 内置日程随迁移预置且默认启用；除 delete_schedule 外 5 条 allow。
-                let (name, transport_json, enabled, is_builtin): (String, String, i64, i64) = conn
-                    .query_row(
-                        "SELECT name, transport_json, enabled, is_builtin \
-                         FROM mcp_servers WHERE id = 'builtin-schedule'",
-                        [],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )?;
-                assert_eq!(name, "内置日程");
+                let (source, mcp_transport_json, enabled, is_system): (
+                    String,
+                    Option<String>,
+                    i64,
+                    i64,
+                ) = conn.query_row(
+                    "SELECT source, mcp_transport_json, enabled, is_system \
+                     FROM plugins WHERE id = 'builtin-schedule'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?;
+                assert_eq!(source, "builtin");
                 assert_eq!(
-                    transport_json,
-                    "{\"kind\":\"builtin\",\"provider\":\"schedule\"}"
+                    mcp_transport_json.as_deref(),
+                    Some("{\"kind\":\"builtin\",\"provider\":\"schedule\"}")
                 );
                 assert_eq!(enabled, 1, "内置日程默认应启用");
-                assert_eq!(is_builtin, 1);
+                assert_eq!(is_system, 0);
                 let schedule_allowed: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM tool_approval_rules \
                      WHERE policy = 'allow' AND model_name IN ( \
@@ -509,7 +554,7 @@ mod tests {
 
                 // 重复执行不会重复预置内置 Echo。
                 let echo_count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM mcp_servers WHERE id = 'builtin-echo'",
+                    "SELECT COUNT(*) FROM plugins WHERE id = 'builtin-echo'",
                     [],
                     |row| row.get(0),
                 )?;
@@ -517,5 +562,261 @@ mod tests {
                 Ok(())
             })
             .expect("v2 库升级失败");
+    }
+
+    #[test]
+    fn migration_0017_migrates_mcp_servers_to_plugins_preserving_state() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                // 模拟已发布的 v16 库：执行到 0016，含内置与外部 MCP 条目。
+                for (version, sql) in MIGRATIONS.iter().take(16) {
+                    conn.execute_batch(sql)?;
+                    conn.pragma_update(None, "user_version", *version)?;
+                }
+                // 修改内置启用状态：Echo 打开、日程停用、记忆保持启用。
+                conn.execute("UPDATE mcp_servers SET enabled = 1 WHERE id = 'builtin-echo'", [])?;
+                conn.execute(
+                    "UPDATE mcp_servers SET enabled = 0 WHERE id = 'builtin-schedule'",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO mcp_servers \
+                     (id, name, transport_json, enabled, is_builtin, created_at, updated_at) \
+                     VALUES ('srv-http', '远程 HTTP', \
+                             '{\"kind\":\"http\",\"url\":\"https://example.com/mcp\",\"headers\":[]}', \
+                             1, 0, 111, 222)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO mcp_servers \
+                     (id, name, transport_json, enabled, is_builtin, created_at, updated_at) \
+                     VALUES ('srv-stdio', '远程 Stdio', \
+                             '{\"kind\":\"stdio\",\"command\":\"npx\",\"args\":[\"-y\",\"server\"],\"env\":[]}', \
+                             0, 0, 333, 444)",
+                    [],
+                )?;
+
+                run_migrations(conn)?;
+                run_migrations(conn)?;
+
+                let version: i32 =
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                assert_eq!(version, LATEST_SCHEMA_VERSION);
+                assert!(!table_exists(conn, "mcp_servers"));
+
+                let query_plugin = |id: &str| -> AppResult<(
+                    String,
+                    String,
+                    Option<String>,
+                    i64,
+                    i64,
+                    i64,
+                    i64,
+                )> {
+                    Ok(conn.query_row(
+                        "SELECT source, name, mcp_transport_json, enabled, is_system, \
+                                created_at, updated_at FROM plugins WHERE id = ?1",
+                        [id],
+                        |row| {
+                            Ok((
+                                row.get(0)?,
+                                row.get(1)?,
+                                row.get(2)?,
+                                row.get(3)?,
+                                row.get(4)?,
+                                row.get(5)?,
+                                row.get(6)?,
+                            ))
+                        },
+                    )?)
+                };
+
+                let (source, name, transport, enabled, is_system, _, _) =
+                    query_plugin("builtin-echo")?;
+                assert_eq!(source, "builtin");
+                assert_eq!(name, "内置 Echo（联调）");
+                assert_eq!(
+                    transport.as_deref(),
+                    Some("{\"kind\":\"builtin\",\"provider\":\"echo\"}")
+                );
+                assert_eq!(enabled, 1, "Echo 的启用状态应无损迁移");
+                assert_eq!(is_system, 0);
+
+                let (source, _, transport, enabled, _, _, _) = query_plugin("builtin-memory")?;
+                assert_eq!(source, "builtin");
+                assert_eq!(
+                    transport.as_deref(),
+                    Some("{\"kind\":\"builtin\",\"provider\":\"memory\"}")
+                );
+                assert_eq!(enabled, 1);
+
+                let (source, _, transport, enabled, _, _, _) = query_plugin("builtin-schedule")?;
+                assert_eq!(source, "builtin");
+                assert_eq!(
+                    transport.as_deref(),
+                    Some("{\"kind\":\"builtin\",\"provider\":\"schedule\"}")
+                );
+                assert_eq!(enabled, 0, "日程的停用状态应无损迁移");
+
+                let (source, _, transport, enabled, is_system, _, _) = query_plugin("builtin-ui")?;
+                assert_eq!(source, "builtin");
+                assert!(transport.is_none());
+                assert_eq!(enabled, 1);
+                assert_eq!(is_system, 1);
+
+                let (source, name, transport, enabled, is_system, created_at, updated_at) =
+                    query_plugin("srv-http")?;
+                assert_eq!(source, "mcp");
+                assert_eq!(name, "远程 HTTP");
+                assert_eq!(
+                    transport.as_deref(),
+                    Some("{\"kind\":\"http\",\"url\":\"https://example.com/mcp\",\"headers\":[]}")
+                );
+                assert_eq!(enabled, 1);
+                assert_eq!(is_system, 0);
+                assert_eq!((created_at, updated_at), (111, 222));
+
+                let (source, name, transport, enabled, is_system, created_at, updated_at) =
+                    query_plugin("srv-stdio")?;
+                assert_eq!(source, "mcp");
+                assert_eq!(name, "远程 Stdio");
+                assert_eq!(
+                    transport.as_deref(),
+                    Some(
+                        "{\"kind\":\"stdio\",\"command\":\"npx\",\"args\":[\"-y\",\"server\"],\"env\":[]}"
+                    )
+                );
+                assert_eq!(enabled, 0);
+                assert_eq!(is_system, 0);
+                assert_eq!((created_at, updated_at), (333, 444));
+                Ok(())
+            })
+            .expect("v16 库升级失败");
+    }
+
+    #[test]
+    fn migration_0017_reinserts_missing_builtin_rows() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                for (version, sql) in MIGRATIONS.iter().take(16) {
+                    conn.execute_batch(sql)?;
+                    conn.pragma_update(None, "user_version", *version)?;
+                }
+                conn.execute("DELETE FROM mcp_servers WHERE id = 'builtin-echo'", [])?;
+                conn.execute("DELETE FROM mcp_servers WHERE id = 'builtin-memory'", [])?;
+                conn.execute("DELETE FROM mcp_servers WHERE id = 'builtin-schedule'", [])?;
+
+                run_migrations(conn)?;
+
+                let counts: Vec<(String, i64, i64, String)> = {
+                    let mut stmt = conn.prepare(
+                        "SELECT id, enabled, is_system, COALESCE(mcp_transport_json, '') \
+                         FROM plugins WHERE source = 'builtin' ORDER BY id",
+                    )?;
+                    let rows = stmt.query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    })?;
+                    let mut out = Vec::new();
+                    for row in rows {
+                        out.push(row?);
+                    }
+                    out
+                };
+                assert_eq!(counts.len(), 4);
+                assert_eq!(counts[0].0, "builtin-echo");
+                assert_eq!(counts[0].1, 0, "补齐的 Echo 默认停用");
+                assert_eq!(
+                    counts[0].3,
+                    "{\"kind\":\"builtin\",\"provider\":\"echo\"}"
+                );
+                assert_eq!(counts[1].0, "builtin-memory");
+                assert_eq!(counts[1].1, 1);
+                assert_eq!(counts[2].0, "builtin-schedule");
+                assert_eq!(counts[2].1, 1);
+                assert_eq!(counts[3].0, "builtin-ui");
+                assert_eq!(counts[3].1, 1);
+                assert_eq!(counts[3].2, 1);
+                Ok(())
+            })
+            .expect("极老库补齐失败");
+    }
+
+    #[test]
+    fn migration_0018_upgrades_v17_database_and_history_bootstrap_backfills() {
+        let database = Database::open_in_memory().expect("内存库打开失败");
+        database
+            .with_conn(|conn| {
+                // 模拟已发布的 v17 库：执行到 0017，版本停在 17，并已有会话与节点。
+                for (version, sql) in MIGRATIONS.iter().take(17) {
+                    conn.execute_batch(sql)?;
+                    conn.pragma_update(None, "user_version", *version)?;
+                }
+                conn.execute(
+                    "INSERT INTO conversations \
+                        (id, title, is_pinned, active_node_id, created_at, updated_at, last_message_at) \
+                     VALUES ('c1', '旧会话', 0, 'a1', 1, 1, 1)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO conversation_nodes \
+                        (id, conversation_id, parent_id, role, content, status, created_at, updated_at, seq) \
+                     VALUES ('u1', 'c1', NULL, 'user', '你好', 'complete', 10, 10, 1)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO conversation_nodes \
+                        (id, conversation_id, parent_id, role, content, status, created_at, updated_at, seq) \
+                     VALUES ('a1', 'c1', 'u1', 'assistant', '回复', 'complete', 11, 11, 1)",
+                    [],
+                )?;
+
+                run_migrations(conn)?;
+                run_migrations(conn)?;
+
+                let version: i32 =
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                assert_eq!(version, 18);
+                assert_eq!(version, LATEST_SCHEMA_VERSION);
+                assert!(table_exists(conn, "history_round_links"));
+                assert!(index_exists(conn, "idx_history_round_links_order"));
+                assert!(index_exists(conn, "idx_history_round_links_conversation"));
+
+                // SQL 迁移只建表，不依赖 SQL 回填；启动维护负责回填。
+                let before: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM history_round_links",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(before, 0);
+
+                let bootstrapped = crate::history::index::ensure_bootstrapped(conn)?;
+                assert!(bootstrapped, "首次启动应执行回填");
+                let (user_node_id, conversation_id, sort_at): (String, String, i64) =
+                    conn.query_row(
+                        "SELECT user_node_id, conversation_id, sort_at FROM history_round_links",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )?;
+                assert_eq!(user_node_id, "u1");
+                assert_eq!(conversation_id, "c1");
+                assert_eq!(sort_at, 10);
+                assert_eq!(
+                    crate::store::settings_store::get_setting(
+                        conn,
+                        crate::history::index::HISTORY_INDEX_VERSION_KEY
+                    )?
+                    .as_deref(),
+                    Some("1")
+                );
+                Ok(())
+            })
+            .expect("v17 库升级失败");
     }
 }

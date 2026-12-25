@@ -46,6 +46,7 @@ import { useModelConfigStore } from "@/stores/model_config_store";
 import { ModelCardContent } from "@/features/chat/model_selector";
 import { ProviderBrandIcon } from "@/features/chat/model_brand_icons";
 import { Button, IconButton } from "@/ui/primitives/button";
+import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { Collapse } from "@/ui/primitives/collapse";
 import { Field, TextInput } from "@/ui/primitives/input";
 import { SelectDropdown } from "@/ui/primitives/select";
@@ -546,10 +547,10 @@ export function ProviderEditorPage({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
+      <ElasticScrollView
         data-page-content=""
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]",
+          "min-h-0 flex-1 px-4 pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pt-[calc(12px+var(--page-header-offset))]",
           is_create ? "pb-[calc(16px+var(--mobile-tab-bar-offset))]" : "pb-8",
         )}
       >
@@ -899,7 +900,7 @@ export function ProviderEditorPage({
             </Surface>
           </section>
         </div>
-      </div>
+      </ElasticScrollView>
 
       <ProviderPresetSheet
         open={is_preset_sheet_open}

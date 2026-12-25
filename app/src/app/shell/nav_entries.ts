@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  ArrowLeft,
   Brain,
   CalendarDays,
   Cpu,
@@ -56,7 +57,7 @@ export const SETTINGS_ENTRY: NavEntry = {
 export const PRIMARY_NAV_ENTRIES: NavEntry[] = [...TAB_ENTRIES, SETTINGS_ENTRY];
 
 export function isNavEntryActive(entry: NavEntry, pathname: string): boolean {
-  return entry.matchPath(pathname);
+  return isEntryActive(entry, pathname);
 }
 
 export interface SettingsNavEntry {
@@ -64,6 +65,21 @@ export interface SettingsNavEntry {
   label: string;
   icon: LucideIcon;
 }
+
+/** 侧栏唯一选中判定：带 matchPath 的走显式匹配，设置子项按路径边界前缀匹配。 */
+export function isEntryActive(entry: NavEntry | SettingsNavEntry, pathname: string): boolean {
+  if ("matchPath" in entry) {
+    return entry.matchPath(pathname);
+  }
+  return pathname === entry.to || pathname.startsWith(`${entry.to}/`);
+}
+
+/** 设置导航顶部的返回入口；展开侧栏、中屏覆盖层与折叠图标条共用。 */
+export const SETTINGS_BACK_ENTRY: SettingsNavEntry = {
+  to: "/chat",
+  label: "返回对话",
+  icon: ArrowLeft,
+};
 
 /**
  * 设置页子项。
@@ -73,7 +89,7 @@ export interface SettingsNavEntry {
  */
 export const SETTINGS_NAV_ENTRIES: SettingsNavEntry[] = [
   { to: "/settings/model", label: "模型配置", icon: Cpu },
-  { to: "/settings/mcp", label: "MCP 服务器", icon: Plug },
+  { to: "/settings/plugins", label: "插件", icon: Plug },
   { to: "/settings/appearance", label: "外观", icon: Palette },
   { to: "/settings/persona", label: "人格", icon: UserRound },
   { to: "/settings/sync", label: "同步", icon: RefreshCw },
@@ -82,12 +98,12 @@ export const SETTINGS_NAV_ENTRIES: SettingsNavEntry[] = [
 
 /** 手机设置页「连接器」分组里的子项。 */
 export const CONNECTOR_SETTINGS_ENTRIES = SETTINGS_NAV_ENTRIES.filter(
-  (entry) => entry.to === "/settings/model" || entry.to === "/settings/mcp",
+  (entry) => entry.to === "/settings/model" || entry.to === "/settings/plugins",
 );
 
 /** 手机设置页「通用」分组里的子项。 */
 export const GENERAL_SETTINGS_ENTRIES = SETTINGS_NAV_ENTRIES.filter(
-  (entry) => entry.to !== "/settings/model" && entry.to !== "/settings/mcp",
+  (entry) => entry.to !== "/settings/model" && entry.to !== "/settings/plugins",
 );
 
 /** 模型配置区底栏的三个页面：选用模型、管理服务商、新增来源。 */

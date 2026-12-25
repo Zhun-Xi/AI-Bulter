@@ -15,6 +15,7 @@ import {
   findNodeInRecord,
   renameDefaultTitle,
 } from "./conversation_mock";
+import { reconcileHistoryConversation } from "./history_mock";
 import {
   BUILTIN_ECHO_SERVER_ID,
   DEFAULT_CONVERSATION_TITLE,
@@ -272,8 +273,11 @@ function shouldRunEchoTool(message: string): boolean {
   if (!/echo/i.test(message)) {
     return false;
   }
-  return loadMockDatabase().mcp_servers.some(
-    (server) => server.id === BUILTIN_ECHO_SERVER_ID && server.isBuiltin && server.enabled,
+  return loadMockDatabase().plugins.some(
+    (plugin) =>
+      plugin.id === BUILTIN_ECHO_SERVER_ID &&
+      plugin.source === "builtin" &&
+      plugin.enabled,
   );
 }
 
@@ -764,12 +768,13 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
     const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
     renameDefaultTitle(record, content);
     refreshConversationSummary(record);
-    if (existing_id) {
-      persistConversationRecord(record);
-    } else if (is_temp) {
-      registerTempSession(record);
+    if (record.summary.isTemp) {
+      if (!existing_id) {
+        registerTempSession(record);
+      }
     } else {
       persistConversationRecord(record);
+      reconcileHistoryConversation(target_id);
     }
 
     emitEvent(channel, {
@@ -816,6 +821,7 @@ async function handleRegenerateMessage(args: MockArgs): Promise<void> {
     const sibling = createAssistantSibling(record, original);
     refreshConversationSummary(record);
     persistConversationRecord(record);
+    reconcileHistoryConversation(conversation_id);
 
     emitEvent(channel, {
       type: "started",

@@ -1,5 +1,7 @@
 //! 会话仓储：纯 SQL，不做业务编排。
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
@@ -69,6 +71,7 @@ pub fn create_conversation_with_nodes_in_db(
         params![conversation_id, title, active_node_id, now],
     )?;
     node_store::insert_nodes_in_tx(&tx, conversation_id, nodes)?;
+    crate::history::index::reconcile_conversation(&tx, conversation_id)?;
     tx.commit()?;
 
     let preview = nodes
@@ -99,6 +102,45 @@ pub fn find_conversation_summary(
     Ok(conn
         .query_row(&sql, [conversation_id], map_summary)
         .optional()?)
+}
+
+/// 历史查询用的会话头信息：当前标题与活跃节点。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationHeader {
+    pub id: String,
+    pub title: String,
+    pub active_node_id: Option<String>,
+}
+
+/// 批量读取一组会话的当前标题与活跃节点；不存在的 id 不出现在结果中。
+pub fn find_conversation_headers(
+    conn: &Connection,
+    conversation_ids: &[String],
+) -> AppResult<HashMap<String, ConversationHeader>> {
+    let mut headers = HashMap::new();
+    if conversation_ids.is_empty() {
+        return Ok(headers);
+    }
+    let placeholders = vec!["?"; conversation_ids.len()].join(", ");
+    let sql = format!(
+        "SELECT id, title, active_node_id FROM conversations WHERE id IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        rusqlite::params_from_iter(conversation_ids.iter().map(String::as_str)),
+        |row| {
+            Ok(ConversationHeader {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                active_node_id: row.get(2)?,
+            })
+        },
+    )?;
+    for row in rows {
+        let header = row?;
+        headers.insert(header.id.clone(), header);
+    }
+    Ok(headers)
 }
 
 pub fn list_conversation_summaries(

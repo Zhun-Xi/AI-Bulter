@@ -3,9 +3,12 @@
 pub mod app;
 pub mod conversation;
 pub mod document;
+pub mod history;
 pub mod mcp;
 pub mod memory;
 pub mod model_config;
+pub mod plugin;
+pub mod proactive;
 pub mod schedule;
 pub mod streaming;
 

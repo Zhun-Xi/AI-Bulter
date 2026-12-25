@@ -3,7 +3,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowUpRight,
   Check,
-  Ellipsis,
   Folder,
   FolderInput,
   Pencil,
@@ -17,17 +16,13 @@ import { cn } from "@/shared/lib/cn";
 import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
 import { Button } from "@/ui/primitives/button";
+import { Badge } from "@/ui/primitives/badge";
 import { TextInput } from "@/ui/primitives/input";
 import { Alert } from "@/ui/primitives/alert";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-} from "@/ui/primitives/dialog";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/primitives/menu";
+import { Menu, MenuContent, MenuItem, MenuSeparator } from "@/ui/primitives/menu";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
+import { SidebarFormSheet } from "./sidebar_form_sheet";
+import { SidebarRowMenuTrigger } from "./sidebar_row_action";
 
 const LONG_PRESS_MS = 500;
 
@@ -173,9 +168,9 @@ export function ConversationItem({
           setMenuOpen(true);
         }}
         className={cn(
-          "group flex min-h-10 w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-control px-2.5 py-1.5",
+          "group flex min-h-10 touch:min-h-11 w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-control px-2.5 py-1.5",
           "text-[14px] text-fg-soft transition-colors duration-[var(--duration-instant)] hover:bg-hover hover:text-fg",
-          is_active && "bg-hover font-medium text-fg",
+          is_active && "bg-accent-soft font-medium text-accent hover:bg-accent-soft hover:text-accent",
         )}
       >
         <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
@@ -184,32 +179,25 @@ export function ConversationItem({
             role="status"
             aria-label="正在生成回复"
             title="正在生成回复"
-            className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent"
+            className="status-dot-pulse size-1.5 shrink-0 rounded-full bg-accent"
           />
         ) : null}
-        {conversation.isTemp ? (
-          <span className="shrink-0 rounded-pill bg-accent-soft px-1.5 text-[10.5px] leading-4 text-accent">
-            临时
-          </span>
-        ) : null}
-        <span className="shrink-0 whitespace-nowrap tabular-nums text-[11px] text-muted max-md:hidden group-hover:hidden">
+        {conversation.isTemp ? <Badge tone="accent">临时</Badge> : null}
+        <span className="shrink-0 whitespace-nowrap tabular-nums text-[11px] text-muted max-md:hidden group-hover:opacity-0 transition-opacity duration-[var(--duration-instant)]">
           {formatRelativeTime(conversation.lastMessageAt)}
         </span>
 
         <Menu open={is_menu_open} onOpenChange={setMenuOpen}>
-          <MenuTrigger
-            aria-label="会话操作"
+          <SidebarRowMenuTrigger
+            label="会话操作"
             data-row-action=""
             onPointerDown={(event) => event.stopPropagation()}
             className={cn(
-              "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted transition-opacity",
-              "hover:bg-hover hover:text-fg",
+              "transition-opacity",
               // 触控环境没有悬停：入口常显。
               "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
             )}
-          >
-            <Ellipsis size={14} />
-          </MenuTrigger>
+          />
           <MenuContent align="end">
             {conversation.isTemp ? (
               <MenuItem onSelect={() => void handleConvertTemp()}>
@@ -245,33 +233,39 @@ export function ConversationItem({
         </Menu>
       </div>
 
-      <Dialog open={is_rename_open} onOpenChange={setRenameOpen}>
-        <DialogContent size="sm">
-          <DialogHeader title="重命名会话" description="修改后立即生效。" />
-          <DialogBody>
-            <TextInput
-              value={title_draft}
-              autoFocus={!is_narrow}
-              placeholder="会话标题"
-              onChange={(event) => setTitleDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void handleRename();
-                }
-              }}
-            />
-          </DialogBody>
-          <DialogFooter>
+      <SidebarFormSheet
+        open={is_rename_open}
+        onOpenChange={setRenameOpen}
+        title="重命名会话"
+        description="修改后立即生效。"
+        footer={
+          <>
             <Button variant="ghost" onClick={() => setRenameOpen(false)}>
               取消
             </Button>
-            <Button variant="primary" disabled={!title_draft.trim()} onClick={() => void handleRename()}>
+            <Button
+              variant="primary"
+              disabled={!title_draft.trim()}
+              onClick={() => void handleRename()}
+            >
               保存
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </>
+        }
+      >
+        <TextInput
+          value={title_draft}
+          autoFocus={!is_narrow}
+          placeholder="会话标题"
+          onChange={(event) => setTitleDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void handleRename();
+            }
+          }}
+        />
+      </SidebarFormSheet>
 
       <Alert
         open={is_delete_open}
@@ -284,57 +278,56 @@ export function ConversationItem({
         ]}
       />
 
-      <Dialog open={is_move_open} onOpenChange={setMoveOpen}>
-        <DialogContent size="sm">
-          <DialogHeader
-            title="移动到文件夹"
-            description="选择「不归类」可把会话移回「最近」。"
-          />
-          <DialogBody>
-            <div className="flex max-h-[320px] flex-col gap-1 overflow-y-auto">
-              <button
-                type="button"
-                onClick={() => void handleMoveToFolder(null)}
-                className={cn(
-                  "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-2 text-left text-[14px] text-fg transition-colors hover:bg-hover",
-                  conversation.folderId === null && "font-medium",
-                )}
-              >
-                <Folder size={15} className="text-muted" />
-                <span className="flex-1">不归类</span>
-                {conversation.folderId === null ? <Check size={15} className="text-accent" /> : null}
-              </button>
-              {folders.map((folder) => (
-                <button
-                  key={folder.id}
-                  type="button"
-                  onClick={() => void handleMoveToFolder(folder.id)}
-                  className={cn(
-                    "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-2 text-left text-[14px] text-fg transition-colors hover:bg-hover",
-                    conversation.folderId === folder.id && "font-medium",
-                  )}
-                >
-                  <Folder size={15} className="text-muted" />
-                  <span className="min-w-0 flex-1 truncate">{folder.name}</span>
-                  {conversation.folderId === folder.id ? (
-                    <Check size={15} className="text-accent" />
-                  ) : null}
-                </button>
-              ))}
-              {folders.length === 0 ? (
-                <p className="px-2.5 py-2 text-[13px] text-muted">
-                  还没有文件夹，可在侧栏新建。
-                </p>
+      <SidebarFormSheet
+        open={is_move_open}
+        onOpenChange={setMoveOpen}
+        title="移动到文件夹"
+        description="选择「不归类」可把会话移回「最近」。"
+        footer={
+          <Button variant="ghost" onClick={() => setMoveOpen(false)}>
+            取消
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-1">
+          <button
+            type="button"
+            onClick={() => void handleMoveToFolder(null)}
+            className={cn(
+              "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-2 text-left text-[14px] text-fg transition-colors hover:bg-hover",
+              conversation.folderId === null &&
+                "bg-accent-soft font-medium text-accent hover:bg-accent-soft",
+            )}
+          >
+            <Folder size={15} className="text-muted" />
+            <span className="flex-1">不归类</span>
+            {conversation.folderId === null ? <Check size={15} className="text-accent" /> : null}
+          </button>
+          {folders.map((folder) => (
+            <button
+              key={folder.id}
+              type="button"
+              onClick={() => void handleMoveToFolder(folder.id)}
+              className={cn(
+                "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-2 text-left text-[14px] text-fg transition-colors hover:bg-hover",
+                conversation.folderId === folder.id &&
+                  "bg-accent-soft font-medium text-accent hover:bg-accent-soft",
+              )}
+            >
+              <Folder size={15} className="text-muted" />
+              <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+              {conversation.folderId === folder.id ? (
+                <Check size={15} className="text-accent" />
               ) : null}
-            </div>
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setMoveOpen(false)}>
-              取消
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </button>
+          ))}
+          {folders.length === 0 ? (
+            <p className="px-2.5 py-2 text-[13px] text-muted">
+              还没有文件夹，可在侧栏新建。
+            </p>
+          ) : null}
+        </div>
+      </SidebarFormSheet>
     </>
   );
 }

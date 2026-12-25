@@ -3,10 +3,12 @@ import { MessageSquare } from "lucide-react";
 import type { ConversationNode, SummaryItem } from "@/types/domain";
 import { useChatStore, selectActivePath } from "@/stores/chat_store";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
+import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { ChatColumnWidthProvider, type ChatColumnWidthStore } from "./animated_bubble";
 import { MessageItem } from "./message_item";
 import type { ChatModelSelection } from "./model_selector";
 import { ProcessDrawer, type ProcessRoundArchive } from "./process_drawer";
+import { ScrollToBottomButton, useScrollToBottom } from "./scroll_to_bottom_button";
 import { SummaryBar } from "./summary_bar";
 import { resolveNodeProcessItems } from "./summary_icons";
 import { useSummaryQueue } from "./summary_queue";
@@ -195,6 +197,16 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
   const previous_active_id_ref = useRef<string | null>(null);
   const previous_pending_approval_id_ref = useRef<string | null>(null);
 
+  const is_initial_loading = is_loading && active_path.length === 0;
+  const scroll_bottom = useScrollToBottom({
+    scroll_ref: container_ref,
+    content_ref,
+    enabled: !is_initial_loading && active_path.length > 0,
+    on_scroll_start: () => {
+      is_near_bottom_ref.current = true;
+    },
+  });
+
   useLayoutEffect(() => {
     const container = container_ref.current;
     if (!container) {
@@ -202,11 +214,18 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     }
     const is_active_changed = previous_active_id_ref.current !== active_node_id;
     previous_active_id_ref.current = active_node_id;
-    if (is_active_changed || is_near_bottom_ref.current) {
+    if (is_active_changed) {
+      container.scrollTop = container.scrollHeight;
+      is_near_bottom_ref.current = true;
+      scroll_bottom.sync();
+      return;
+    }
+    if (is_near_bottom_ref.current && !scroll_bottom.is_auto_scrolling_ref.current) {
       container.scrollTop = container.scrollHeight;
       is_near_bottom_ref.current = true;
     }
-  }, [active_node_id, active_path.length, last_blocks_fingerprint]);
+    scroll_bottom.sync();
+  }, [active_node_id, active_path.length, last_blocks_fingerprint, scroll_bottom.sync]);
 
   const pending_approval_id = pending_approval?.toolCallId ?? null;
 
@@ -254,11 +273,20 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
           column_listeners_ref.current.forEach((listener) => listener(next_col_width));
         }
       }
-      if (!pending_approval_id && is_near_bottom_ref.current && scroll_raf === null) {
+      if (
+        !pending_approval_id &&
+        is_near_bottom_ref.current &&
+        !scroll_bottom.is_auto_scrolling_ref.current &&
+        scroll_raf === null
+      ) {
         scroll_raf = window.requestAnimationFrame(() => {
           scroll_raf = null;
           const next_scroll_height = container.scrollHeight;
-          if (is_near_bottom_ref.current && next_scroll_height > last_scroll_height) {
+          if (
+            is_near_bottom_ref.current &&
+            !scroll_bottom.is_auto_scrolling_ref.current &&
+            next_scroll_height > last_scroll_height
+          ) {
             container.scrollTop = next_scroll_height;
           }
           last_scroll_height = next_scroll_height;
@@ -323,20 +351,22 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     if (!container) {
       return;
     }
+    if (scroll_bottom.is_auto_scrolling_ref.current) {
+      return;
+    }
     const distance =
       container.scrollHeight - container.scrollTop - container.clientHeight;
     is_near_bottom_ref.current = distance < NEAR_BOTTOM_THRESHOLD_PX;
   }
 
-  const is_initial_loading = is_loading && active_path.length === 0;
-
   return (
-    <div
-      ref={container_ref}
-      onScroll={handleScroll}
-      data-page-content=""
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-    >
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ElasticScrollView
+        scroll_ref={container_ref}
+        onScroll={handleScroll}
+        data-page-content=""
+        className="min-h-0 flex-1"
+      >
       <ChatColumnWidthProvider store={column_store}>
         <div
           ref={content_ref}
@@ -444,6 +474,12 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
         active_round_id={drawer_round_id}
         on_select_round={setDrawerRoundId}
         on_close={() => setDrawerRoundId(null)}
+      />
+      </ElasticScrollView>
+
+      <ScrollToBottomButton
+        visible={scroll_bottom.is_visible}
+        on_click={scroll_bottom.scroll_to_bottom}
       />
     </div>
   );

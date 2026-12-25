@@ -4,6 +4,7 @@ import type { ScheduleOccurrence } from "@/types/domain";
 import { formatClock, formatDayWithWeekday } from "@/shared/lib/format_datetime";
 import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
+import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import {
   describeTimeOfSpan,
   isOccurrenceOverdue,
@@ -77,7 +78,7 @@ export function ScheduleTimelineView({
         <span className="text-[12px] text-muted">00:00–24:00 · 重叠日程自动分列</span>
       </header>
       <div className="overflow-hidden rounded-card bg-surface shadow-card">
-        <div className="max-h-[calc(100vh-260px)] overflow-y-auto">
+        <ElasticScrollView className="max-h-[calc(100vh-260px)]">
           <div
             className="relative grid"
             style={{
@@ -130,7 +131,7 @@ export function ScheduleTimelineView({
               on_toggle={on_toggle}
             />
           ) : null}
-        </div>
+        </ElasticScrollView>
       </div>
     </section>
   );
@@ -301,9 +302,9 @@ function NarrowTimeline({
         <h3 className="text-[15px] font-medium text-fg">{formatDayWithWeekday(day_start)}</h3>
         <span className="text-[12px] text-muted">按小时排列</span>
       </header>
-      <div
-        ref={scroll_ref}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-card bg-surface shadow-card"
+      <ElasticScrollView
+        scroll_ref={scroll_ref}
+        className="min-h-0 flex-1 rounded-card bg-surface shadow-card"
       >
         {Array.from({ length: END_HOUR - START_HOUR }, (_, index) => {
           const hour = START_HOUR + index;
@@ -364,7 +365,7 @@ function NarrowTimeline({
             on_toggle={on_toggle}
           />
         ) : null}
-      </div>
+      </ElasticScrollView>
     </section>
   );
 }

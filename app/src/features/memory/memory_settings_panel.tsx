@@ -269,16 +269,16 @@ export function MemorySettingsPanel({
               <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
                 {is_memory_enabled
                   ? "AI 可以在对话中检索、新增、更新和删除记忆；删除需要逐次确认。"
-                  : "内置记忆服务器已停用，AI 不会写入或检索记忆。可在 MCP 页重新启用。"}
+                  : "内置记忆服务器已停用，AI 不会写入或检索记忆。可在插件页重新启用。"}
               </p>
               <Button
                 size="sm"
                 variant="secondary"
                 className="mt-2 max-sm:min-h-11 max-sm:w-full"
-                onClick={() => navigate("/settings/mcp")}
+                onClick={() => navigate("/settings/plugins")}
               >
                 <Plug size={13} />
-                管理 MCP
+                管理插件
               </Button>
             </div>
           </div>

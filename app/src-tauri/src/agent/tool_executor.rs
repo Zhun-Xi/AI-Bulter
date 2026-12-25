@@ -1,12 +1,12 @@
-//! 工具执行器：解析参数 → 检查服务器可用 → 带超时调用 MCP → 截断超长结果。
+//! 工具执行器：解析参数 → 委托插件宿主统一执行 → 截断超长结果。
 //!
 //! 审批不在这里做：调用方先完成审批状态机，再进入本执行器。
+//! 内置插件工具在进程内执行，外部 MCP 工具由 `McpManager` 调用；
 //! 错误一律转成工具结果回填模型，不直接终止整轮。
 
 use std::time::Duration;
 
 use crate::AppState;
-use crate::store::mcp_store;
 use crate::tools::definitions::{ToolCallRequest, ToolCallResult};
 use crate::tools::registry::ToolRegistry;
 
@@ -34,68 +34,22 @@ pub async fn execute_tool(
         }
     };
 
-    let row = match state
-        .db
-        .with_conn(|conn| mcp_store::find_mcp_server_row(conn, &server_id))
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => {
-            return ToolCallResult::failure(format!("MCP 服务器 {server_id} 不存在"));
-        }
-        Err(err) => {
-            return ToolCallResult::failure(format!("读取 MCP 配置失败: {err}"));
-        }
-    };
-    if !row.enabled {
-        return ToolCallResult::failure(format!("MCP 服务器 {server_id} 已停用"));
-    }
-
-    if server_id == crate::memory::BUILTIN_MEMORY_SERVER_ID {
-        // 内置记忆库在进程内执行，不经过 MCP 连接。
-        let outcome = tokio::time::timeout(
-            TOOL_TIMEOUT,
-            crate::memory::builtin_mcp::execute(
-                &state.memory,
-                &state.db,
-                context,
-                &tool_name,
-                &arguments,
-            ),
-        )
-        .await;
-        return match outcome {
-            Ok(Ok(text)) => ToolCallResult::success(truncate_tool_result(text)),
-            Ok(Err(message)) => ToolCallResult::failure(format!("工具执行失败: {message}")),
-            Err(_) => {
-                ToolCallResult::failure(format!("工具执行超时（{} 秒）", TOOL_TIMEOUT.as_secs()))
-            }
-        };
-    }
-
-    if server_id == crate::schedule::BUILTIN_SCHEDULE_SERVER_ID {
-        // 内置日程在进程内执行，不经过 MCP 连接；删除时凭 data_dir 清理附件目录。
-        let db = &state.db;
-        let data_dir = &state.data_dir;
-        let outcome = tokio::time::timeout(TOOL_TIMEOUT, async {
-            crate::schedule::builtin_mcp::execute(db, data_dir, &tool_name, &arguments)
-        })
-        .await;
-        return match outcome {
-            Ok(Ok(text)) => ToolCallResult::success(truncate_tool_result(text)),
-            Ok(Err(message)) => ToolCallResult::failure(format!("工具执行失败: {message}")),
-            Err(_) => {
-                ToolCallResult::failure(format!("工具执行超时（{} 秒）", TOOL_TIMEOUT.as_secs()))
-            }
-        };
-    }
-
     let outcome = tokio::time::timeout(
         TOOL_TIMEOUT,
-        state.mcp.call_tool(&row, &tool_name, arguments),
+        state.plugins.invoke_tool(
+            state,
+            Some(context),
+            &server_id,
+            &tool_name,
+            arguments,
+        ),
     )
     .await;
     match outcome {
-        Ok(Ok(text)) => ToolCallResult::success(truncate_tool_result(text)),
+        Ok(Ok(execution)) => ToolCallResult::success_with_blocks(
+            truncate_tool_result(execution.content),
+            execution.blocks,
+        ),
         Ok(Err(err)) => ToolCallResult::failure(format!("工具执行失败: {err}")),
         Err(_) => ToolCallResult::failure(format!("工具执行超时（{} 秒）", TOOL_TIMEOUT.as_secs())),
     }
@@ -124,10 +78,12 @@ mod tests {
     use super::*;
     use crate::error::AppResult;
     use crate::llm::secret_store::SecretStore;
+    use crate::plugin::PluginHost;
     use crate::session::generation_registry::GenerationRegistry;
     use crate::session::temp_session_store::TempSessionStore;
     use crate::store::db::Database;
     use crate::store::migration;
+    use crate::store::plugin_store;
 
     fn test_state() -> AppState {
         let database = Database::open_in_memory().expect("内存库打开失败");
@@ -137,6 +93,7 @@ mod tests {
                 Ok(())
             })
             .expect("迁移失败");
+        let plugins = PluginHost::new(&database).expect("插件宿主初始化失败");
         AppState {
             db: database,
             temp_sessions: TempSessionStore::new(),
@@ -144,6 +101,7 @@ mod tests {
             secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
+            plugins,
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
             memory: crate::memory::MemoryService::new(std::env::temp_dir()),
             data_dir: std::path::PathBuf::from("."),
@@ -170,6 +128,7 @@ mod tests {
             .expect("迁移失败");
         let data_dir = temp.path().join("data");
         std::fs::create_dir_all(&data_dir).expect("数据目录创建失败");
+        let plugins = PluginHost::new(&database).expect("插件宿主初始化失败");
         AppState {
             db: database,
             temp_sessions: TempSessionStore::new(),
@@ -177,6 +136,7 @@ mod tests {
             secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
+            plugins,
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
             memory: crate::memory::MemoryService::with_embedder(
                 data_dir,
@@ -206,11 +166,22 @@ mod tests {
         }
     }
 
+    fn ui_call(tool_name: &str, arguments_json: &str) -> ToolCallRequest {
+        ToolCallRequest {
+            id: "call_ui".into(),
+            server_id: "builtin-ui".into(),
+            tool_name: tool_name.into(),
+            model_name: format!("builtin-ui__{tool_name}"),
+            arguments_json: arguments_json.into(),
+        }
+    }
+
     fn enable_echo(state: &AppState) {
         state
             .db
-            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
+            .with_conn(|conn| plugin_store::set_plugin_enabled(conn, "builtin-echo", true))
             .expect("启用内置 Echo 失败");
+        state.plugins.bump_revision();
     }
 
     #[tokio::test]
@@ -227,6 +198,7 @@ mod tests {
         assert!(result.ok);
         assert!(!result.is_error);
         assert_eq!(result.content, "hi");
+        assert!(result.blocks.is_empty());
     }
 
     #[tokio::test]
@@ -273,6 +245,28 @@ mod tests {
         let result = execute_tool(&state, &memory_context(), &ToolRegistry::default(), &call).await;
         assert!(result.is_error);
         assert!(result.content.contains("未知工具"));
+    }
+
+    #[tokio::test]
+    async fn builtin_ui_tool_returns_message_block() {
+        let state = test_state();
+        let result = execute_tool(
+            &state,
+            &memory_context(),
+            &ToolRegistry::default(),
+            &ui_call(
+                "show_cards",
+                r#"{"cardType":"schedule","itemIds":["s1","s2"],"title":"今日待办"}"#,
+            ),
+        )
+        .await;
+        assert!(result.ok, "{}", result.content);
+        assert_eq!(result.blocks.len(), 1);
+        assert!(matches!(
+            &result.blocks[0],
+            crate::store::models::MessageBlock::FeatureCard { card_type, item_ids, .. }
+                if card_type == "schedule" && item_ids.len() == 2
+        ));
     }
 
     #[tokio::test]
@@ -333,8 +327,9 @@ mod tests {
         let state = memory_state(&temp);
         state
             .db
-            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-memory", false))
+            .with_conn(|conn| plugin_store::set_plugin_enabled(conn, "builtin-memory", false))
             .expect("停用内置记忆库失败");
+        state.plugins.bump_revision();
 
         let result = execute_tool(
             &state,

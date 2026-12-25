@@ -3,11 +3,14 @@
 pub mod agent;
 pub mod commands;
 pub mod error;
+pub mod history;
 pub mod ingest;
 pub mod llm;
 pub mod mcp;
 pub mod memory;
 pub mod paths;
+pub mod plugin;
+pub mod proactive;
 pub mod schedule;
 pub mod session;
 pub mod store;
@@ -21,6 +24,7 @@ use crate::agent::approval_registry::ApprovalRegistry;
 use crate::llm::compaction::CompactionCache;
 use crate::llm::secret_store::SecretStore;
 use crate::mcp::McpManager;
+use crate::plugin::PluginHost;
 use crate::session::generation_registry::GenerationRegistry;
 use crate::session::temp_session_store::TempSessionStore;
 use crate::store::db::Database;
@@ -32,6 +36,8 @@ pub struct AppState {
     pub secrets: SecretStore,
     pub approvals: ApprovalRegistry,
     pub mcp: McpManager,
+    /// 插件宿主：统一插件目录、上游工具注册与内部工具执行。
+    pub plugins: PluginHost,
     /// 摘要压缩缓存：只存内存，进程重启自然丢失。
     pub compaction_cache: CompactionCache,
     /// 记忆库业务服务；向量模型按需懒加载。
@@ -89,11 +95,17 @@ pub fn run() {
                 if removed > 0 {
                     tracing::info!(count = removed, "已清理没有消息的空会话");
                 }
+                // 历史索引回填必须在会话树修复/流式复位/空会话清理之后，
+                // 保证回填基于修复后的活跃路径。
+                if history::index::ensure_bootstrapped(conn)? {
+                    tracing::info!("已回填全历史列表索引");
+                }
                 Ok(())
             })?;
 
             let memory = crate::memory::MemoryService::new(data_dir.clone());
             memory.sync_embedding_config_from_db(&db);
+            let plugins = PluginHost::new(&db)?;
 
             app.manage(AppState {
                 db,
@@ -104,6 +116,7 @@ pub fn run() {
                 secrets: SecretStore::new(&data_dir),
                 approvals: ApprovalRegistry::new(),
                 mcp: McpManager::new(),
+                plugins,
                 compaction_cache: CompactionCache::new(),
                 memory,
                 data_dir,
@@ -146,10 +159,19 @@ pub fn run() {
             commands::conversation::delete_node,
             commands::conversation::convert_temp_session,
             commands::conversation::discard_temp_session,
+            commands::history::list_history_rounds,
             commands::streaming::send_message,
             commands::streaming::regenerate_message,
             commands::streaming::stop_generation,
             commands::streaming::resolve_tool_approval,
+            commands::plugin::list_plugins,
+            commands::plugin::set_plugin_enabled,
+            commands::plugin::save_mcp_plugin,
+            commands::plugin::delete_plugin,
+            commands::plugin::test_plugin,
+            commands::proactive::resolve_proactive_home,
+            commands::proactive::list_proactive_services,
+            // 旧 MCP 命令保留为薄兼容包装，底层仅操作 plugins 单一权威。
             commands::mcp::list_mcp_servers,
             commands::mcp::save_mcp_server,
             commands::mcp::delete_mcp_server,

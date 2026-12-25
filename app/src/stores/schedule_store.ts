@@ -31,6 +31,8 @@ interface ScheduleState {
   is_loading: boolean;
   is_saving: boolean;
   last_error: string | null;
+  /** 成功写操作计数：主动服务首页据此在 data_change 时重新求值。 */
+  data_revision: number;
   refresh: () => Promise<void>;
   /** 按窗口刷新展开结果（时间轴/列表切换日期时调用）。 */
   refreshOccurrences: (from: number, to: number) => Promise<void>;
@@ -55,6 +57,10 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
     return message;
   }
 
+  function markDataChanged(): void {
+    set((state) => ({ data_revision: state.data_revision + 1 }));
+  }
+
   return {
     records: [],
     occurrences: [],
@@ -63,6 +69,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
     is_loading: false,
     is_saving: false,
     last_error: null,
+    data_revision: 0,
     refresh: async () => {
       set({ is_loading: true, last_error: null });
       try {
@@ -93,6 +100,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
       try {
         const record = await createSchedule(input);
         await get().refresh();
+        markDataChanged();
         return record;
       } catch (error) {
         reportError(error, "创建日程失败");
@@ -106,6 +114,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
       try {
         const record = await updateSchedule(schedule_id, input);
         await get().refresh();
+        markDataChanged();
         return record;
       } catch (error) {
         reportError(error, "保存日程失败");
@@ -118,6 +127,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
       try {
         await deleteSchedule(schedule_id);
         await get().refresh();
+        markDataChanged();
         return true;
       } catch (error) {
         reportError(error, "删除日程失败");
@@ -128,6 +138,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
       try {
         await setScheduleStatus(schedule_id, status, occurrence_start_at ?? null);
         await get().refresh();
+        markDataChanged();
       } catch (error) {
         reportError(error, "更新日程状态失败");
       }
@@ -136,6 +147,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
       try {
         await setSubtaskStatus(schedule_id, subtask_id, done);
         await get().refresh();
+        markDataChanged();
       } catch (error) {
         reportError(error, "更新子任务失败");
       }
@@ -144,6 +156,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
       try {
         const record = await addScheduleAttachment(schedule_id, file_path, name ?? null);
         await get().refresh();
+        markDataChanged();
         return record;
       } catch (error) {
         reportError(error, "添加附件失败");
@@ -154,6 +167,7 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
       try {
         const record = await removeScheduleAttachment(schedule_id, attachment_id);
         await get().refresh();
+        markDataChanged();
         return record;
       } catch (error) {
         reportError(error, "删除附件失败");

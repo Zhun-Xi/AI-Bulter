@@ -1,20 +1,55 @@
-import { generateId } from "@/shared/lib/id";
 import type {
   McpServerInput,
   McpServerTestResult,
   McpServerView,
-  McpToolInfo,
   McpTransport,
+  PluginView,
 } from "@/types/domain";
 import {
   createMockError,
+  findBuiltinPluginManifest,
   loadMockDatabase,
   readString,
-  saveMockDatabaseNow,
 } from "./mock_state";
-import type { MockArgs, MockHandler } from "./mock_state";
+import type { MockArgs, MockHandler, MockPluginRecord } from "./mock_state";
+import {
+  deletePlugin,
+  saveMcpPlugin,
+  setPluginEnabled,
+  testPlugin,
+  toPluginView,
+} from "./plugin_mock";
 
-const PREVIEW_TEST_MESSAGE = "浏览器预览：模拟连接成功";
+/**
+ * 旧 MCP 命令的薄兼容层：底层统一读写 plugins 状态，
+ * 不再维护第二套 mcp_servers 存储。
+ */
+function toMcpServerView(record: MockPluginRecord): McpServerView {
+  const view: PluginView = toPluginView(record);
+  const transport: McpTransport =
+    view.source === "builtin"
+      ? { kind: "builtin", provider: view.builtinProvider ?? "" }
+      : (view.mcpTransport ?? { kind: "stdio", command: "", args: [], env: [] });
+  return {
+    id: view.id,
+    name: view.name,
+    transport,
+    enabled: view.enabled,
+    isBuiltin: view.source === "builtin",
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
+  };
+}
+
+function listMcpServers(): McpServerView[] {
+  return loadMockDatabase()
+    .plugins.filter(
+      (plugin) =>
+        plugin.source === "mcp" ||
+        Boolean(findBuiltinPluginManifest(plugin.id)?.builtinProvider),
+    )
+    .map(toMcpServerView);
+}
 
 function parseInput(args: MockArgs): McpServerInput {
   const value = args.input;
@@ -22,14 +57,6 @@ function parseInput(args: MockArgs): McpServerInput {
     throw createMockError("invalidInput", "缺少 MCP 服务器参数");
   }
   return value as McpServerInput;
-}
-
-function listMcpServers(): McpServerView[] {
-  return loadMockDatabase().mcp_servers.map((server) => ({ ...server }));
-}
-
-function findMcpServer(server_id: string): McpServerView | undefined {
-  return loadMockDatabase().mcp_servers.find((server) => server.id === server_id);
 }
 
 function isSameTransport(left: McpTransport, right: McpTransport): boolean {
@@ -65,139 +92,95 @@ function isSameTransport(left: McpTransport, right: McpTransport): boolean {
   return false;
 }
 
-/** 与后端 `validate_transport` 一致：只检查传输自身是否合法。 */
-function validateTransport(transport: McpTransport): void {
-  if (transport.kind === "stdio") {
-    if (!transport.command.trim()) {
-      throw createMockError("invalidInput", "stdio 传输的启动命令不能为空");
-    }
-    return;
-  }
-  if (transport.kind === "http") {
-    const url = transport.url.trim();
-    if (!url.startsWith("http://") && !url.startsWith("https://")) {
-      throw createMockError("invalidInput", "HTTP 传输的地址必须以 http:// 或 https:// 开头");
-    }
-    return;
-  }
-  if (!transport.provider.trim()) {
-    throw createMockError("invalidInput", "内置 MCP 提供者不能为空");
-  }
-}
-
 function saveMcpServer(input: McpServerInput): McpServerView {
   const database = loadMockDatabase();
   const requested_id = input.id?.trim() || null;
   const existing = requested_id
-    ? database.mcp_servers.find((server) => server.id === requested_id)
+    ? database.plugins.find((plugin) => plugin.id === requested_id)
     : undefined;
   if (requested_id && !existing) {
     throw createMockError("notFound", `MCP 服务器 ${requested_id} 不存在`);
   }
-
-  const name = (input.name ?? "").trim();
-  if (!name) {
-    throw createMockError("invalidInput", "MCP 服务器名称不能为空");
-  }
-  validateTransport(input.transport);
-
-  const duplicated = database.mcp_servers.some(
-    (server) => server.id !== existing?.id && server.name.trim() === name,
-  );
-  if (duplicated) {
-    throw createMockError("invalidInput", `MCP 服务器名称「${name}」已存在`);
-  }
-
-  if (existing?.isBuiltin) {
-    if (existing.name.trim() !== name) {
+  if (existing?.source === "builtin") {
+    const manifest = findBuiltinPluginManifest(existing.id);
+    const name = (input.name ?? "").trim();
+    if (name !== existing.name) {
       throw createMockError("invalidInput", "内置 MCP 服务器不允许修改名称");
     }
-    if (!isSameTransport(existing.transport, input.transport)) {
+    const expected_transport: McpTransport = {
+      kind: "builtin",
+      provider: manifest?.builtinProvider ?? "",
+    };
+    if (!isSameTransport(expected_transport, input.transport)) {
       throw createMockError("invalidInput", "内置 MCP 服务器不允许修改传输方式");
     }
+    const updated =
+      typeof input.enabled === "boolean"
+        ? setPluginEnabled(existing.id, input.enabled)
+        : toPluginView(existing);
+    return {
+      id: updated.id,
+      name: updated.name,
+      transport: expected_transport,
+      enabled: updated.enabled,
+      isBuiltin: true,
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
+    };
   }
-
-  const now = Date.now();
-  const view: McpServerView = {
-    id: existing?.id ?? generateId(),
-    name,
+  if (input.transport.kind === "builtin") {
+    throw createMockError("invalidInput", "内置 MCP 服务器不允许新增");
+  }
+  const view = saveMcpPlugin({
+    id: input.id ?? null,
+    name: input.name,
     transport: input.transport,
-    enabled: input.enabled ?? existing?.enabled ?? false,
-    isBuiltin: existing?.isBuiltin ?? false,
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
+    enabled: input.enabled ?? null,
+  });
+  return {
+    id: view.id,
+    name: view.name,
+    transport: view.mcpTransport ?? input.transport,
+    enabled: view.enabled,
+    isBuiltin: false,
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
   };
-
-  const index = database.mcp_servers.findIndex((server) => server.id === view.id);
-  if (index >= 0) {
-    database.mcp_servers[index] = view;
-  } else {
-    database.mcp_servers.push(view);
-  }
-  saveMockDatabaseNow();
-  return { ...view };
-}
-
-function deleteMcpServer(server_id: string): void {
-  const database = loadMockDatabase();
-  const server = database.mcp_servers.find((item) => item.id === server_id);
-  if (!server) {
-    throw createMockError("notFound", `MCP 服务器 ${server_id} 不存在`);
-  }
-  if (server.isBuiltin) {
-    throw createMockError("invalidInput", "内置 MCP 服务器不允许删除");
-  }
-  database.mcp_servers = database.mcp_servers.filter((item) => item.id !== server_id);
-  saveMockDatabaseNow();
 }
 
 function setMcpServerEnabled(server_id: string, enabled: boolean): McpServerView {
-  const database = loadMockDatabase();
-  const server = database.mcp_servers.find((item) => item.id === server_id);
-  if (!server) {
-    throw createMockError("notFound", `MCP 服务器 ${server_id} 不存在`);
-  }
-  const updated: McpServerView = { ...server, enabled, updatedAt: Date.now() };
-  database.mcp_servers = database.mcp_servers.map((item) =>
-    item.id === server_id ? updated : item,
-  );
-  saveMockDatabaseNow();
-  return { ...updated };
+  const view = setPluginEnabled(server_id, enabled);
+  return {
+    id: view.id,
+    name: view.name,
+    transport:
+      view.source === "builtin"
+        ? { kind: "builtin", provider: view.builtinProvider ?? "" }
+        : (view.mcpTransport ?? { kind: "stdio", command: "", args: [], env: [] }),
+    enabled: view.enabled,
+    isBuiltin: view.source === "builtin",
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
+  };
 }
 
 async function testMcpServer(server_id: string): Promise<McpServerTestResult> {
-  const server = findMcpServer(server_id);
-  if (!server) {
-    throw createMockError("notFound", `MCP 服务器 ${server_id} 不存在`);
-  }
-  const started_at = Date.now();
-  await new Promise((resolve) => {
-    window.setTimeout(resolve, 150);
-  });
-
-  const tools: McpToolInfo[] =
-    server.transport.kind === "builtin"
-      ? [{ name: "echo", description: "原样返回 text，用于联调工具调用链路" }]
-      : [
-          {
-            name: "echo",
-            description: "浏览器预览为模拟连接，真实工具列表需在桌面端获取。",
-          },
-        ];
-
-  return {
-    ok: true,
-    message: `${PREVIEW_TEST_MESSAGE}，共 ${tools.length} 个工具`,
-    latencyMs: Date.now() - started_at,
-    tools,
-  };
+  return testPlugin(server_id);
 }
 
 export const mcp_command_handlers: Record<string, MockHandler> = {
   list_mcp_servers: () => listMcpServers(),
   save_mcp_server: (args) => saveMcpServer(parseInput(args)),
   delete_mcp_server: (args) => {
-    deleteMcpServer(readString(args, "serverId"));
+    const server_id = readString(args, "serverId");
+    const plugin = loadMockDatabase().plugins.find((item) => item.id === server_id);
+    if (!plugin) {
+      throw createMockError("notFound", `MCP 服务器 ${server_id} 不存在`);
+    }
+    if (plugin.source === "builtin") {
+      throw createMockError("invalidInput", "内置 MCP 服务器不允许删除");
+    }
+    deletePlugin(server_id);
     return undefined;
   },
   set_mcp_server_enabled: (args) =>

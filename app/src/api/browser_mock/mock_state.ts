@@ -6,6 +6,7 @@ import type {
   ConversationNode,
   ConversationSummary,
   McpServerView,
+  McpTransport,
   MemoryHistoryEntry,
   MemoryRecord,
   MemorySettings,
@@ -14,6 +15,8 @@ import type {
   ModelReasoningDialect,
   ModelReasoningEffort,
   ModelSetting,
+  PluginCapabilityTag,
+  PluginSource,
   ScheduleRecord,
   ToolApprovalDecision,
   ToolApprovalRequest,
@@ -28,6 +31,11 @@ export const BUILTIN_MEMORY_SERVER_ID = "builtin-memory";
 export const BUILTIN_MEMORY_SERVER_NAME = "内置记忆库";
 export const BUILTIN_SCHEDULE_SERVER_ID = "builtin-schedule";
 export const BUILTIN_SCHEDULE_SERVER_NAME = "内置日程";
+export const BUILTIN_UI_PLUGIN_ID = "builtin-ui";
+export const BUILTIN_UI_PLUGIN_NAME = "内置交互工具";
+export const PROACTIVE_FIRST_OPEN_DATE_KEY = "proactive.first_home_open_date";
+export const HISTORY_INDEX_VERSION_KEY = "history.index.version";
+export const HISTORY_INDEX_VERSION = "1";
 
 export type MockArgs = Record<string, unknown>;
 export type MockHandler = (args: MockArgs) => unknown;
@@ -78,12 +86,143 @@ export interface MockMemoryEvidenceCleanup {
   resolvedAt: number | null;
 }
 
-interface MockDatabase {
-  version: 4;
+/** 插件目录行：内置插件只持久化启用状态与时间，外部 MCP 另存 transport。 */
+export interface MockPluginRecord {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  source: PluginSource;
+  enabled: boolean;
+  isSystem: boolean;
+  mcpTransport: McpTransport | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MockBuiltinPluginManifest {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  builtinProvider: string | null;
+  isSystem: boolean;
+  defaultEnabled: boolean;
+  toolCount: number;
+  proactiveServiceCount: number;
+  dataProviders: string[];
+  capabilities: PluginCapabilityTag[];
+}
+
+/** 内置插件清单：与后端 `plugin/builtin.rs` 的 manifest 对齐。 */
+export const BUILTIN_PLUGIN_MANIFESTS: MockBuiltinPluginManifest[] = [
+  {
+    id: BUILTIN_ECHO_SERVER_ID,
+    name: BUILTIN_ECHO_SERVER_NAME,
+    description: "原样回显输入文本，用于联调工具调用链路。",
+    version: "1.0.0",
+    builtinProvider: "echo",
+    isSystem: false,
+    defaultEnabled: false,
+    toolCount: 1,
+    proactiveServiceCount: 0,
+    dataProviders: [],
+    capabilities: ["mcpServer", "tools"],
+  },
+  {
+    id: BUILTIN_MEMORY_SERVER_ID,
+    name: BUILTIN_MEMORY_SERVER_NAME,
+    description: "检索、新增、更新与删除长期记忆，并追溯原始依据。",
+    version: "1.0.0",
+    builtinProvider: "memory",
+    isSystem: false,
+    defaultEnabled: true,
+    toolCount: 6,
+    proactiveServiceCount: 0,
+    dataProviders: [],
+    capabilities: ["mcpServer", "tools"],
+  },
+  {
+    id: BUILTIN_SCHEDULE_SERVER_ID,
+    name: BUILTIN_SCHEDULE_SERVER_NAME,
+    description: "管理待办、提醒与事件，并为首页主动服务提供日程数据。",
+    version: "1.0.0",
+    builtinProvider: "schedule",
+    isSystem: false,
+    defaultEnabled: true,
+    toolCount: 6,
+    proactiveServiceCount: 1,
+    dataProviders: ["schedule.occurrences", "schedule.next"],
+    capabilities: ["mcpServer", "tools", "dataProviders", "proactiveServices"],
+  },
+  {
+    id: BUILTIN_UI_PLUGIN_ID,
+    name: BUILTIN_UI_PLUGIN_NAME,
+    description: "向对话流发送正文气泡与功能卡片，是聊天流程必需的系统插件。",
+    version: "1.0.0",
+    builtinProvider: null,
+    isSystem: true,
+    defaultEnabled: true,
+    toolCount: 2,
+    proactiveServiceCount: 0,
+    dataProviders: [],
+    capabilities: ["internalTools"],
+  },
+];
+
+export function findBuiltinPluginManifest(id: string): MockBuiltinPluginManifest | undefined {
+  return BUILTIN_PLUGIN_MANIFESTS.find((manifest) => manifest.id === id);
+}
+
+export function createBuiltinPluginRecord(
+  manifest: MockBuiltinPluginManifest,
+  now = Date.now(),
+  enabled?: boolean,
+): MockPluginRecord {
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    description: manifest.description,
+    version: manifest.version,
+    source: "builtin",
+    enabled: manifest.isSystem ? true : (enabled ?? manifest.defaultEnabled),
+    isSystem: manifest.isSystem,
+    mcpTransport: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** 内置条目的名称/描述/版本/系统标记以代码 manifest 为准，只保留表里的启用状态与时间。 */
+export function normalizeBuiltinPluginRecord(
+  record: MockPluginRecord,
+  manifest: MockBuiltinPluginManifest,
+): MockPluginRecord {
+  return {
+    ...record,
+    id: manifest.id,
+    name: manifest.name,
+    description: manifest.description,
+    version: manifest.version,
+    source: "builtin",
+    enabled: manifest.isSystem ? true : record.enabled,
+    isSystem: manifest.isSystem,
+    mcpTransport: null,
+  };
+}
+
+export interface MockHistoryRoundLink {
+  userNodeId: string;
+  conversationId: string;
+  sortAt: number;
+}
+
+export interface MockDatabase {
+  version: 5;
   conversations: MockConversationRecord[];
   folders: ConversationFolder[];
   model_configs: ModelConfigView[];
-  mcp_servers: McpServerView[];
+  plugins: MockPluginRecord[];
   tool_approval_rules: Record<string, MockToolApprovalPolicy>;
   schedules: ScheduleRecord[];
   memories: MemoryRecord[];
@@ -92,6 +231,8 @@ interface MockDatabase {
   memory_history: MemoryHistoryEntry[];
   memory_evidence_cleanup: MockMemoryEvidenceCleanup[];
   memory_settings: MemorySettings;
+  app_settings: Record<string, string>;
+  history_round_links: MockHistoryRoundLink[];
 }
 
 export function createMockError(code: string, message: string): MockErrorPayload {
@@ -136,42 +277,45 @@ export function shortenPreview(text: string): string {
   return `${chars.slice(0, 80).join("")}…`;
 }
 
-/** 迁移预置的内置 Echo：与后端 `0003_agent_core.sql` 保持一致，默认停用。 */
-export function createBuiltinEchoServer(now = Date.now()): McpServerView {
+/** 旧版 mcp_servers 行迁移为插件行；保留 id/name/enabled/transport 与时间。 */
+function migrateLegacyMcpServer(
+  server: McpServerView,
+  now: number,
+): MockPluginRecord {
+  const is_builtin = server.isBuiltin || server.transport.kind === "builtin";
+  if (is_builtin) {
+    const manifest = findBuiltinPluginManifest(server.id);
+    if (manifest) {
+      return {
+        ...createBuiltinPluginRecord(manifest, server.createdAt ?? now, server.enabled),
+        createdAt: server.createdAt ?? now,
+        updatedAt: server.updatedAt ?? now,
+      };
+    }
+    return {
+      id: server.id,
+      name: server.name,
+      description: "",
+      version: "1.0.0",
+      source: "builtin",
+      enabled: server.enabled,
+      isSystem: false,
+      mcpTransport: null,
+      createdAt: server.createdAt ?? now,
+      updatedAt: server.updatedAt ?? now,
+    };
+  }
   return {
-    id: BUILTIN_ECHO_SERVER_ID,
-    name: BUILTIN_ECHO_SERVER_NAME,
-    transport: { kind: "builtin", provider: "echo" },
-    enabled: false,
-    isBuiltin: true,
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
-/** 与后端 `0009_memory.sql` 一致：内置记忆库随迁移预置且默认启用。 */
-export function createBuiltinMemoryServer(now = Date.now()): McpServerView {
-  return {
-    id: BUILTIN_MEMORY_SERVER_ID,
-    name: BUILTIN_MEMORY_SERVER_NAME,
-    transport: { kind: "builtin", provider: "memory" },
-    enabled: true,
-    isBuiltin: true,
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
-/** 与后端 `0012_schedule.sql` 一致：内置日程随迁移预置且默认启用。 */
-export function createBuiltinScheduleServer(now = Date.now()): McpServerView {
-  return {
-    id: BUILTIN_SCHEDULE_SERVER_ID,
-    name: BUILTIN_SCHEDULE_SERVER_NAME,
-    transport: { kind: "builtin", provider: "schedule" },
-    enabled: true,
-    isBuiltin: true,
-    createdAt: now,
-    updatedAt: now,
+    id: server.id,
+    name: server.name,
+    description: "",
+    version: "1.0.0",
+    source: "mcp",
+    enabled: server.enabled,
+    isSystem: false,
+    mcpTransport: server.transport,
+    createdAt: server.createdAt ?? now,
+    updatedAt: server.updatedAt ?? now,
   };
 }
 
@@ -301,15 +445,13 @@ function buildSeedDatabase(): MockDatabase {
   ensureBuiltinScheduleApprovalRules(tool_approval_rules);
 
   return {
-    version: 4,
+    version: 5,
     conversations: [first_conversation],
     folders: [],
     model_configs: [],
-    mcp_servers: [
-      createBuiltinEchoServer(now),
-      createBuiltinMemoryServer(now),
-      createBuiltinScheduleServer(now),
-    ],
+    plugins: BUILTIN_PLUGIN_MANIFESTS.map((manifest) =>
+      createBuiltinPluginRecord(manifest, now),
+    ),
     tool_approval_rules,
     schedules: [],
     memories: [],
@@ -318,6 +460,8 @@ function buildSeedDatabase(): MockDatabase {
     memory_history: [],
     memory_evidence_cleanup: [],
     memory_settings: createDefaultMemorySettings(),
+    app_settings: {},
+    history_round_links: [],
   };
 }
 
@@ -433,21 +577,84 @@ function normalizeMemoryRecord(record: MemoryRecord): MemoryRecord {
   };
 }
 
+type LegacyMockDatabase = Partial<MockDatabase> & {
+  mcp_servers?: McpServerView[];
+};
+
+/** 读取已存插件行；内置条目按 manifest 归一化，外部条目只接受 stdio/http。 */
+function sanitizePluginRecord(raw: unknown, now: number): MockPluginRecord | null {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const entry = raw as Partial<MockPluginRecord> & {
+    transport?: McpTransport;
+    isBuiltin?: boolean;
+  };
+  const id = typeof entry.id === "string" ? entry.id.trim() : "";
+  if (!id) {
+    return null;
+  }
+  const manifest = findBuiltinPluginManifest(id);
+  const source: PluginSource = manifest
+    ? "builtin"
+    : entry.source === "builtin" || entry.isBuiltin === true
+      ? "builtin"
+      : "mcp";
+  const created_at = typeof entry.createdAt === "number" ? entry.createdAt : now;
+  const updated_at = typeof entry.updatedAt === "number" ? entry.updatedAt : created_at;
+  if (source === "builtin") {
+    const base: MockPluginRecord = {
+      id,
+      name: typeof entry.name === "string" ? entry.name : id,
+      description: typeof entry.description === "string" ? entry.description : "",
+      version: typeof entry.version === "string" ? entry.version : "1.0.0",
+      source: "builtin",
+      enabled: entry.enabled !== false,
+      isSystem: entry.isSystem === true,
+      mcpTransport: null,
+      createdAt: created_at,
+      updatedAt: updated_at,
+    };
+    return manifest ? normalizeBuiltinPluginRecord(base, manifest) : base;
+  }
+  const transport = entry.mcpTransport ?? entry.transport ?? null;
+  if (!transport || (transport.kind !== "stdio" && transport.kind !== "http")) {
+    return null;
+  }
+  return {
+    id,
+    name: typeof entry.name === "string" && entry.name.trim() ? entry.name : id,
+    description: typeof entry.description === "string" ? entry.description : "",
+    version: typeof entry.version === "string" ? entry.version : "1.0.0",
+    source: "mcp",
+    enabled: entry.enabled !== false,
+    isSystem: false,
+    mcpTransport: transport,
+    createdAt: created_at,
+    updatedAt: updated_at,
+  };
+}
+
 function readStoredDatabase(): MockDatabase | null {
   try {
     const raw = window.localStorage.getItem(MOCK_STORAGE_KEY);
     if (!raw) {
       return null;
     }
-    const parsed = JSON.parse(raw) as Partial<MockDatabase>;
+    const parsed = JSON.parse(raw) as LegacyMockDatabase;
     const raw_version = (parsed as { version?: unknown }).version;
     if (
-      (raw_version !== 1 && raw_version !== 2 && raw_version !== 3 && raw_version !== 4) ||
+      (raw_version !== 1 &&
+        raw_version !== 2 &&
+        raw_version !== 3 &&
+        raw_version !== 4 &&
+        raw_version !== 5) ||
       !Array.isArray(parsed.conversations) ||
       !Array.isArray(parsed.model_configs)
     ) {
       return null;
     }
+    const now = Date.now();
     const model_configs: ModelConfigView[] = parsed.model_configs.map((config) => {
       const models =
         Array.isArray(config.models) && config.models.length > 0
@@ -477,11 +684,40 @@ function readStoredDatabase(): MockDatabase | null {
       Boolean(parsed.memory_settings) &&
       typeof parsed.memory_settings?.autoRecallEnabled === "boolean" &&
       isEvidencePolicy(parsed.memory_settings?.evidencePolicy);
+    const plugins: MockPluginRecord[] = Array.isArray(parsed.plugins)
+      ? parsed.plugins
+          .map((item) => sanitizePluginRecord(item, now))
+          .filter((item): item is MockPluginRecord => item !== null)
+      : Array.isArray(parsed.mcp_servers)
+        ? parsed.mcp_servers.map((server) => migrateLegacyMcpServer(server, now))
+        : [];
+    const app_settings: Record<string, string> = {};
+    if (parsed.app_settings && typeof parsed.app_settings === "object") {
+      for (const [key, value] of Object.entries(parsed.app_settings)) {
+        if (typeof value === "string") {
+          app_settings[key] = value;
+        }
+      }
+    }
+    const history_round_links: MockHistoryRoundLink[] = Array.isArray(
+      parsed.history_round_links,
+    )
+      ? parsed.history_round_links.filter(
+          (link): link is MockHistoryRoundLink =>
+            Boolean(link) &&
+            typeof link.userNodeId === "string" &&
+            typeof link.conversationId === "string" &&
+            typeof link.sortAt === "number",
+        )
+      : [];
     const needs_defaults =
-      raw_version !== 4 ||
+      raw_version !== 5 ||
       !memory_fields_present ||
       !Array.isArray(parsed.schedules) ||
-      !Array.isArray(parsed.mcp_servers) ||
+      !Array.isArray(parsed.plugins) ||
+      !parsed.app_settings ||
+      !Array.isArray(parsed.history_round_links) ||
+      Array.isArray(parsed.mcp_servers) ||
       !parsed.tool_approval_rules ||
       model_configs_need_defaults;
     const conversations = parsed.conversations.map((record) => ({
@@ -504,11 +740,11 @@ function readStoredDatabase(): MockDatabase | null {
         : "all",
     };
     const database: MockDatabase = {
-      version: 4,
+      version: 5,
       conversations,
       folders: Array.isArray(parsed.folders) ? parsed.folders : [],
       model_configs,
-      mcp_servers: Array.isArray(parsed.mcp_servers) ? parsed.mcp_servers : [],
+      plugins,
       tool_approval_rules: sanitizeApprovalRules(parsed.tool_approval_rules),
       schedules: Array.isArray(parsed.schedules) ? parsed.schedules : [],
       memories: (Array.isArray(parsed.memories) ? parsed.memories : []).map(
@@ -523,9 +759,11 @@ function readStoredDatabase(): MockDatabase | null {
         ? parsed.memory_evidence_cleanup
         : [],
       memory_settings,
+      app_settings,
+      history_round_links,
     };
     if (needs_defaults) {
-      // v1 数据补齐记忆集合与默认设置后立即写回；不丢已有会话与配置。
+      // 旧版本数据补齐插件/设置/索引集合后立即写回；不丢已有会话、配置与外部 MCP。
       writeStoredDatabase(database);
     }
     return database;
@@ -564,12 +802,13 @@ export function loadMockDatabase(): MockDatabase {
 }
 
 /**
- * 载入本地数据时做五件事：
+ * 载入本地数据时做六件事：
  * 1. 丢弃没有任何节点的空会话（空会话不应落库）；
  * 2. 把上次刷新/关闭时残留的流式节点标记为中断，工具调用同步标记为取消；
- * 3. 补齐内置 Echo / 内置记忆库 / 内置日程条目，保证任一版本数据都有与后端一致的预置项；
+ * 3. 补齐内置插件（日程/记忆/Echo/交互工具），保证任一版本数据都有与后端一致的预置项；
  * 4. 补齐内置记忆库与内置日程的默认放行审批规则（不覆盖用户已有的 deny）；
- * 5. 旧版本数据补齐 schedules 空集合。
+ * 5. 旧版本数据补齐 schedules / app_settings / history_round_links 集合；
+ * 6. 清理已不存在会话的历史链接。
  */
 function repairStoredDatabase(database: MockDatabase): MockDatabase {
   let changed = false;
@@ -606,19 +845,27 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
     };
   }
 
-  let mcp_servers = database.mcp_servers;
-  if (!mcp_servers.some((server) => server.id === BUILTIN_ECHO_SERVER_ID)) {
-    mcp_servers = [createBuiltinEchoServer(), ...mcp_servers];
+  const existing_plugins = Array.isArray(database.plugins) ? database.plugins : [];
+  const existing_by_id = new Map(existing_plugins.map((plugin) => [plugin.id, plugin]));
+  const manifest_ids = new Set(BUILTIN_PLUGIN_MANIFESTS.map((manifest) => manifest.id));
+  const plugins: MockPluginRecord[] = [];
+  for (const manifest of BUILTIN_PLUGIN_MANIFESTS) {
+    const existing = existing_by_id.get(manifest.id);
+    if (existing) {
+      plugins.push(normalizeBuiltinPluginRecord(existing, manifest));
+    } else {
+      plugins.push(createBuiltinPluginRecord(manifest));
+    }
+  }
+  for (const plugin of existing_plugins) {
+    if (!manifest_ids.has(plugin.id)) {
+      plugins.push(plugin);
+    }
+  }
+  if (JSON.stringify(plugins) !== JSON.stringify(existing_plugins)) {
     changed = true;
   }
-  if (!mcp_servers.some((server) => server.id === BUILTIN_MEMORY_SERVER_ID)) {
-    mcp_servers = [...mcp_servers, createBuiltinMemoryServer()];
-    changed = true;
-  }
-  if (!mcp_servers.some((server) => server.id === BUILTIN_SCHEDULE_SERVER_ID)) {
-    mcp_servers = [...mcp_servers, createBuiltinScheduleServer()];
-    changed = true;
-  }
+
   if (ensureBuiltinMemoryApprovalRules(database.tool_approval_rules)) {
     changed = true;
   }
@@ -628,13 +875,35 @@ function repairStoredDatabase(database: MockDatabase): MockDatabase {
   if (!Array.isArray(database.schedules)) {
     changed = true;
   }
+  if (!database.app_settings || typeof database.app_settings !== "object") {
+    changed = true;
+  }
+  const app_settings: Record<string, string> =
+    database.app_settings && typeof database.app_settings === "object"
+      ? database.app_settings
+      : {};
+  const conversation_ids = new Set(conversations.map((record) => record.summary.id));
+  const raw_links = Array.isArray(database.history_round_links)
+    ? database.history_round_links
+    : [];
+  const history_round_links = raw_links.filter((link) =>
+    conversation_ids.has(link.conversationId),
+  );
+  if (
+    !Array.isArray(database.history_round_links) ||
+    history_round_links.length !== raw_links.length
+  ) {
+    changed = true;
+  }
 
   if (changed) {
     const repaired: MockDatabase = {
       ...database,
       conversations,
-      mcp_servers,
+      plugins,
       schedules: Array.isArray(database.schedules) ? database.schedules : [],
+      app_settings,
+      history_round_links,
     };
     writeStoredDatabase(repaired);
     return repaired;

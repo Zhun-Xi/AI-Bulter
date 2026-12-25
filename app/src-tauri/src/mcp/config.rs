@@ -1,11 +1,19 @@
 //! MCP 配置 DTO 与校验：传输方式、输入/视图、连通性测试结果。
 //!
-//! 传输配置以 JSON 持久化在 `mcp_servers.transport_json`，本模块负责它的双向转换与可读错误。
+//! 外部 MCP 插件的传输配置以 JSON 持久化在 `plugins.mcp_transport_json`，
+//! 本模块负责它与传输配置的双向转换与可读错误。
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::store::mcp_store::McpServerRow;
+
+/// 外部 MCP 管理器需要的轻量服务器描述（来自 `plugins` 表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub transport_json: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,21 +116,8 @@ pub fn transport_to_json(transport: &McpTransport) -> AppResult<String> {
         .map_err(|err| AppError::Internal(format!("MCP 传输配置序列化失败: {err}")))
 }
 
-impl McpServerRow {
-    pub fn to_view(&self) -> AppResult<McpServerView> {
-        Ok(McpServerView {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            transport: parse_transport_json(&self.transport_json)?,
-            enabled: self.enabled,
-            is_builtin: self.is_builtin,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-        })
-    }
-}
-
 /// 校验传输配置本身，不涉及名称与数据库。
+/// `Builtin` 仅作为历史/展示兼容值保留；外部 MCP 插件应由 [`validate_external_transport`] 拒绝。
 pub fn validate_transport(transport: &McpTransport) -> AppResult<()> {
     match transport {
         McpTransport::Stdio { command, .. } => {
@@ -149,73 +144,19 @@ pub fn validate_transport(transport: &McpTransport) -> AppResult<()> {
     Ok(())
 }
 
-/// 校验保存请求：名称非空且唯一、传输合法，内置条目只允许启停。
-///
-/// `existing` 是同 id 的已有行，`all_rows` 用于名称去重（会排除自身）。
-pub fn validate_server_input(
-    input: &McpServerInput,
-    existing: Option<&McpServerRow>,
-    all_rows: &[McpServerRow],
-) -> AppResult<()> {
-    let name = input.name.trim();
-    if name.is_empty() {
-        return Err(AppError::InvalidInput("MCP 服务器名称不能为空".into()));
+/// 外部 MCP 插件只允许 stdio / http 传输；内置传输由插件进程内适配器提供。
+pub fn validate_external_transport(transport: &McpTransport) -> AppResult<()> {
+    if transport.is_builtin() {
+        return Err(AppError::InvalidInput(
+            "外部 MCP 插件仅支持 stdio 或 http 传输".into(),
+        ));
     }
-    validate_transport(&input.transport)?;
-
-    let duplicated = all_rows.iter().any(|row| {
-        Some(row.id.as_str()) != existing.map(|existing| existing.id.as_str())
-            && row.name.trim() == name
-    });
-    if duplicated {
-        return Err(AppError::InvalidInput(format!(
-            "MCP 服务器名称「{name}」已存在"
-        )));
-    }
-
-    if let Some(existing) = existing
-        && existing.is_builtin
-    {
-        let stored_name = existing.name.trim();
-        if stored_name != name {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 服务器不允许修改名称".into(),
-            ));
-        }
-        let stored_transport = parse_transport_json(&existing.transport_json)?;
-        if stored_transport != input.transport {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 服务器不允许修改传输方式".into(),
-            ));
-        }
-    }
-    Ok(())
+    validate_transport(transport)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_row(id: &str, name: &str, is_builtin: bool) -> McpServerRow {
-        McpServerRow {
-            id: id.to_string(),
-            name: name.to_string(),
-            transport_json: "{\"kind\":\"http\",\"url\":\"https://example.com/mcp\"}".into(),
-            enabled: false,
-            is_builtin,
-            created_at: 1,
-            updated_at: 1,
-        }
-    }
-
-    fn input(name: &str, transport: McpTransport) -> McpServerInput {
-        McpServerInput {
-            id: None,
-            name: name.to_string(),
-            transport,
-            enabled: None,
-        }
-    }
 
     #[test]
     fn transport_json_round_trips_all_variants() {
@@ -261,23 +202,22 @@ mod tests {
     }
 
     #[test]
-    fn empty_name_and_command_are_rejected() {
+    fn empty_stdio_command_and_builtin_provider_are_rejected() {
         let transport = McpTransport::Stdio {
             command: "   ".into(),
             args: vec![],
             env: vec![],
         };
         assert!(matches!(
-            validate_server_input(&input("   ", transport), None, &[]),
+            validate_transport(&transport),
             Err(AppError::InvalidInput(_))
         ));
-        let transport = McpTransport::Stdio {
-            command: "   ".into(),
-            args: vec![],
-            env: vec![],
+
+        let builtin = McpTransport::Builtin {
+            provider: "  ".into(),
         };
         assert!(matches!(
-            validate_server_input(&input("有效名称", transport), None, &[]),
+            validate_transport(&builtin),
             Err(AppError::InvalidInput(_))
         ));
     }
@@ -288,72 +228,45 @@ mod tests {
             url: "ftp://example.com/mcp".into(),
             headers: vec![],
         };
-        let err = validate_server_input(&input("远程服务器", transport), None, &[])
-            .expect_err("非法 url 应被拒绝");
+        let err = validate_transport(&transport).expect_err("非法 url 应被拒绝");
         assert!(err.to_string().contains("http://"));
     }
 
     #[test]
-    fn duplicated_name_is_rejected_but_self_is_excluded() {
-        let rows = vec![sample_row("srv-1", "同名服务器", false)];
-        let transport = McpTransport::Http {
-            url: "https://example.com/mcp".into(),
-            headers: vec![],
+    fn external_transport_only_allows_stdio_and_http() {
+        let builtin = McpTransport::Builtin {
+            provider: "echo".into(),
         };
         assert!(matches!(
-            validate_server_input(&input("同名服务器", transport.clone()), None, &rows),
+            validate_external_transport(&builtin),
             Err(AppError::InvalidInput(_))
         ));
-
-        let mut update = input("同名服务器", transport);
-        update.id = Some("srv-1".into());
-        assert!(validate_server_input(&update, Some(&rows[0]), &rows).is_ok());
-    }
-
-    #[test]
-    fn builtin_server_cannot_change_name_or_transport() {
-        let existing = sample_row("builtin-echo", "内置 Echo", true);
-        let rows = vec![existing.clone()];
-
-        let same_transport = parse_transport_json(&existing.transport_json).expect("解析失败");
-        let mut rename = input("改名", same_transport.clone());
-        rename.id = Some(existing.id.clone());
-        assert!(matches!(
-            validate_server_input(&rename, Some(&existing), &rows),
-            Err(AppError::InvalidInput(_))
-        ));
-
-        let mut change_transport = input(
-            "内置 Echo",
-            McpTransport::Builtin {
-                provider: "echo".into(),
-            },
+        assert!(
+            validate_external_transport(&McpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: vec![],
+            })
+            .is_ok()
         );
-        change_transport.id = Some(existing.id.clone());
-        assert!(matches!(
-            validate_server_input(&change_transport, Some(&existing), &rows),
-            Err(AppError::InvalidInput(_))
-        ));
-
-        let mut toggle_only = input("内置 Echo", same_transport);
-        toggle_only.id = Some(existing.id.clone());
-        toggle_only.enabled = Some(true);
-        assert!(validate_server_input(&toggle_only, Some(&existing), &rows).is_ok());
-    }
-
-    #[test]
-    fn row_to_view_parses_transport() {
-        let row = sample_row("srv-1", "服务器", false);
-        let view = row.to_view().expect("转换为视图失败");
-        assert_eq!(view.id, "srv-1");
-        assert_eq!(
-            view.transport,
-            McpTransport::Http {
+        assert!(
+            validate_external_transport(&McpTransport::Http {
                 url: "https://example.com/mcp".into(),
                 headers: vec![],
-            }
+            })
+            .is_ok()
         );
-        assert!(!view.is_builtin);
+    }
+
+    #[test]
+    fn mcp_server_input_accepts_camel_case_ipc_args() {
+        let input: McpServerInput = serde_json::from_str(
+            r#"{"name":"远程","transport":{"kind":"http","url":"https://example.com/mcp"},"enabled":true}"#,
+        )
+        .expect("旧 IPC 参数应可解析");
+        assert_eq!(input.name, "远程");
+        assert_eq!(input.enabled, Some(true));
+        assert!(matches!(input.transport, McpTransport::Http { .. }));
     }
 
     #[test]

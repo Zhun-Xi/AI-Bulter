@@ -1,5 +1,7 @@
 //! 会话节点仓储：纯 SQL，不做业务编排。
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::error::{AppError, AppResult};
@@ -114,6 +116,36 @@ pub fn list_nodes_of_conversation(
         nodes.push(row?);
     }
     Ok(nodes)
+}
+
+/// 批量读取一组会话的全部节点，按会话分组；组内顺序与会话页一致。
+pub fn list_nodes_by_conversations(
+    conn: &Connection,
+    conversation_ids: &[String],
+) -> AppResult<HashMap<String, Vec<ConversationNode>>> {
+    let mut grouped: HashMap<String, Vec<ConversationNode>> = HashMap::new();
+    if conversation_ids.is_empty() {
+        return Ok(grouped);
+    }
+    let placeholders = vec!["?"; conversation_ids.len()].join(", ");
+    let sql = format!(
+        "SELECT {NODE_COLUMNS} FROM conversation_nodes \
+         WHERE conversation_id IN ({placeholders}) \
+         ORDER BY conversation_id ASC, created_at ASC, seq ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        rusqlite::params_from_iter(conversation_ids.iter().map(String::as_str)),
+        map_node,
+    )?;
+    for row in rows {
+        let node = row?;
+        grouped
+            .entry(node.conversation_id.clone())
+            .or_default()
+            .push(node);
+    }
+    Ok(grouped)
 }
 
 pub fn find_node_by_id(

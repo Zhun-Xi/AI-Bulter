@@ -2,13 +2,11 @@ import { memo, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ChevronRight,
-  Ellipsis,
   Folder,
   FolderPlus,
   MessageCircleDashed,
   MessageCirclePlus,
   Pencil,
-  Search,
   Trash2,
 } from "lucide-react";
 import type { ConversationFolder, ConversationSummary } from "@/types/domain";
@@ -21,24 +19,18 @@ import { Button, IconButton } from "@/ui/primitives/button";
 import { Collapse } from "@/ui/primitives/collapse";
 import { TextInput } from "@/ui/primitives/input";
 import { Alert } from "@/ui/primitives/alert";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-} from "@/ui/primitives/dialog";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/primitives/menu";
+import { Menu, MenuContent, MenuItem, MenuSeparator } from "@/ui/primitives/menu";
+import { SearchField } from "@/ui/primitives/search_field";
 import { FLIP_ITEM_ATTRIBUTE, useFlipList } from "@/ui/motion/use_flip_list";
 import { ConversationItem } from "./conversation_item";
+import { SidebarFormSheet } from "./sidebar_form_sheet";
+import { SidebarRowMenuTrigger } from "./sidebar_row_action";
 
 export interface SessionSidebarProps {
   /** 点击导航项后的收尾动作（关闭抽屉/覆盖层）。 */
   on_navigate?: () => void;
   /** 是否显示顶部的品牌行与新建入口；窄屏抽屉里会话列表就是全部内容。 */
   show_header?: boolean;
-  /** 是否显示底部的「记忆 / 日程 / 设置」入口；窄屏有底栏时关掉。 */
-  show_destinations?: boolean;
 }
 
 /**
@@ -49,7 +41,6 @@ export interface SessionSidebarProps {
 function SessionSidebarImpl({
   on_navigate,
   show_header = true,
-  show_destinations = true,
 }: SessionSidebarProps) {
   const is_narrow = useIsNarrow();
   const navigate = useNavigate();
@@ -179,109 +170,67 @@ function SessionSidebarImpl({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">
-      {show_header ? (
-        <div className="flex shrink-0 flex-col gap-2 px-3 pb-2 pt-3">
-          <Button
-            variant="primary"
-            className="w-full justify-start gap-2"
-            onClick={handleNewSession}
-          >
-            <MessageCirclePlus size={16} />
-            新建会话
-          </Button>
-          {/*
-           * 临时会话是「新建什么」的一个变体，不是另一个动作。
-           * 它只在草稿页上有意义（点了才会以临时模式开新会话），
-           * 所以不再挤占主按钮的文案与图标。
-           */}
-          {is_draft_page ? (
-            <button
-              type="button"
-              aria-pressed={draft_mode === "temp"}
-              onClick={toggleTempMode}
-              className={cn(
-                "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
-                draft_mode === "temp"
-                  ? "text-accent"
-                  : "text-muted hover:bg-hover hover:text-fg-soft",
-              )}
+      <div className="flex shrink-0 flex-col gap-2 px-3 pb-2 pt-3">
+        {show_header ? (
+          <>
+            <Button
+              variant="tonal"
+              className="w-full justify-start gap-2"
+              onClick={handleNewSession}
             >
-              <MessageCircleDashed size={14} className="shrink-0" />
-              <span className="min-w-0 flex-1 truncate">临时会话（不保存）</span>
-              <span
-                aria-hidden="true"
+              <MessageCirclePlus size={14} />
+              新建会话
+            </Button>
+            {/*
+             * 临时会话是「新建什么」的一个变体，不是另一个动作。
+             * 它只在草稿页上有意义（点了才会以临时模式开新会话），
+             * 所以不再挤占主按钮的文案与图标。
+             */}
+            {is_draft_page ? (
+              <button
+                type="button"
+                aria-pressed={draft_mode === "temp"}
+                onClick={toggleTempMode}
                 className={cn(
-                  "size-1.5 shrink-0 rounded-full",
-                  draft_mode === "temp" ? "bg-accent" : "bg-transparent",
+                  "flex touch:min-h-11 items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
+                  draft_mode === "temp"
+                    ? "text-accent"
+                    : "text-muted hover:bg-hover hover:text-fg-soft",
                 )}
-              />
-            </button>
-          ) : null}
-          <div className="relative">
-            <Search
-              size={14}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
-            />
-            <input
-              type="search"
-              value={query}
-              aria-label="搜索会话"
-              placeholder="搜索会话"
-              onChange={(event) => setQuery(event.target.value)}
-              className={cn(
-                "h-9 w-full touch:min-h-11 touch:text-[16px] rounded-control bg-hover pl-8 pr-3 text-[13.5px] text-fg",
-                "placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent-soft",
-              )}
-            />
-          </div>
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[11.5px] font-medium text-muted">会话</span>
-            <IconButton
-              label="新建文件夹"
-              size="sm"
-              onClick={() => {
-                setNewFolderName("");
-                setCreateFolderOpen(true);
-              }}
-            >
-              <FolderPlus size={15} />
-            </IconButton>
-          </div>
+              >
+                <MessageCircleDashed size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">临时会话（不保存）</span>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    draft_mode === "temp" ? "bg-accent" : "bg-transparent",
+                  )}
+                />
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          aria_label="搜索会话"
+          placeholder="搜索会话"
+        />
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[11.5px] font-medium text-muted">会话历史</span>
+          <IconButton
+            label="新建文件夹"
+            size="sm"
+            onClick={() => {
+              setNewFolderName("");
+              setCreateFolderOpen(true);
+            }}
+          >
+            <FolderPlus size={15} />
+          </IconButton>
         </div>
-      ) : (
-        <div className="flex shrink-0 flex-col gap-2 px-3 pb-2 pt-3">
-          <div className="relative">
-            <Search
-              size={14}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
-            />
-            <input
-              type="search"
-              value={query}
-              aria-label="搜索会话"
-              placeholder="搜索会话"
-              onChange={(event) => setQuery(event.target.value)}
-              className={cn(
-                "h-10 w-full touch:min-h-11 touch:text-[16px] rounded-control bg-hover pl-8 pr-3 text-[14px] text-fg",
-                "placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent-soft",
-              )}
-            />
-          </div>
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[11.5px] font-medium text-muted">会话历史</span>
-            <IconButton
-              label="新建文件夹"
-              size="sm"
-              onClick={() => {
-                setNewFolderName("");
-                setCreateFolderOpen(true);
-              }}
-            >
-              <FolderPlus size={15} />
-            </IconButton>
-          </div>
-        </div>
-      )}
+      </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
         {is_searching ? (
@@ -333,26 +282,13 @@ function SessionSidebarImpl({
         )}
       </div>
 
-      {show_destinations ? null : null}
-
-      <Dialog open={is_create_folder_open} onOpenChange={setCreateFolderOpen}>
-        <DialogContent size="sm">
-          <DialogHeader title="新建文件夹" description="用文件夹归类会话；文件夹为单层结构。" />
-          <DialogBody>
-            <TextInput
-              value={new_folder_name}
-              autoFocus={!is_narrow}
-              placeholder="文件夹名称"
-              onChange={(event) => setNewFolderName(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void handleCreateFolder();
-                }
-              }}
-            />
-          </DialogBody>
-          <DialogFooter>
+      <SidebarFormSheet
+        open={is_create_folder_open}
+        onOpenChange={setCreateFolderOpen}
+        title="新建文件夹"
+        description="用文件夹归类会话；文件夹为单层结构。"
+        footer={
+          <>
             <Button variant="ghost" onClick={() => setCreateFolderOpen(false)}>
               取消
             </Button>
@@ -363,28 +299,30 @@ function SessionSidebarImpl({
             >
               创建
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </>
+        }
+      >
+        <TextInput
+          value={new_folder_name}
+          autoFocus={!is_narrow}
+          placeholder="文件夹名称"
+          onChange={(event) => setNewFolderName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void handleCreateFolder();
+            }
+          }}
+        />
+      </SidebarFormSheet>
 
-      <Dialog open={renaming_folder !== null} onOpenChange={(open) => !open && setRenamingFolder(null)}>
-        <DialogContent size="sm">
-          <DialogHeader title="重命名文件夹" description="修改后立即生效。" />
-          <DialogBody>
-            <TextInput
-              value={rename_folder_name}
-              autoFocus={!is_narrow}
-              placeholder="文件夹名称"
-              onChange={(event) => setRenameFolderName(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void handleRenameFolder();
-                }
-              }}
-            />
-          </DialogBody>
-          <DialogFooter>
+      <SidebarFormSheet
+        open={renaming_folder !== null}
+        onOpenChange={(open) => !open && setRenamingFolder(null)}
+        title="重命名文件夹"
+        description="修改后立即生效。"
+        footer={
+          <>
             <Button variant="ghost" onClick={() => setRenamingFolder(null)}>
               取消
             </Button>
@@ -395,9 +333,22 @@ function SessionSidebarImpl({
             >
               保存
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </>
+        }
+      >
+        <TextInput
+          value={rename_folder_name}
+          autoFocus={!is_narrow}
+          placeholder="文件夹名称"
+          onChange={(event) => setRenameFolderName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void handleRenameFolder();
+            }
+          }}
+        />
+      </SidebarFormSheet>
 
       <Alert
         open={deleting_folder !== null}
@@ -492,7 +443,7 @@ function FolderGroup({
           <ChevronRight
             size={13}
             className={cn(
-              "shrink-0 transition-transform duration-[var(--duration-quick)]",
+              "shrink-0 transition-transform duration-[var(--duration-smooth)] ease-[var(--ease-out)] motion-reduce:transition-none",
               !is_collapsed && "rotate-90",
             )}
           />
@@ -501,17 +452,14 @@ function FolderGroup({
           <span className="shrink-0 tabular-nums">{conversations.length}</span>
         </button>
         <Menu>
-          <MenuTrigger
-            aria-label={`文件夹操作：${folder.name}`}
+          <SidebarRowMenuTrigger
+            label={`文件夹操作：${folder.name}`}
             onPointerDown={(event) => event.stopPropagation()}
             className={cn(
-              "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted transition-opacity",
-              "hover:bg-hover hover:text-fg",
+              "transition-opacity",
               "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100",
             )}
-          >
-            <Ellipsis size={13} />
-          </MenuTrigger>
+          />
           <MenuContent align="end">
             <MenuItem onSelect={on_rename}>
               <Pencil size={15} />

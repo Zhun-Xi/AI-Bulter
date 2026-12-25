@@ -25,6 +25,10 @@ import {
   removeTempSession,
   saveMockDatabaseNow,
 } from "./mock_state";
+import {
+  reconcileHistoryConversation,
+  removeHistoryConversationLinks,
+} from "./history_mock";
 import type { MockConversationRecord, MockHandler } from "./mock_state";
 
 export function findNodeInRecord(
@@ -200,6 +204,7 @@ function deleteConversation(conversation_id: string): void {
     return;
   }
   deletePersistentConversation(conversation_id);
+  removeHistoryConversationLinks(conversation_id);
 }
 
 function setConversationPinned(conversation_id: string, pinned: boolean): ConversationSummary {
@@ -246,6 +251,7 @@ function activateNode(conversation_id: string, node_id: string): ConversationSna
   }
   record.activeNodeId = leaf.id;
   persistConversationRecord(record);
+  reconcileHistoryConversation(conversation_id);
   return createSnapshot(record);
 }
 
@@ -286,6 +292,7 @@ function editNode(
   record.activeNodeId = new_root.id;
   refreshConversationSummary(record);
   persistConversationRecord(record);
+  reconcileHistoryConversation(conversation_id);
   return createSnapshot(record);
 }
 
@@ -301,6 +308,7 @@ function deleteNode(conversation_id: string, node_id: string): ConversationSnaps
   record.nodes = record.nodes.filter((node) => !removed_ids.includes(node.id));
   refreshConversationSummary(record);
   persistConversationRecord(record);
+  reconcileHistoryConversation(conversation_id);
   return createSnapshot(record);
 }
 
@@ -336,6 +344,7 @@ function convertTempSession(
   refreshConversationSummary(record);
   removeTempSession(temp_conversation_id);
   persistConversationRecord(record);
+  reconcileHistoryConversation(new_id);
   saveMockDatabaseNow();
   return createSnapshot(record);
 }

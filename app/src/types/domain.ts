@@ -803,3 +803,199 @@ export interface DeleteScheduleResult {
   id: string;
   title: string;
 }
+
+// ---------------------------------------------------------------------------
+// 插件层：统一插件目录（内置插件 + 外部 MCP 服务器），与后端 plugin DTO 一一对应。
+// ---------------------------------------------------------------------------
+
+export type PluginSource = "builtin" | "mcp";
+
+export type PluginCapabilityTag =
+  | "mcpServer"
+  | "tools"
+  | "internalTools"
+  | "dataProviders"
+  | "proactiveServices";
+
+export interface PluginView {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  source: PluginSource;
+  enabled: boolean;
+  isSystem: boolean;
+  capabilities: PluginCapabilityTag[];
+  builtinProvider: string | null;
+  mcpTransport: McpTransport | null;
+  toolCount: number;
+  proactiveServiceCount: number;
+  dataProviders: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface McpPluginInput {
+  id?: string | null;
+  name: string;
+  /** 仅允许 stdio / http。 */
+  transport: McpTransport;
+  enabled?: boolean | null;
+}
+
+export interface PluginTestResult {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  tools: McpToolInfo[];
+}
+
+// ---------------------------------------------------------------------------
+// 主动服务：注册契约、数据提供者、求值结果与三态 DTO。
+// ---------------------------------------------------------------------------
+
+export type WidgetSize = "1x1" | "2x1" | "2x2";
+
+export type ProactiveTrigger = "home_open" | "foreground" | "data_change" | "clock";
+
+export interface ProactiveServiceRegistration {
+  /** 全局唯一，如 "builtin-schedule.home"。 */
+  id: string;
+  pluginId: string;
+  name: string;
+  description: string;
+  data: DataRequirement[];
+  rules: ProactiveRule[];
+}
+
+export interface DataRequirement {
+  /** 注册内引用名，如 "today" / "tomorrow" / "next"。 */
+  key: string;
+  /** 如 "schedule.occurrences" / "schedule.next"。 */
+  provider: string;
+  params: Record<string, unknown>;
+}
+
+export interface ProactiveRule {
+  id: string;
+  when: ProactiveCondition;
+  widgets: WidgetActivation[];
+}
+
+export type ProactiveCondition =
+  | {
+      kind: "app_open_day_has_items";
+      dataKey: string;
+      /** "HH:MM" 本地时间，[from, to)。 */
+      dayPart?: { from: string; to: string };
+      firstOpenOnly?: boolean;
+    }
+  | {
+      kind: "gap_before_next";
+      dataKey: string;
+      nextKind: "event";
+      maxLeadMinutes: number;
+    };
+
+export interface WidgetActivation {
+  /** 服务内小组件去重键，如 "today_day" / "next_event"。 */
+  key: string;
+  /** 小组件类型，内置：schedule_day / schedule_event。 */
+  type: string;
+  size: WidgetSize;
+  /** 默认 0；越大越靠前。 */
+  priority?: number;
+  /** 可含 {"$ref": "dataKey.path"} 数据引用，宿主解析后下发。 */
+  props: Record<string, unknown>;
+}
+
+export interface ProactiveScheduleItem {
+  occurrenceId: string;
+  scheduleId: string;
+  kind: ScheduleKind;
+  title: string;
+  detail: string;
+  startAt: number;
+  endAt: number | null;
+  status: OccurrenceStatus;
+  subtasksTotal: number;
+  subtasksDone: number;
+}
+
+export type ProactiveHomeState =
+  | {
+      state: "welcome";
+      reason: "new_user" | "no_services";
+      generatedAt: number;
+      nextEvaluationAt: number | null;
+    }
+  | {
+      state: "idle";
+      serviceCount: number;
+      generatedAt: number;
+      nextEvaluationAt: number | null;
+    }
+  | {
+      state: "matched";
+      serviceCount: number;
+      widgets: MatchedWidget[];
+      generatedAt: number;
+      nextEvaluationAt: number | null;
+    };
+
+export interface MatchedWidget {
+  instanceId: string;
+  serviceId: string;
+  serviceName: string;
+  pluginId: string;
+  ruleId: string;
+  type: string;
+  size: WidgetSize;
+  priority: number;
+  props: Record<string, unknown>;
+}
+
+export interface ProactiveServiceView {
+  id: string;
+  pluginId: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  dataKeys: string[];
+  dataProviders: string[];
+  ruleCount: number;
+}
+
+// ---------------------------------------------------------------------------
+// 全历史列表：排序索引链接与键集分页 DTO。
+// ---------------------------------------------------------------------------
+
+export interface HistoryCursor {
+  sortAt: number;
+  userNodeId: string;
+}
+
+export interface HistoryRound {
+  userNodeId: string;
+  conversationId: string;
+  /** 查询时取会话当前标题。 */
+  title: string;
+  sortAt: number;
+  /** 实际正文/结构化数据全部来自 conversation_nodes。 */
+  nodes: ConversationNode[];
+}
+
+export interface HistoryPage {
+  rounds: HistoryRound[];
+  hasMoreOlder: boolean;
+  hasMoreNewer: boolean;
+  olderCursor: HistoryCursor | null;
+  newerCursor: HistoryCursor | null;
+}
+
+export interface ListHistoryRoundsParams {
+  cursor?: HistoryCursor | null;
+  direction: "older" | "newer";
+  /** 默认 30，最大 100。 */
+  limit?: number;
+}

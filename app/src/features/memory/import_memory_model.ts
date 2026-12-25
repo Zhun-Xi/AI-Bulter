@@ -1,7 +1,7 @@
 import { getMemoryEmbeddingStatus, importMemoryEmbedding } from "@/api/memory_api";
 import type { MemoryModelSourceKind } from "@/api/memory_api";
 import { pickMemoryModelSource } from "@/api/memory_api";
-import { listMcpServers, setMcpServerEnabled } from "@/api/mcp_api";
+import { listPlugins, setPluginEnabled } from "@/api/plugin_api";
 import { useAppStore } from "@/stores/app_store";
 
 /** 内置记忆 MCP 服务器 id；记忆页、导入流程与下载询问共用这一个。 */
@@ -10,16 +10,16 @@ export const BUILTIN_MEMORY_SERVER_ID = "builtin-memory";
 /** 读取内置记忆服务器是否启用；读取失败按未启用处理。 */
 export async function readMemoryServerEnabled(): Promise<boolean> {
   try {
-    const servers = await listMcpServers();
-    return servers.find((server) => server.id === BUILTIN_MEMORY_SERVER_ID)?.enabled ?? false;
+    const plugins = await listPlugins();
+    return plugins.find((plugin) => plugin.id === BUILTIN_MEMORY_SERVER_ID)?.enabled ?? false;
   } catch {
     return false;
   }
 }
 
-/** 启用内置记忆服务器；失败时把原因交给调用方。 */
+/** 启用内置记忆插件；失败时把原因交给调用方。 */
 export async function enableMemoryServer(): Promise<void> {
-  await setMcpServerEnabled(BUILTIN_MEMORY_SERVER_ID, true);
+  await setPluginEnabled(BUILTIN_MEMORY_SERVER_ID, true);
 }
 
 /**
@@ -42,7 +42,7 @@ export async function importMemoryModelFromFile(
       await enableMemoryServer();
       pushToast("向量模型已导入并加载完成，记忆功能已开启");
     } catch {
-      pushToast("向量模型已导入并加载完成，但记忆功能未能自动开启，可在 MCP 页启用");
+      pushToast("向量模型已导入并加载完成，但记忆功能未能自动开启，可在插件页启用");
     }
     return;
   }

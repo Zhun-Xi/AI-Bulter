@@ -105,6 +105,7 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
             node_store::insert_nodes_in_tx(&tx, conversation_id, nodes)?;
             node_store::set_active_node_id_in_tx(&tx, conversation_id, active_node_id)?;
             conversation_store::touch_conversation_in_tx(&tx, conversation_id)?;
+            crate::history::index::reconcile_conversation(&tx, conversation_id)?;
             tx.commit()?;
             Ok(())
         })
@@ -121,6 +122,7 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
             node_store::delete_node_ids_in_tx(&tx, conversation_id, node_ids)?;
             node_store::set_active_node_id_in_tx(&tx, conversation_id, active_node_id)?;
             conversation_store::touch_conversation_in_tx(&tx, conversation_id)?;
+            crate::history::index::reconcile_conversation(&tx, conversation_id)?;
             tx.commit()?;
             Ok(())
         })
@@ -135,6 +137,7 @@ impl ConversationRepo for SqliteConversationRepo<'_> {
             let tx = conn.transaction()?;
             node_store::set_active_node_id_in_tx(&tx, conversation_id, active_node_id)?;
             conversation_store::touch_conversation_updated_at_in_tx(&tx, conversation_id)?;
+            crate::history::index::reconcile_conversation(&tx, conversation_id)?;
             tx.commit()?;
             Ok(())
         })

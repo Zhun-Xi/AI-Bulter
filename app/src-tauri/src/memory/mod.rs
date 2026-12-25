@@ -23,6 +23,11 @@ pub use service::{
 /// 内置记忆库的 MCP 服务器 id，与迁移预置条目保持一致。
 pub const BUILTIN_MEMORY_SERVER_ID: &str = "builtin-memory";
 
+/// 该 server id 是否指向内置记忆库（供 Agent 判断记忆提示词开关，避免在 agent 中硬编码插件 id）。
+pub fn is_builtin_memory_server_id(server_id: &str) -> bool {
+    server_id == BUILTIN_MEMORY_SERVER_ID
+}
+
 /// 旁路工具：执行完即可结束本轮，不需要把结果再交给模型。
 pub fn is_side_effect_tool(server_id: &str, tool_name: &str) -> bool {
     server_id == BUILTIN_MEMORY_SERVER_ID

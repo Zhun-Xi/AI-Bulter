@@ -1211,7 +1211,7 @@ impl MemoryService {
     /// 所以启动预热要先过这一关。读取失败按未启用处理：宁可少预热。
     pub fn is_builtin_server_enabled(&self, db: &Database) -> bool {
         db.with_conn(|conn| {
-            crate::store::mcp_store::find_mcp_server_row(
+            crate::store::plugin_store::find_plugin_row(
                 conn,
                 crate::memory::BUILTIN_MEMORY_SERVER_ID,
             )

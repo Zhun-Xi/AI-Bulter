@@ -29,5 +29,6 @@ pub fn write_temp_conversation_into_db(
         ],
     )?;
     node_store::insert_nodes_in_tx(tx, new_conversation_id, &temp.nodes)?;
+    crate::history::index::reconcile_conversation(tx, new_conversation_id)?;
     Ok(())
 }

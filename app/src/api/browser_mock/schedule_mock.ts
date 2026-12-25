@@ -793,6 +793,19 @@ function expand_record(
   return spans.map((span) => build_occurrence(record, span, from, to, now));
 }
 
+/** 供主动服务 mock 复用同一套重复展开逻辑（本地时区窗口）。 */
+export function expandMockScheduleOccurrences(
+  from: number,
+  to: number,
+  now: number,
+  kind?: ScheduleKind | null,
+): ScheduleOccurrence[] {
+  return loadMockDatabase()
+    .schedules.filter((record) => (kind ? record.kind === kind : true))
+    .flatMap((record) => expand_record(record, from, to, now))
+    .sort((left, right) => left.startAt - right.startAt);
+}
+
 // ---------------------------------------------------------------------------
 // 命令处理
 // ---------------------------------------------------------------------------

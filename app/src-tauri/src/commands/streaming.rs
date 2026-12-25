@@ -601,6 +601,7 @@ mod tests {
                 Ok(())
             })
             .expect("迁移失败");
+        let plugins = crate::plugin::PluginHost::new(&database).expect("插件宿主初始化失败");
         AppState {
             db: database,
             temp_sessions: TempSessionStore::new(),
@@ -608,6 +609,7 @@ mod tests {
             secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
+            plugins,
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
             memory: crate::memory::MemoryService::new(std::env::temp_dir()),
             data_dir: std::path::PathBuf::from("."),

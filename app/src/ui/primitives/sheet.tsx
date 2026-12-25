@@ -442,6 +442,29 @@ export function Sheet({
   );
 }
 
+/**
+ * 工作表底部操作区：吸附底边，统一桌面 / 窄屏内边距与底部安全区。
+ * 取消在左、主操作在右。
+ */
+export function SheetFooter({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 items-center justify-end gap-2 border-t border-line bg-surface px-4 pb-[calc(var(--safe-bottom)+12px)] pt-3 md:pb-4",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 function SheetGrabber({
   content_ref,
   is_dragging_ref,
