@@ -38,6 +38,7 @@ const SCHEDULE_HOME_SERVICE: ProactiveServiceRegistration = {
     { key: "today", provider: "schedule.occurrences", params: { day: "today" } },
     { key: "tomorrow", provider: "schedule.occurrences", params: { day: "tomorrow" } },
     { key: "next", provider: "schedule.next", params: {} },
+    { key: "overdue", provider: "schedule.overdue", params: { limit: 5 } },
   ],
   rules: [
     {
@@ -99,6 +100,73 @@ const SCHEDULE_HOME_SERVICE: ProactiveServiceRegistration = {
           props: {
             event: { $ref: "next.focusEvent" },
             now: { $ref: "next.now" },
+          },
+        },
+      ],
+    },
+    {
+      id: "reminder_due_soon",
+      when: {
+        kind: "item_within_window",
+        dataKey: "next",
+        itemField: "focusReminder",
+        timeField: "startAt",
+        beforeMinutes: 30,
+        afterMinutes: 15,
+      },
+      widgets: [
+        {
+          key: "reminder_due",
+          type: "schedule_reminder",
+          size: "1x1",
+          priority: 45,
+          props: {
+            now: { $ref: "next.now" },
+            reminder: { $ref: "next.focusReminder" },
+          },
+        },
+      ],
+    },
+    {
+      id: "todo_due_soon",
+      when: {
+        kind: "item_within_window",
+        dataKey: "next",
+        itemField: "focusDueTodo",
+        timeField: "endAt",
+        beforeMinutes: 120,
+      },
+      widgets: [
+        {
+          key: "deadline_soon",
+          type: "schedule_deadline",
+          size: "1x1",
+          priority: 38,
+          props: {
+            now: { $ref: "next.now" },
+            todo: { $ref: "next.focusDueTodo" },
+          },
+        },
+      ],
+    },
+    {
+      id: "overdue_todos_present",
+      when: {
+        kind: "count_at_least",
+        dataKey: "overdue",
+        path: "total",
+        min: 1,
+      },
+      widgets: [
+        {
+          key: "overdue_todos",
+          type: "schedule_overdue",
+          size: "2x1",
+          priority: 35,
+          props: {
+            now: { $ref: "overdue.now" },
+            total: { $ref: "overdue.total" },
+            items: { $ref: "overdue.items" },
           },
         },
       ],
@@ -169,6 +237,7 @@ function toProactiveItem(
     status: occurrence.status,
     subtasksTotal: occurrence.subtasksTotal,
     subtasksDone: occurrence.subtasksDone,
+    isRecurring: occurrence.isRecurring,
   };
 }
 
@@ -201,8 +270,53 @@ interface ScheduleNextResult {
     currentEvent: ProactiveScheduleItem | null;
     nextEvent: ProactiveScheduleItem | null;
     focusEvent: ProactiveScheduleItem | null;
+    focusReminder: ProactiveScheduleItem | null;
+    focusDueTodo: ProactiveScheduleItem | null;
   };
   insideEventEndAt: number | null;
+}
+
+const REMINDER_RECENT_GRACE_MS = 15 * MINUTE_MS;
+
+function resolveScheduleOverdue(
+  params: Record<string, unknown>,
+  now: number,
+): { now: number; total: number; items: ProactiveScheduleItem[] } {
+  const raw_limit =
+    typeof params.limit === "number" && Number.isFinite(params.limit)
+      ? Math.trunc(params.limit)
+      : 5;
+  const limit = Math.min(20, Math.max(1, raw_limit));
+  const records = loadMockDatabase()
+    .schedules.filter(
+      (record) =>
+        record.kind === "todo" &&
+        record.repeatRule === null &&
+        record.status === "open" &&
+        record.endAt !== null &&
+        record.endAt < now,
+    )
+    .sort((left, right) => {
+      const diff = (right.endAt as number) - (left.endAt as number);
+      return diff !== 0 ? diff : right.id.localeCompare(left.id);
+    });
+  const items: ProactiveScheduleItem[] = records.slice(0, limit).map((record) => {
+    const start_at = record.startAt ?? record.createdAt;
+    return {
+      occurrenceId: `${record.id}:${start_at}`,
+      scheduleId: record.id,
+      kind: "todo",
+      title: record.title,
+      detail: record.detail,
+      startAt: start_at,
+      endAt: record.endAt,
+      status: "overdue",
+      subtasksTotal: record.subtasks.length,
+      subtasksDone: record.subtasks.filter((subtask) => subtask.done).length,
+      isRecurring: false,
+    };
+  });
+  return { now, total: records.length, items };
 }
 
 function resolveScheduleNext(now: number): ScheduleNextResult {
@@ -228,6 +342,42 @@ function resolveScheduleNext(now: number): ScheduleNextResult {
     ? toProactiveItem(inside, details.get(inside.scheduleId) ?? "")
     : null;
   const next_item = next ? toProactiveItem(next, details.get(next.scheduleId) ?? "") : null;
+
+  // 提醒：最近 15 分钟内优先，否则取未来 24 小时内最近一条。
+  const reminder_past_start = now - REMINDER_RECENT_GRACE_MS;
+  const recent_reminder =
+    expandMockScheduleOccurrences(reminder_past_start, now, now, "reminder")
+      .filter(
+        (occurrence) =>
+          occurrence.startAt >= reminder_past_start && occurrence.startAt <= now,
+      )
+      .sort((left, right) => right.startAt - left.startAt)[0] ?? null;
+  const next_reminder =
+    expandMockScheduleOccurrences(now, now + DAY_MS, now, "reminder")
+      .filter((occurrence) => occurrence.startAt > now)
+      .sort((left, right) => left.startAt - right.startAt)[0] ?? null;
+  const focus_reminder = recent_reminder ?? next_reminder;
+  const focus_reminder_item = focus_reminder
+    ? toProactiveItem(focus_reminder, details.get(focus_reminder.scheduleId) ?? "")
+    : null;
+
+  // 待办截止：未完成、有截止时间且 endAt > now 的最近一条。
+  const future_todos = expandMockScheduleOccurrences(now, now + DAY_MS, now, "todo");
+  const focus_due_todo =
+    future_todos
+      .filter(
+        (occurrence) =>
+          occurrence.status !== "done" &&
+          occurrence.endAt !== null &&
+          occurrence.endAt > now,
+      )
+      .sort(
+        (left, right) => (left.endAt as number) - (right.endAt as number),
+      )[0] ?? null;
+  const focus_due_todo_item = focus_due_todo
+    ? toProactiveItem(focus_due_todo, details.get(focus_due_todo.scheduleId) ?? "")
+    : null;
+
   return {
     data: {
       now,
@@ -235,6 +385,8 @@ function resolveScheduleNext(now: number): ScheduleNextResult {
       currentEvent: current_item,
       nextEvent: next_item,
       focusEvent: current_item ?? next_item,
+      focusReminder: focus_reminder_item,
+      focusDueTodo: focus_due_todo_item,
     },
     insideEventEndAt: inside?.endAt ?? null,
   };
@@ -255,12 +407,68 @@ function resolveProvider(
   if (provider === "schedule.next") {
     return resolveScheduleNext(now).data;
   }
+  if (provider === "schedule.overdue") {
+    return resolveScheduleOverdue(params, now);
+  }
   throw new Error(`未知数据提供者 ${provider}`);
 }
 
 // ---------------------------------------------------------------------------
 // 条件求值与 props $ref 解析
 // ---------------------------------------------------------------------------
+
+function resolveFieldPath(root: unknown, path: string): unknown {
+  if (!path) {
+    return root;
+  }
+  let current: unknown = root;
+  for (const segment of path.split(".")) {
+    if (segment === "") {
+      return undefined;
+    }
+    if (Array.isArray(current)) {
+      const index = Number(segment);
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) {
+        return undefined;
+      }
+      current = current[index];
+    } else if (current && typeof current === "object") {
+      const record = current as Record<string, unknown>;
+      if (!(segment in record)) {
+        return undefined;
+      }
+      current = record[segment];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+function matchesOptionalWindow(
+  condition: {
+    dayPart?: { from: string; to: string };
+    firstOpenOnly?: boolean;
+  },
+  now: number,
+  first_open_today: boolean,
+): boolean {
+  if (condition.firstOpenOnly === true && !first_open_today) {
+    return false;
+  }
+  if (condition.dayPart) {
+    const from_ms = parseHmToMs(condition.dayPart.from);
+    const to_ms = parseHmToMs(condition.dayPart.to);
+    if (!Number.isFinite(from_ms) || !Number.isFinite(to_ms)) {
+      return false;
+    }
+    const now_of_day = now - startOfLocalDay(now);
+    if (now_of_day < from_ms || now_of_day >= to_ms) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function evaluateCondition(
   condition: ProactiveCondition,
@@ -343,6 +551,67 @@ function evaluateCondition(
     }
     const delta = next_event.startAt - now;
     return delta > 0 && delta <= condition.maxLeadMinutes * MINUTE_MS;
+  }
+  if (condition.kind === "count_at_least") {
+    if (!matchesOptionalWindow(condition, now, first_open_today)) {
+      return false;
+    }
+    const result = data[condition.dataKey];
+    if (result === undefined) {
+      return false;
+    }
+    const path = condition.path?.trim();
+    const target = path ? resolveFieldPath(result, path) : result;
+    return typeof target === "number" && Number.isFinite(target) && target >= condition.min;
+  }
+  if (condition.kind === "item_within_window") {
+    if (!matchesOptionalWindow(condition, now, first_open_today)) {
+      return false;
+    }
+    if (condition.timeField !== "startAt" && condition.timeField !== "endAt") {
+      return false;
+    }
+    const result = data[condition.dataKey];
+    if (!result || typeof result !== "object") {
+      return false;
+    }
+    const item = (result as Record<string, unknown>)[condition.itemField];
+    if (!item || typeof item !== "object") {
+      return false;
+    }
+    const at = (item as Record<string, unknown>)[condition.timeField];
+    if (typeof at !== "number" || !Number.isFinite(at)) {
+      return false;
+    }
+    const delta = at - now;
+    return (
+      delta <= condition.beforeMinutes * MINUTE_MS &&
+      delta >= -(condition.afterMinutes ?? 0) * MINUTE_MS
+    );
+  }
+  if (condition.kind === "elapsed_between") {
+    if (!matchesOptionalWindow(condition, now, first_open_today)) {
+      return false;
+    }
+    const result = data[condition.dataKey];
+    if (result === undefined) {
+      return false;
+    }
+    const timestamp = resolveFieldPath(result, condition.field);
+    if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
+      return false;
+    }
+    const age = now - timestamp;
+    if (age < condition.minMinutes * MINUTE_MS) {
+      return false;
+    }
+    if (
+      condition.maxMinutes !== undefined &&
+      age > condition.maxMinutes * MINUTE_MS
+    ) {
+      return false;
+    }
+    return true;
   }
   return false;
 }
@@ -436,6 +705,29 @@ function computeNextEvaluationAt(now: number, schedule_enabled: boolean): number
     }
     if (next_info.insideEventEndAt !== null && next_info.insideEventEndAt > now) {
       candidates.push(next_info.insideEventEndAt);
+    }
+    const focus_reminder = next_info.data.focusReminder;
+    if (focus_reminder) {
+      for (const candidate of [
+        focus_reminder.startAt - 30 * MINUTE_MS,
+        focus_reminder.startAt,
+        focus_reminder.startAt + 15 * MINUTE_MS,
+      ]) {
+        if (candidate > now) {
+          candidates.push(candidate);
+        }
+      }
+    }
+    const focus_due_todo = next_info.data.focusDueTodo;
+    if (focus_due_todo && focus_due_todo.endAt !== null) {
+      for (const candidate of [
+        focus_due_todo.endAt - 120 * MINUTE_MS,
+        focus_due_todo.endAt,
+      ]) {
+        if (candidate > now) {
+          candidates.push(candidate);
+        }
+      }
     }
   }
   const future = candidates.filter((candidate) => candidate > now);

@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import type { WidgetSize } from "@/types/domain";
 import { ScheduleDayWidget } from "./schedule_day_widget";
+import { ScheduleDeadlineWidget } from "./schedule_deadline_widget";
 import { ScheduleEventWidget } from "./schedule_event_widget";
+import { ScheduleOverdueWidget } from "./schedule_overdue_widget";
+import { ScheduleReminderWidget } from "./schedule_reminder_widget";
 
 export interface WidgetRenderProps<T = unknown> {
   size: WidgetSize;
@@ -72,5 +75,35 @@ registerWidgetType(
     sizes: ["1x1"],
     defaultSize: "1x1",
     render: ({ size, props }) => <ScheduleEventWidget size={size} props={props} />,
+  },
+);
+
+registerWidgetType(
+  { kind: "builtin" },
+  {
+    type: "schedule_reminder",
+    sizes: ["1x1"],
+    defaultSize: "1x1",
+    render: ({ size, props }) => <ScheduleReminderWidget size={size} props={props} />,
+  },
+);
+
+registerWidgetType(
+  { kind: "builtin" },
+  {
+    type: "schedule_deadline",
+    sizes: ["1x1"],
+    defaultSize: "1x1",
+    render: ({ size, props }) => <ScheduleDeadlineWidget size={size} props={props} />,
+  },
+);
+
+registerWidgetType(
+  { kind: "builtin" },
+  {
+    type: "schedule_overdue",
+    sizes: ["2x1", "2x2"],
+    defaultSize: "2x1",
+    render: ({ size, props }) => <ScheduleOverdueWidget size={size} props={props} />,
   },
 );

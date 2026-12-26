@@ -1,0 +1,1798 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="orange-blue">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI-Bulter · 主动服务卡片视觉模板</title>
+  <style>
+    /* ============================================================
+       设计 token：与 app/src/styles.css 保持一致
+       ============================================================ */
+    :root {
+      --color-fg: #1b1d22;
+      --color-fg-soft: #5c616b;
+      --color-muted: #8b909a;
+      --color-fg-inverse: #ffffff;
+
+      --color-surface: #ffffff;
+      --color-surface-raised: rgba(255, 255, 255, 0.86);
+      --color-surface-sunken: rgba(255, 255, 255, 0.55);
+      --color-line: rgba(27, 29, 34, 0.08);
+      --color-line-strong: rgba(27, 29, 34, 0.14);
+      --color-hover: rgba(27, 29, 34, 0.05);
+
+      --color-accent: #3d7de0;
+      --color-accent-soft: rgba(61, 125, 224, 0.12);
+      --color-accent-fg: #ffffff;
+
+      --color-danger: #d94b45;
+      --color-danger-soft: rgba(217, 75, 69, 0.1);
+
+      --color-bg-top: #c4d9f7;
+      --color-bg-mid: #e9eff9;
+      --color-bg-bottom: #f6d0a6;
+
+      --radius-control: 12px;
+      --radius-card: 20px;
+      --radius-panel: 26px;
+      --radius-pill: 999px;
+
+      --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 12px 32px -20px rgba(16, 24, 40, 0.2);
+      --shadow-float: 0 2px 8px rgba(16, 24, 40, 0.06), 0 28px 64px -28px rgba(16, 24, 40, 0.28);
+      --shadow-segment-pill: 0 1px 4px rgba(16, 24, 40, 0.12), 0 0 0 0.5px rgba(16, 24, 40, 0.05);
+
+      --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+      --duration-instant: 120ms;
+      --duration-quick: 180ms;
+      --duration-smooth: 280ms;
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+    }
+
+    html[data-theme="pink-blue"] {
+      --color-bg-top: #c8daf7;
+      --color-bg-mid: #f1e8f6;
+      --color-bg-bottom: #f7c4d8;
+      --color-accent: #c0508f;
+      --color-accent-soft: rgba(192, 80, 143, 0.12);
+    }
+
+    html[data-theme="pure-white"] {
+      --color-bg-top: #f5f6f8;
+      --color-bg-mid: #f5f6f8;
+      --color-bg-bottom: #f5f6f8;
+      --color-accent: #23262d;
+      --color-accent-soft: rgba(35, 38, 45, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      min-height: 100%;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+
+    html::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--color-bg-mid);
+      color: var(--color-fg);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      transition: background-color var(--duration-smooth) var(--ease-out);
+    }
+
+    button, input { font: inherit; }
+    button { color: inherit; }
+    button, [role="button"] { touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .icon { width: 15px; height: 15px; flex-shrink: 0; display: inline-block; }
+    .icon-xs { width: 12px; height: 12px; }
+
+    :focus-visible {
+      outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+      outline-offset: 2px;
+    }
+
+    /* ============================================================
+       页面骨架（评审页 chrome，不属于 App 界面）
+       ============================================================ */
+    .page {
+      width: min(1120px, 100%);
+      margin: 0 auto;
+      padding: 38px 20px 76px;
+    }
+
+    .page-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 24px;
+      margin-bottom: 26px;
+    }
+
+    .kicker {
+      margin: 0 0 8px;
+      color: var(--color-accent);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: clamp(26px, 3vw, 34px);
+      line-height: 1.15;
+      font-weight: 650;
+      letter-spacing: -0.035em;
+    }
+
+    .subtitle {
+      margin: 0;
+      max-width: 560px;
+      color: var(--color-fg-soft);
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 14px;
+    }
+
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .control-label {
+      padding-left: 2px;
+      color: var(--color-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+
+    .segmented {
+      display: inline-flex;
+      gap: 2px;
+      padding: 3px;
+      border-radius: var(--radius-pill);
+      background: color-mix(in srgb, var(--color-fg) 5%, var(--color-surface));
+      box-shadow: inset 0 0 0 1px var(--color-line);
+    }
+
+    .segmented button {
+      min-height: 44px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: var(--radius-pill);
+      background: transparent;
+      color: var(--color-fg-soft);
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background var(--duration-quick) var(--ease-out), color var(--duration-quick) var(--ease-out), box-shadow var(--duration-quick) var(--ease-out);
+    }
+
+    .segmented button:hover { color: var(--color-fg); }
+
+    .segmented button[aria-pressed="true"] {
+      background: var(--color-surface);
+      color: var(--color-fg);
+      box-shadow: var(--shadow-segment-pill);
+    }
+
+    /* ============================================================
+       预览工具条
+       ============================================================ */
+    .stage-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin-bottom: 14px;
+    }
+
+    .stage-toolbar-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .toolbar-label {
+      margin-right: 2px;
+      color: var(--color-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+
+    .chip-btn {
+      position: relative;
+      min-height: 36px;
+      padding: 0 13px;
+      border: 1px solid var(--color-line);
+      border-radius: var(--radius-pill);
+      background: color-mix(in srgb, var(--color-surface) 78%, transparent);
+      color: var(--color-fg-soft);
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background var(--duration-quick) var(--ease-out), color var(--duration-quick) var(--ease-out), border-color var(--duration-quick) var(--ease-out);
+    }
+
+    /* 视觉高度 36px，实际命中高度 44px */
+    .chip-btn::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 100%;
+      min-width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+
+    .chip-btn:hover {
+      color: var(--color-fg);
+      border-color: var(--color-line-strong);
+      background: var(--color-surface);
+    }
+
+    .chip-btn[aria-pressed="true"] {
+      color: var(--color-accent);
+      border-color: color-mix(in srgb, var(--color-accent) 28%, transparent);
+      background: var(--color-accent-soft);
+    }
+
+    .chip-btn.ghost {
+      border-color: transparent;
+      background: transparent;
+    }
+
+    .chip-btn.ghost:hover {
+      background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+      border-color: var(--color-line);
+    }
+
+    .switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 44px;
+      padding: 0 4px;
+      color: var(--color-fg-soft);
+      font-size: 12.5px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .switch input {
+      appearance: none;
+      position: relative;
+      width: 38px;
+      height: 22px;
+      margin: 0;
+      border-radius: var(--radius-pill);
+      background: color-mix(in srgb, var(--color-fg) 15%, transparent);
+      cursor: pointer;
+      transition: background var(--duration-quick) var(--ease-out);
+      flex-shrink: 0;
+    }
+
+    .switch input::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--color-surface);
+      box-shadow: var(--shadow-segment-pill);
+      transition: transform var(--duration-quick) var(--ease-out);
+    }
+
+    .switch input:checked { background: var(--color-accent); }
+    .switch input:checked::after { transform: translateX(16px); }
+
+    /* ============================================================
+       预览窗口：复刻 App 首页的渐变背景与 2/3/4 列网格
+       ============================================================ */
+    .frame-wrap {
+      display: flex;
+      justify-content: center;
+    }
+
+    .preview-frame {
+      --frame-width: 1040px;
+      --grid-cols: 4;
+      position: relative;
+      width: var(--frame-width);
+      overflow: hidden;
+      border: 1px solid color-mix(in srgb, var(--color-line) 72%, transparent);
+      border-radius: 28px;
+      background: linear-gradient(
+        180deg,
+        var(--color-bg-top) 0%,
+        var(--color-bg-mid) 46%,
+        var(--color-bg-bottom) 100%
+      );
+      box-shadow: var(--shadow-float);
+      container-type: inline-size;
+    }
+
+    .preview-frame[data-viewport="phone"] { --frame-width: 390px; }
+
+    .frame-glow {
+      position: absolute;
+      top: -30%;
+      left: -20%;
+      width: 140%;
+      height: 72%;
+      border-radius: 50%;
+      background: radial-gradient(
+        ellipse at center,
+        rgba(255, 255, 255, 0.55) 0%,
+        rgba(255, 255, 255, 0) 68%
+      );
+      pointer-events: none;
+    }
+
+    html[data-theme="pure-white"] .frame-glow { display: none; }
+
+    .app-content {
+      position: relative;
+      padding: 28px 0 34px;
+    }
+
+    .home-title {
+      max-width: 780px;
+      margin: 0 auto 14px;
+      padding: 0 12px;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.4;
+      letter-spacing: -0.015em;
+      color: var(--color-fg);
+    }
+
+    .widget-grid {
+      display: grid;
+      grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr));
+      grid-auto-rows: 184px;
+      grid-auto-flow: row;
+      gap: 12px;
+      width: 100%;
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 0 12px;
+    }
+
+    @container (min-width: 768px) {
+      .app-content { padding-top: 32px; }
+      .home-title { padding: 0 24px; margin-bottom: 16px; }
+      .widget-grid { padding: 0 24px; }
+    }
+
+    .preview-frame.hide-reference .reference-card {
+      display: none !important;
+    }
+
+    /* ============================================================
+       Widget 外壳：复刻现有 schedule_day / schedule_event
+       ============================================================ */
+    .widget {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      padding: 14px;
+      overflow: hidden;
+      border-radius: var(--radius-card);
+      background: var(--color-surface);
+      color: var(--color-fg);
+      box-shadow: var(--shadow-card);
+      animation: fade-rise var(--duration-smooth) var(--ease-out) both;
+    }
+
+    @keyframes fade-rise {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .widget-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .widget-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+      color: var(--color-fg);
+    }
+
+    .widget-meta {
+      flex-shrink: 0;
+      font-size: 13px;
+      line-height: 1.25;
+      color: var(--color-muted);
+    }
+
+    .widget-meta.accent {
+      color: var(--color-accent);
+      font-weight: 500;
+    }
+
+    .widget-meta.danger {
+      color: var(--color-danger);
+      font-weight: 500;
+    }
+
+    .widget-kicker {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+      color: var(--color-fg-soft);
+      transition: color var(--duration-quick) var(--ease-out);
+    }
+
+    /* ============================================================
+       1) schedule_reminder 提醒到点卡 · 1x1
+       ============================================================ */
+    .reminder.is-due .widget-kicker { color: var(--color-fg); }
+
+    .reminder-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      padding: 8px 2px;
+    }
+
+    .reminder-name {
+      margin: 0;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      font-size: 19px;
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+
+    .time-pill {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 36px;
+      padding: 7px 10px;
+      border-radius: var(--radius-control);
+      background: var(--color-accent-soft);
+      color: var(--color-accent);
+      font-size: 13px;
+      font-weight: 500;
+      transition: background var(--duration-quick) var(--ease-out), color var(--duration-quick) var(--ease-out);
+    }
+
+    .repeat-chip {
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+      color: var(--color-accent);
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1.4;
+      transition: background var(--duration-quick) var(--ease-out), color var(--duration-quick) var(--ease-out);
+    }
+
+    .reminder.is-due .time-pill {
+      background: var(--color-accent);
+      color: var(--color-accent-fg);
+    }
+
+    .reminder.is-due .repeat-chip {
+      background: color-mix(in srgb, var(--color-accent-fg) 20%, transparent);
+      color: var(--color-accent-fg);
+    }
+
+    /* ============================================================
+       2) schedule_deadline 待办截止卡 · 1x1
+       ============================================================ */
+    .overdue,
+    .day-card {
+      grid-column: span 2;
+    }
+
+    .deadline.is-urgent .widget-kicker { color: var(--color-accent); }
+
+    .deadline.is-urgent .widget-meta.accent { font-weight: 600; }
+
+    .deadline-main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      padding: 4px 0 2px;
+    }
+
+    .deadline-name {
+      margin: 0;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+    }
+
+    .deadline-due {
+      margin: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--color-muted);
+      font-size: 12px;
+      line-height: 1.35;
+    }
+
+    .deadline-footer {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .progress-block {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .progress-label {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--color-muted);
+      font-size: 11.5px;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+
+    .progress-track {
+      height: 4px;
+      overflow: hidden;
+      border-radius: var(--radius-pill);
+      background: var(--color-hover);
+    }
+
+    .progress-fill {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--color-accent);
+      transition: width var(--duration-quick) var(--ease-out);
+    }
+
+    .complete-btn {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 44px;
+      min-width: 64px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent-soft);
+      color: var(--color-accent);
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background var(--duration-instant) var(--ease-out), opacity var(--duration-instant) var(--ease-out);
+    }
+
+    .complete-btn:hover { background: color-mix(in srgb, var(--color-accent) 18%, transparent); }
+
+    @media (pointer: fine) {
+      .complete-btn:active { transform: scale(0.97); }
+    }
+
+    .complete-btn:disabled { opacity: 0.65; cursor: default; }
+
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+      border-top-color: currentColor;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ============================================================
+       3) schedule_overdue 逾期待办卡 · 2x1
+       ============================================================ */
+    .overdue-list {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      margin: 4px 0 0;
+      padding: 0;
+      list-style: none;
+      overflow: hidden;
+    }
+
+    .overdue-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 44px;
+      min-height: 44px;
+      margin-left: -11px;
+      padding-right: 2px;
+      transition: opacity var(--duration-quick) var(--ease-out), transform var(--duration-quick) var(--ease-out);
+    }
+
+    .overdue-row.is-leaving {
+      opacity: 0;
+      transform: translateX(-6px);
+    }
+
+    .check-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .check-circle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border: 1.5px solid var(--color-line-strong);
+      border-radius: 50%;
+      background: var(--color-surface);
+      color: transparent;
+      transition: background var(--duration-instant) var(--ease-out), border-color var(--duration-instant) var(--ease-out), color var(--duration-instant) var(--ease-out);
+    }
+
+    .check-circle .icon {
+      width: 13px;
+      height: 13px;
+      opacity: 0;
+      transform: scale(0.6);
+      transition: opacity var(--duration-instant) var(--ease-out), transform var(--duration-instant) var(--ease-out);
+    }
+
+    .check-btn:hover .check-circle {
+      border-color: var(--color-accent);
+      background: var(--color-accent-soft);
+    }
+
+    .check-btn:focus-visible { outline: none; }
+
+    .check-btn:focus-visible .check-circle {
+      outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+      outline-offset: 2px;
+    }
+
+    .check-btn[aria-checked="true"] .check-circle {
+      border-color: var(--color-accent);
+      background: var(--color-accent);
+      color: var(--color-accent-fg);
+    }
+
+    .check-btn[aria-checked="true"] .check-circle .icon {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .overdue-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--color-fg);
+      font-size: 13.5px;
+      line-height: 1.35;
+    }
+
+    .overdue-row.is-leaving .overdue-title {
+      text-decoration: line-through;
+      color: var(--color-muted);
+    }
+
+    .overdue-time {
+      flex-shrink: 0;
+      font-size: 11.5px;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+
+    .overdue-footer {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 22px;
+      margin-top: 2px;
+    }
+
+    .overdue-more {
+      color: var(--color-muted);
+      font-size: 11.5px;
+      line-height: 1.25;
+    }
+
+    .link-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--color-fg-soft);
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 22px;
+      cursor: pointer;
+      transition: color var(--duration-instant) var(--ease-out);
+    }
+
+    .link-btn::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 100%;
+      min-width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+
+    .link-btn:hover { color: var(--color-accent); }
+
+    /* 卡片生命周期结束后的占位示意 */
+    .widget.is-ghost {
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+      border: 1.5px dashed var(--color-line-strong);
+      background: transparent;
+      box-shadow: none;
+      color: var(--color-muted);
+    }
+
+    .widget.is-ghost > * { display: none; }
+
+    .widget.is-ghost::after {
+      content: attr(data-ghost-label);
+      max-width: 220px;
+      text-align: center;
+      white-space: pre-line;
+      color: var(--color-muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.6;
+    }
+
+    /* ============================================================
+       现有卡片参照：schedule_event / schedule_day
+       ============================================================ */
+    .event-body {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 30px minmax(0, 1fr);
+      gap: 4px;
+      margin-top: 10px;
+    }
+
+    .event-times {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 2px 0;
+      color: var(--color-muted);
+      font-size: 11.5px;
+      line-height: 1.2;
+    }
+
+    .event-block {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-height: 0;
+      padding: 8px 8px;
+      overflow: hidden;
+      border: 1.5px dashed var(--color-accent);
+      border-radius: var(--radius-control);
+      background: var(--color-accent-soft);
+      color: var(--color-accent);
+    }
+
+    .event-block-title {
+      margin: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.25;
+    }
+
+    .event-block-time {
+      margin: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 11px;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+      opacity: 0.92;
+    }
+
+    .day-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 12px;
+    }
+
+    .compact-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 24px;
+      min-width: 0;
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      background: var(--color-fg-soft);
+    }
+
+    .dot.accent { background: var(--color-accent); }
+
+    .compact-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 13px;
+      line-height: 1.3;
+    }
+
+    .compact-meta {
+      flex-shrink: 0;
+      color: var(--color-muted);
+      font-size: 11.5px;
+      line-height: 1.25;
+    }
+
+    .stage-caption {
+      margin: 14px auto 0;
+      max-width: 760px;
+      text-align: center;
+      color: var(--color-muted);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+
+    /* ============================================================
+       下方规范说明区
+       ============================================================ */
+    .spec-section { margin-top: 40px; }
+
+    .section-heading {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .section-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      background: var(--color-accent-soft);
+      color: var(--color-accent);
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .section-heading h2 {
+      margin: 2px 0 3px;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+    }
+
+    .section-heading p {
+      margin: 0;
+      color: var(--color-fg-soft);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    .token-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+      gap: 12px;
+    }
+
+    .token-card {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+      padding: 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-surface);
+      box-shadow: var(--shadow-card);
+    }
+
+    .swatch {
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+      border-radius: var(--radius-control);
+      box-shadow: inset 0 0 0 1px var(--color-line);
+    }
+
+    .swatch-accent { background: var(--color-accent); }
+    .swatch-accent-soft {
+      background: var(--color-accent-soft);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 22%, transparent);
+    }
+    .swatch-danger { background: var(--color-danger); }
+    .swatch-danger-soft {
+      background: var(--color-danger-soft);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-danger) 22%, transparent);
+    }
+    .swatch-surface { background: var(--color-surface); }
+    .swatch-fg { background: var(--color-fg); }
+    .swatch-muted { background: var(--color-muted); }
+    .swatch-line { background: var(--color-line); }
+    .swatch-gradient {
+      background: linear-gradient(180deg, var(--color-bg-top), var(--color-bg-mid) 48%, var(--color-bg-bottom));
+    }
+
+    .token-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .token-meta code {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--color-fg-soft);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    .token-value {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--color-muted);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.4;
+    }
+
+    .rules-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 12px;
+    }
+
+    .note-card {
+      min-width: 0;
+      padding: 18px;
+      border-radius: var(--radius-card);
+      background: var(--color-surface);
+      box-shadow: var(--shadow-card);
+    }
+
+    .note-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .note-title {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 600;
+      line-height: 1.35;
+    }
+
+    .note-title code {
+      margin-right: 6px;
+      color: var(--color-accent);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .tag-row {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tag {
+      padding: 3px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--color-hover);
+      color: var(--color-fg-soft);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.35;
+      white-space: nowrap;
+    }
+
+    .tag.accent {
+      background: var(--color-accent-soft);
+      color: var(--color-accent);
+    }
+
+    .tag.danger {
+      background: var(--color-danger-soft);
+      color: var(--color-danger);
+    }
+
+    .note-card ul,
+    .measure-card ul {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .note-card li,
+    .measure-card li {
+      position: relative;
+      padding-left: 13px;
+      color: var(--color-fg-soft);
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+
+    .note-card li::before,
+    .measure-card li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8.5px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--color-line-strong);
+    }
+
+    .note-card li strong,
+    .measure-card li strong {
+      color: var(--color-fg);
+      font-weight: 600;
+    }
+
+    .measure-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+    }
+
+    .measure-card {
+      min-width: 0;
+      padding: 18px;
+      border-radius: var(--radius-card);
+      background: var(--color-surface);
+      box-shadow: var(--shadow-card);
+    }
+
+    .measure-card h3 {
+      margin: 0 0 10px;
+      color: var(--color-fg);
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+
+    /* ============================================================
+       Toast
+       ============================================================ */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      z-index: 20;
+      max-width: calc(100vw - 32px);
+      padding: 10px 16px;
+      border-radius: var(--radius-pill);
+      background: var(--color-surface);
+      color: var(--color-fg);
+      box-shadow: var(--shadow-float);
+      font-size: 12.5px;
+      line-height: 1.4;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 8px);
+      transition: opacity var(--duration-quick) var(--ease-out), transform var(--duration-quick) var(--ease-out);
+    }
+
+    .toast.is-visible {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    @media (max-width: 640px) {
+      .page { padding: 24px 14px 56px; }
+      .page-head { align-items: flex-start; }
+      .controls { width: 100%; }
+      .preview-frame { border-radius: 24px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- SVG sprite -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="20 6 9 17 4 12"/>
+    </symbol>
+    <symbol id="icon-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="5" y1="12" x2="19" y2="12"/>
+      <polyline points="13 6 19 12 13 18"/>
+    </symbol>
+  </svg>
+
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <p class="kicker">AI-Bulter · 主动服务</p>
+        <h1>首页卡片视觉模板</h1>
+        <p class="subtitle">三张新增日程卡片的视觉与交互预览。复用现有设计 token、20px 卡片圆角与 2 / 3 / 4 列首页网格。</p>
+      </div>
+      <div class="controls" aria-label="预览设置">
+        <div class="control-group">
+          <span class="control-label">主题</span>
+          <div class="segmented" id="themeSwitch" role="group" aria-label="主题切换">
+            <button type="button" data-theme="orange-blue" aria-pressed="true">橙蓝</button>
+            <button type="button" data-theme="pink-blue" aria-pressed="false">粉蓝</button>
+            <button type="button" data-theme="pure-white" aria-pressed="false">纯白</button>
+          </div>
+        </div>
+        <div class="control-group">
+          <span class="control-label">视口</span>
+          <div class="segmented" id="viewportSwitch" role="group" aria-label="视口切换">
+            <button type="button" data-viewport="phone" aria-pressed="false">手机 2 列</button>
+            <button type="button" data-viewport="wide" aria-pressed="true">宽屏 4 列</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- 预览区 -->
+    <section aria-label="首页预览">
+      <div class="stage-toolbar">
+        <div class="stage-toolbar-group">
+          <span class="toolbar-label">状态演示</span>
+          <button type="button" class="chip-btn" id="toggleReminder" aria-pressed="false">提醒：20 分钟后</button>
+          <button type="button" class="chip-btn" id="toggleDeadline" aria-pressed="false">截止：35 分钟</button>
+          <button type="button" class="chip-btn ghost" id="resetDemo">重置演示</button>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="showReference">
+          <span>显示现有卡片参照</span>
+        </label>
+      </div>
+
+      <div class="frame-wrap">
+        <div class="preview-frame hide-reference" id="previewFrame" data-viewport="wide">
+          <div class="frame-glow" aria-hidden="true"></div>
+          <div class="app-content">
+            <h2 class="home-title">我帮你整理好了这些事情：</h2>
+            <div class="widget-grid">
+
+              <!-- 1) schedule_reminder · 1x1 -->
+              <section class="widget reminder" id="reminderCard" aria-label="提醒：20 分钟后，吃药，15:00，每天">
+                <header class="widget-header">
+                  <span class="widget-kicker" id="reminderStateLabel">提醒</span>
+                  <span class="widget-meta accent" id="reminderMeta">20 分钟后</span>
+                </header>
+                <div class="reminder-body">
+                  <h3 class="reminder-name">吃药</h3>
+                </div>
+                <div class="time-pill">
+                  <span class="tabular">15:00</span>
+                  <span class="repeat-chip">每天</span>
+                </div>
+              </section>
+
+              <!-- 现有参考：schedule_event · 1x1 -->
+              <section class="widget reference-card" aria-label="现有事件卡片参照：今天 33 分钟后 健身">
+                <header class="widget-header">
+                  <span class="widget-title">今天</span>
+                  <span class="widget-meta accent">33 分钟后</span>
+                </header>
+                <div class="event-body">
+                  <div class="event-times">
+                    <span class="tabular">12:00</span>
+                    <span class="tabular">16:00</span>
+                  </div>
+                  <div class="event-block">
+                    <p class="event-block-title">健身</p>
+                    <p class="event-block-time">12:00–16:00</p>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 2) schedule_deadline · 1x1 -->
+              <section class="widget deadline" id="deadlineCard" aria-label="待办：提交周报，还有 35 分钟截止，今天 18:00 截止，子任务 2/4 已完成" data-ghost-label="✓ 已完成&#10;卡片会自动消失">
+                <header class="widget-header">
+                  <span class="widget-kicker">待办</span>
+                  <span class="widget-meta accent" id="deadlineCountdown">35 分钟后</span>
+                </header>
+                <div class="deadline-main">
+                  <h3 class="deadline-name">提交周报</h3>
+                  <p class="deadline-due"><span class="tabular">今天 18:00</span> 截止</p>
+                </div>
+                <footer class="deadline-footer">
+                  <div class="progress-block">
+                    <div class="progress-label">
+                      <span>子任务 2/4</span>
+                    </div>
+                    <div class="progress-track" role="progressbar" aria-label="子任务完成进度" aria-valuemin="0" aria-valuemax="4" aria-valuenow="2">
+                      <span class="progress-fill" style="width:50%"></span>
+                    </div>
+                  </div>
+                  <button type="button" class="complete-btn" id="completeDeadline" aria-label="完成「提交周报」">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg>
+                    <span>完成</span>
+                  </button>
+                </footer>
+              </section>
+
+              <!-- 3) schedule_overdue · 2x1 -->
+              <section class="widget overdue" id="overdueCard" aria-label="逾期待办，3 项" data-ghost-label="✓ 逾期待办已清空&#10;卡片会自动消失">
+                <header class="widget-header">
+                  <span class="widget-title">逾期待办</span>
+                  <span class="widget-meta danger tabular" id="overdueCount">3 项</span>
+                </header>
+                <ul class="overdue-list" id="overdueList" aria-label="逾期待办列表"></ul>
+                <footer class="overdue-footer" id="overdueFooter">
+                  <span class="overdue-more" id="overdueMore">还有 1 项</span>
+                  <button type="button" class="link-btn" id="viewAllOverdue">
+                    <span>查看全部</span>
+                    <svg class="icon icon-xs" aria-hidden="true"><use href="#icon-arrow-right"/></svg>
+                  </button>
+                </footer>
+              </section>
+
+              <!-- 现有参考：schedule_day · 2x1 -->
+              <section class="widget day-card reference-card" aria-label="现有今日日程卡片参照">
+                <header class="widget-header">
+                  <span class="widget-title">今天</span>
+                  <span class="widget-meta tabular">12月26日</span>
+                </header>
+                <div class="day-list">
+                  <div class="compact-row">
+                    <span class="dot accent" aria-hidden="true"></span>
+                    <span class="compact-title">喝水提醒</span>
+                    <span class="compact-meta tabular">16:00</span>
+                  </div>
+                  <div class="compact-row">
+                    <span class="dot" aria-hidden="true"></span>
+                    <span class="compact-title">取快递</span>
+                    <span class="compact-meta tabular">截止 19:00</span>
+                  </div>
+                  <div class="compact-row">
+                    <span class="dot" aria-hidden="true"></span>
+                    <span class="compact-title">买牛奶</span>
+                    <span class="compact-meta">待办</span>
+                  </div>
+                </div>
+              </section>
+
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p class="stage-caption">
+        打开「显示现有卡片参照」可把新卡片与现有 schedule_event / schedule_day 放在一起对齐尺寸。
+        顶部可切换主题与视口；勾选待办或点击「完成」可查看卡片生命周期。
+      </p>
+    </section>
+
+    <!-- 01 视觉 token -->
+    <section class="spec-section" aria-label="视觉 token 对照">
+      <div class="section-heading">
+        <span class="section-num">01</span>
+        <div>
+          <h2>视觉 token</h2>
+          <p>全部取自 app/src/styles.css，不新增颜色、圆角与阴影；切换主题时色板实时更新。</p>
+        </div>
+      </div>
+      <div class="token-grid">
+        <div class="token-card">
+          <span class="swatch swatch-accent"></span>
+          <div class="token-meta"><code>--color-accent</code><span class="token-value" data-token="--color-accent">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-accent-soft"></span>
+          <div class="token-meta"><code>--color-accent-soft</code><span class="token-value" data-token="--color-accent-soft">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-danger"></span>
+          <div class="token-meta"><code>--color-danger</code><span class="token-value" data-token="--color-danger">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-danger-soft"></span>
+          <div class="token-meta"><code>--color-danger-soft</code><span class="token-value" data-token="--color-danger-soft">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-surface"></span>
+          <div class="token-meta"><code>--color-surface</code><span class="token-value" data-token="--color-surface">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-fg"></span>
+          <div class="token-meta"><code>--color-fg</code><span class="token-value" data-token="--color-fg">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-muted"></span>
+          <div class="token-meta"><code>--color-muted</code><span class="token-value" data-token="--color-muted">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-line"></span>
+          <div class="token-meta"><code>--color-line</code><span class="token-value" data-token="--color-line">—</span></div>
+        </div>
+        <div class="token-card">
+          <span class="swatch swatch-gradient"></span>
+          <div class="token-meta"><code>背景渐变</code><span class="token-value">bg-top → bg-mid → bg-bottom</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 卡片规则 -->
+    <section class="spec-section" aria-label="卡片规则与状态">
+      <div class="section-heading">
+        <span class="section-num">02</span>
+        <div>
+          <h2>卡片规则与状态</h2>
+          <p>每张卡只回答一个问题，并自带明确的出现条件与退出条件。</p>
+        </div>
+      </div>
+      <div class="rules-grid">
+        <article class="note-card">
+          <div class="note-head">
+            <h3 class="note-title"><code>schedule_reminder</code>提醒到点卡</h3>
+            <span class="tag-row">
+              <span class="tag">1x1</span>
+              <span class="tag accent">priority 45</span>
+            </span>
+          </div>
+          <ul>
+            <li><strong>出现：</strong>最近一条提醒在 30 分钟内，或刚过提醒点 15 分钟宽限期内。</li>
+            <li><strong>视觉：</strong>只用文字与时间点胶囊，不堆叠装饰图标；到点时胶囊反色，头部文案同步变为「到点了」。</li>
+            <li><strong>退出：</strong>超过宽限期自动消失；整卡点击可前往日程页。</li>
+          </ul>
+        </article>
+
+        <article class="note-card">
+          <div class="note-head">
+            <h3 class="note-title"><code>schedule_deadline</code>待办截止卡</h3>
+            <span class="tag-row">
+              <span class="tag">1x1</span>
+              <span class="tag accent">priority 38</span>
+            </span>
+          </div>
+          <ul>
+            <li><strong>出现：</strong>未完成待办距截止 ≤ 2 小时；只展示最近一条。</li>
+            <li><strong>视觉：</strong>信息量与提醒卡一致：待办标签 + 倒计时 + 标题 + 一行截止时间；底部进度条 + 44px「完成」按钮。</li>
+            <li><strong>退出：</strong>点击完成或到达截止时刻；逾期后交给逾期待办卡。</li>
+          </ul>
+        </article>
+
+        <article class="note-card">
+          <div class="note-head">
+            <h3 class="note-title"><code>schedule_overdue</code>逾期待办卡</h3>
+            <span class="tag-row">
+              <span class="tag">2x1 / 2x2</span>
+              <span class="tag danger">priority 35</span>
+            </span>
+          </div>
+          <ul>
+            <li><strong>出现：</strong>存在非重复、未完成、已过截止时间的一次性待办。</li>
+            <li><strong>视觉：</strong>danger 只用于数量和逾期时间；每行 44px 可勾选；2x1 显示 2 行 + 溢出提示。</li>
+            <li><strong>退出：</strong>全部勾选完成后卡片消失；勾选单条后其余条目自动补位。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- 03 尺寸与排版 -->
+    <section class="spec-section" aria-label="尺寸与排版">
+      <div class="section-heading">
+        <span class="section-num">03</span>
+        <div>
+          <h2>尺寸、排版与无障碍</h2>
+          <p>沿用现有小组件网格几何与移动端触控基线，不引入新的卡片外壳。</p>
+        </div>
+      </div>
+      <div class="measure-grid">
+        <article class="measure-card">
+          <h3>网格几何</h3>
+          <ul>
+            <li>行高 <strong>184px</strong>，间距 <strong>12px</strong>，内容最大宽 <strong>780px</strong>。</li>
+            <li>列数：<strong>&lt;768 → 2 列</strong>，768–1023 → 3 列，≥1024 → 4 列。</li>
+            <li><strong>1x1</strong> = 1 列 × 1 行；<strong>2x1</strong> = 2 列 × 1 行；<strong>2x2</strong> = 2 列 × 2 行。</li>
+          </ul>
+        </article>
+        <article class="measure-card">
+          <h3>外壳与排版</h3>
+          <ul>
+            <li>外壳：<strong>20px 圆角</strong>、<strong>14px 内边距</strong>、<code>surface</code> + <code>shadow-card</code>。</li>
+            <li>卡片标题 17 / 600 / <code>-0.015em</code>；右侧 meta 13px 等宽数字。</li>
+            <li>列表标题 13.5px；辅助信息 11.5px；标题最多 2 行，行内单行截断。</li>
+          </ul>
+        </article>
+        <article class="measure-card">
+          <h3>触控与无障碍</h3>
+          <ul>
+            <li>可点击元素最小命中区 <strong>44×44px</strong>：勾选圈视觉 22px，外层按钮 44px。</li>
+            <li>主按钮高 44px；焦点环 2px accent；被禁用/加载态明确可见。</li>
+            <li>状态不只靠颜色：文案同步切换「到点了 / 35 分钟后 / 已逾期」，并提供 aria-label。</li>
+          </ul>
+        </article>
+        <article class="measure-card">
+          <h3>生命周期反馈</h3>
+          <ul>
+            <li>完成后卡片淡出，由 <code>data_change</code> 重算首页，不保留已完成空卡。</li>
+            <li>倒计时与逾期时间由统一 <code>now</code> 计算，避免客户端多套时间基准。</li>
+            <li>所有过渡使用现有 <code>ease-out</code> 与时长 token，并响应「减少动态效果」。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const frame = document.getElementById('previewFrame');
+      const reminderCard = document.getElementById('reminderCard');
+      const reminderStateLabel = document.getElementById('reminderStateLabel');
+      const reminderMeta = document.getElementById('reminderMeta');
+      const deadlineCard = document.getElementById('deadlineCard');
+      const deadlineCountdown = document.getElementById('deadlineCountdown');
+      const completeDeadlineBtn = document.getElementById('completeDeadline');
+      const overdueCard = document.getElementById('overdueCard');
+      const overdueList = document.getElementById('overdueList');
+      const overdueCount = document.getElementById('overdueCount');
+      const overdueFooter = document.getElementById('overdueFooter');
+      const overdueMore = document.getElementById('overdueMore');
+      const viewAllOverdueBtn = document.getElementById('viewAllOverdue');
+      const toggleReminderBtn = document.getElementById('toggleReminder');
+      const toggleDeadlineBtn = document.getElementById('toggleDeadline');
+      const resetDemoBtn = document.getElementById('resetDemo');
+      const showReferenceInput = document.getElementById('showReference');
+      const toast = document.getElementById('toast');
+
+      const INITIAL_OVERDUE = [
+        { id: 'water', title: '交水电费', time: '昨天 18:00' },
+        { id: 'mail', title: '回复客户邮件', time: '12月24日' },
+        { id: 'checkup', title: '预约体检', time: '12月20日' },
+      ];
+      const VISIBLE_LIMIT = 2;
+
+      const state = {
+        reminderDue: false,
+        deadlineUrgent: false,
+        deadlineDone: false,
+        overdueItems: INITIAL_OVERDUE.map((item) => ({ ...item })),
+        overdueLeaving: null,
+      };
+
+      const frameWrap = document.querySelector('.frame-wrap');
+      let viewportMode = window.innerWidth >= 1120 ? 'wide' : 'phone';
+      let toastTimer = null;
+
+      function showToast(message) {
+        toast.textContent = message;
+        toast.classList.add('is-visible');
+        window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 2200);
+      }
+
+      /* ---------- 主题与 token 数值 ---------- */
+      function updateTokenValues() {
+        const styles = getComputedStyle(document.documentElement);
+        document.querySelectorAll('[data-token]').forEach((el) => {
+          const value = styles.getPropertyValue(el.dataset.token).trim();
+          el.textContent = value || '—';
+        });
+      }
+
+      document.getElementById('themeSwitch').addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-theme]');
+        if (!button) return;
+        document.documentElement.dataset.theme = button.dataset.theme;
+        document.querySelectorAll('#themeSwitch button').forEach((item) => {
+          item.setAttribute('aria-pressed', String(item === button));
+        });
+        updateTokenValues();
+      });
+
+      /* ---------- 视口切换：固定目标宽度，空间不足时整体缩放预览 ---------- */
+      function applyViewport() {
+        const targetWidth = viewportMode === 'phone' ? 390 : 1040;
+        const availableWidth = frameWrap.clientWidth;
+        const scale = Math.min(1, availableWidth / targetWidth);
+        frame.dataset.viewport = viewportMode;
+        frame.style.width = `${targetWidth}px`;
+        frame.style.zoom = scale < 0.999 ? String(scale) : '';
+        frame.style.setProperty('--grid-cols', viewportMode === 'phone' ? '2' : '4');
+        document.querySelectorAll('#viewportSwitch button').forEach((button) => {
+          button.setAttribute('aria-pressed', String(button.dataset.viewport === viewportMode));
+        });
+      }
+
+      window.addEventListener('resize', applyViewport);
+
+      document.getElementById('viewportSwitch').addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-viewport]');
+        if (!button) return;
+        viewportMode = button.dataset.viewport;
+        applyViewport();
+      });
+
+      /* ---------- 提醒卡状态 ---------- */
+      function renderReminder() {
+        const due = state.reminderDue;
+        reminderCard.classList.toggle('is-due', due);
+        reminderStateLabel.textContent = due ? '到点了' : '提醒';
+        reminderMeta.textContent = due ? '5 分钟前' : '20 分钟后';
+        reminderCard.setAttribute(
+          'aria-label',
+          due
+            ? '提醒：到点了，5 分钟前，吃药，15:00，每天'
+            : '提醒：20 分钟后，吃药，15:00，每天'
+        );
+        toggleReminderBtn.textContent = due ? '提醒：到点了' : '提醒：20 分钟后';
+        toggleReminderBtn.setAttribute('aria-pressed', String(due));
+      }
+
+      toggleReminderBtn.addEventListener('click', () => {
+        state.reminderDue = !state.reminderDue;
+        renderReminder();
+      });
+
+      /* ---------- 截止卡状态 ---------- */
+      function renderDeadline() {
+        const urgent = state.deadlineUrgent;
+        deadlineCard.classList.toggle('is-urgent', urgent && !state.deadlineDone);
+        deadlineCountdown.textContent = urgent ? '12 分钟后' : '35 分钟后';
+        deadlineCard.setAttribute(
+          'aria-label',
+          urgent
+            ? '待办：提交周报，还有 12 分钟截止，今天 18:00 截止，子任务 2/4 已完成'
+            : '待办：提交周报，还有 35 分钟截止，今天 18:00 截止，子任务 2/4 已完成'
+        );
+        toggleDeadlineBtn.textContent = urgent ? '截止：12 分钟（紧急）' : '截止：35 分钟';
+        toggleDeadlineBtn.setAttribute('aria-pressed', String(urgent));
+      }
+
+      toggleDeadlineBtn.addEventListener('click', () => {
+        if (state.deadlineDone) return;
+        state.deadlineUrgent = !state.deadlineUrgent;
+        renderDeadline();
+      });
+
+      completeDeadlineBtn.addEventListener('click', () => {
+        if (state.deadlineDone) return;
+        state.deadlineDone = true;
+        completeDeadlineBtn.disabled = true;
+        completeDeadlineBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>完成中</span>';
+        window.setTimeout(() => {
+          deadlineCard.classList.add('is-ghost');
+          deadlineCard.dataset.ghostLabel = '✓ 已完成\n卡片会自动消失';
+          deadlineCard.setAttribute('aria-label', '待办已完成，卡片已消失');
+        }, 520);
+      });
+
+      /* ---------- 逾期待办卡 ---------- */
+      function renderOverdue() {
+        const total = state.overdueItems.length;
+        const cardGhosted = total === 0 && !state.overdueLeaving;
+        overdueCard.classList.toggle('is-ghost', cardGhosted);
+        if (cardGhosted) {
+          overdueCard.setAttribute('aria-label', '逾期待办已清空，卡片已消失');
+        } else {
+          overdueCard.setAttribute('aria-label', `逾期待办，${total} 项`);
+        }
+
+        overdueCount.textContent = `${total} 项`;
+        overdueList.innerHTML = '';
+
+        const visible = state.overdueItems.slice(0, VISIBLE_LIMIT);
+        visible.forEach((item) => {
+          const li = document.createElement('li');
+          li.className = 'overdue-row';
+          li.dataset.id = item.id;
+
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'check-btn';
+          button.setAttribute('role', 'checkbox');
+          button.setAttribute('aria-checked', 'false');
+          button.setAttribute('aria-label', `完成「${item.title}」`);
+          button.innerHTML = '<span class="check-circle" aria-hidden="true"><svg class="icon"><use href="#icon-check"/></svg></span>';
+
+          const title = document.createElement('span');
+          title.className = 'overdue-title';
+          title.textContent = item.title;
+
+          const time = document.createElement('span');
+          time.className = 'overdue-time danger tabular';
+          time.textContent = item.time;
+
+          li.append(button, title, time);
+          overdueList.appendChild(li);
+
+          button.addEventListener('click', () => {
+            if (li.classList.contains('is-leaving')) return;
+            button.setAttribute('aria-checked', 'true');
+            li.classList.add('is-leaving');
+            window.setTimeout(() => {
+              state.overdueItems = state.overdueItems.filter((entry) => entry.id !== item.id);
+              renderOverdue();
+            }, 220);
+          });
+        });
+
+        const hiddenCount = Math.max(0, total - VISIBLE_LIMIT);
+        if (hiddenCount > 0 && !cardGhosted) {
+          overdueFooter.style.display = 'flex';
+          overdueMore.textContent = `还有 ${hiddenCount} 项`;
+        } else {
+          overdueFooter.style.display = 'none';
+        }
+      }
+
+      viewAllOverdueBtn.addEventListener('click', () => {
+        showToast('示例交互：跳转到日程页 /schedule');
+      });
+
+      /* ---------- 重置与参照卡开关 ---------- */
+      function resetDemo() {
+        state.reminderDue = false;
+        state.deadlineUrgent = false;
+        state.deadlineDone = false;
+        state.overdueItems = INITIAL_OVERDUE.map((item) => ({ ...item }));
+
+        deadlineCard.classList.remove('is-ghost');
+        deadlineCard.classList.remove('is-urgent');
+        completeDeadlineBtn.disabled = false;
+        completeDeadlineBtn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span>完成</span>';
+
+        renderReminder();
+        renderDeadline();
+        renderOverdue();
+      }
+
+      resetDemoBtn.addEventListener('click', resetDemo);
+
+      showReferenceInput.addEventListener('change', () => {
+        frame.classList.toggle('hide-reference', !showReferenceInput.checked);
+      });
+
+      /* ---------- 初始化 ---------- */
+      updateTokenValues();
+      applyViewport();
+      frame.classList.toggle('hide-reference', !showReferenceInput.checked);
+      renderReminder();
+      renderDeadline();
+      renderOverdue();
+    })();
+  </script>
+</body>
+</html>

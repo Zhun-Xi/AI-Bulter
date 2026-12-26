@@ -77,7 +77,22 @@ export const MESSAGE_CARD_RECIPES: Record<MessageCardVariant, MessageCardRecipe>
 
 /** 卡片内可点击子项的标题与辅助说明。 */
 export const MESSAGE_CARD_TITLE_CLASS = "truncate text-[14px] leading-[1.5]";
-export const MESSAGE_CARD_META_CLASS = "truncate text-[12px] leading-4 text-muted";
+
+/** 卡片头部的图标底座：28px 浅强调底 + 强调色图标。 */
+export const MESSAGE_CARD_ICON_TILE_CLASS =
+  "inline-flex size-7 shrink-0 items-center justify-center rounded-[9px] bg-accent-soft text-accent";
+
+/** 卡片内分类 / 类型 / 状态标签的基础样式。 */
+export const MESSAGE_CARD_TAG_CLASS =
+  "inline-flex items-center gap-1 rounded-pill px-1.5 text-[11px] font-medium leading-[18px]";
+
+/** 虚线 suggestion 卡片里的幽灵操作胶囊。 */
+export const MESSAGE_CARD_GHOST_ACTION_CLASS =
+  "inline-flex shrink-0 items-center gap-1 rounded-pill bg-accent-soft px-2.5 py-1.5 text-[12px] font-medium text-accent transition-colors duration-[var(--duration-instant)] group-hover/card:bg-accent group-hover/card:text-accent-fg";
+
+/** 虚线 suggestion 卡片里的幽灵对象占位块。 */
+export const MESSAGE_CARD_GHOST_TILE_CLASS =
+  "inline-flex shrink-0 items-center justify-center rounded-[11px] border border-dashed border-line-strong bg-surface/60 text-muted";
 
 /** 卡片内部子项统一使用 12px 灰底行，不抢外层 20px 卡片的层级。 */
 export const MESSAGE_CARD_ROW_CLASS = "rounded-control bg-hover/65 px-3 py-2";

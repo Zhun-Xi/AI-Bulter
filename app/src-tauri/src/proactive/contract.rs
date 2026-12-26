@@ -100,6 +100,9 @@ pub struct ProactiveScheduleItem {
     pub status: String,
     pub subtasks_total: usize,
     pub subtasks_done: usize,
+    /// 是否由重复规则展开；重复待办勾选完成时需携带本次 startAt。
+    #[serde(default)]
+    pub is_recurring: bool,
 }
 
 /// 管理/诊断视图：注册摘要与当前启用状态。
@@ -193,12 +196,14 @@ mod tests {
             status: "open".into(),
             subtasks_total: 2,
             subtasks_done: 1,
+            is_recurring: true,
         };
         let value = serde_json::to_value(&item).unwrap();
         assert_eq!(value["occurrenceId"], "s1:1000");
         assert_eq!(value["scheduleId"], "s1");
         assert!(value["endAt"].is_null());
         assert_eq!(value["subtasksTotal"], 2);
+        assert_eq!(value["isRecurring"], true);
         let parsed: ProactiveScheduleItem = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, item);
     }

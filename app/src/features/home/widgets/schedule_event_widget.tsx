@@ -1,10 +1,9 @@
 import type { ProactiveScheduleItem, WidgetSize } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
-import { ScheduleEventRow } from "./schedule_event_block";
+import { ScheduleEventRow } from "@/features/schedule/schedule_event_block";
+import { compactEventDetail, formatChineseRange } from "@/features/schedule/schedule_format";
 import {
   SCHEDULE_HOUR_MS,
-  compactEventDetail,
-  formatChineseRange,
   formatClock,
   formatCountdownLabel,
   formatOngoingRemainingLabel,

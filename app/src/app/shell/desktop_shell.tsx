@@ -162,7 +162,10 @@ export function DesktopShell({ page }: { page: ReactNode }) {
   );
 }
 
-/** 固定图标导航轨：桌面端只保留这一列悬浮液态玻璃图标，选中胶囊复用唯一 PillTrack。 */
+/**
+ * 固定图标导航轨：桌面端只保留这一列悬浮液态玻璃图标，选中胶囊复用唯一 PillTrack。
+ * 悬停或键盘聚焦时轨道向右展开显示标签，不挤占主内容区布局。
+ */
 function FixedNavRail({ on_navigate }: { on_navigate: (to: string) => void }) {
   const { pathname } = useLocation();
   const active_entry = PRIMARY_NAV_ENTRIES.find((entry) => isEntryActive(entry, pathname));
@@ -174,11 +177,12 @@ function FixedNavRail({ on_navigate }: { on_navigate: (to: string) => void }) {
   }));
 
   return (
-    <aside className="ml-2 flex w-[52px] shrink-0 flex-col items-center justify-center">
+    <aside className="relative z-30 ml-2 flex w-[52px] shrink-0 flex-col items-start justify-center">
       <PillTrack
         variant="glass"
         orientation="vertical"
         icon_only
+        expand_on_hover
         tint_alpha={0.52}
         aria_label="主导航"
         items={items}
@@ -186,7 +190,7 @@ function FixedNavRail({ on_navigate }: { on_navigate: (to: string) => void }) {
         onChange={on_navigate}
         on_navigate={on_navigate}
         sync_key={pathname}
-        className="transition-shadow duration-[var(--duration-instant)] fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]"
+        className="fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]"
       />
     </aside>
   );

@@ -16,7 +16,9 @@ use crate::plugin::contract::{
 use crate::proactive::contract::{
     MatchedWidget, ProactiveHomeState, ProactiveServiceView, ProactiveTrigger, WelcomeReason,
 };
-use crate::proactive::evaluator::{evaluate_condition, parse_hhmm_offset_ms};
+use crate::proactive::evaluator::{
+    evaluate_condition, parse_hhmm_offset_ms, resolve_field_path,
+};
 use crate::proactive::state::{
     local_date_offset_millis, local_date_of_millis, local_day_start_millis, next_local_date,
 };
@@ -64,6 +66,9 @@ fn condition_data_key(condition: &ProactiveCondition) -> &str {
         ProactiveCondition::AppOpenDayHasItems { data_key, .. } => data_key,
         ProactiveCondition::GapBeforeNext { data_key, .. } => data_key,
         ProactiveCondition::OngoingOrUpcomingEvent { data_key, .. } => data_key,
+        ProactiveCondition::CountAtLeast { data_key, .. } => data_key,
+        ProactiveCondition::ItemWithinWindow { data_key, .. } => data_key,
+        ProactiveCondition::ElapsedBetween { data_key, .. } => data_key,
     }
 }
 
@@ -160,75 +165,166 @@ fn next_evaluation_at(
     // 规则中的本地时间窗边界（今天/明天各一次），例如明日规则 18:00。
     for service in services {
         for rule in &service.rules {
-            if let ProactiveCondition::AppOpenDayHasItems {
-                day_part: Some(day_part),
-                ..
-            } = &rule.when
-            {
-                if let Some(from) = parse_hhmm_offset_ms(&day_part.from)
-                    && let Some(ms) = local_date_offset_millis(today, from)
-                {
+            let day_part = match &rule.when {
+                ProactiveCondition::AppOpenDayHasItems { day_part, .. } => day_part.as_ref(),
+                ProactiveCondition::CountAtLeast { day_part, .. } => day_part.as_ref(),
+                ProactiveCondition::ItemWithinWindow { day_part, .. } => day_part.as_ref(),
+                ProactiveCondition::ElapsedBetween { day_part, .. } => day_part.as_ref(),
+                ProactiveCondition::GapBeforeNext { .. }
+                | ProactiveCondition::OngoingOrUpcomingEvent { .. } => None,
+            };
+            let Some(day_part) = day_part else {
+                continue;
+            };
+            if let Some(from) = parse_hhmm_offset_ms(&day_part.from) {
+                if let Some(ms) = local_date_offset_millis(today, from) {
                     candidates.push(ms);
                 }
-                if let Some(from) = parse_hhmm_offset_ms(&day_part.from)
-                    && let Some(ms) = local_date_offset_millis(tomorrow, from)
-                {
+                if let Some(ms) = local_date_offset_millis(tomorrow, from) {
                     candidates.push(ms);
                 }
-                if let Some(to) = parse_hhmm_offset_ms(&day_part.to)
-                    && let Some(ms) = local_date_offset_millis(today, to)
-                {
+            }
+            if let Some(to) = parse_hhmm_offset_ms(&day_part.to) {
+                if let Some(ms) = local_date_offset_millis(today, to) {
                     candidates.push(ms);
                 }
-                if let Some(to) = parse_hhmm_offset_ms(&day_part.to)
-                    && let Some(ms) = local_date_offset_millis(tomorrow, to)
-                {
+                if let Some(ms) = local_date_offset_millis(tomorrow, to) {
                     candidates.push(ms);
                 }
             }
         }
     }
-    // 下一事件的 lead 边界、开始与结束。
     for (service, data) in services.iter().zip(data_by_service.iter()) {
         for rule in &service.rules {
-            let event_candidate = match &rule.when {
+            match &rule.when {
+                ProactiveCondition::AppOpenDayHasItems { .. }
+                | ProactiveCondition::CountAtLeast { .. } => {}
                 ProactiveCondition::GapBeforeNext {
                     data_key,
                     max_lead_minutes,
                     ..
-                } => data
-                    .get(data_key)
-                    .and_then(|value| value.get("nextEvent"))
-                    .filter(|value| !value.is_null())
-                    .map(|event| (event, *max_lead_minutes)),
+                } => {
+                    let Some(next) = data
+                        .get(data_key)
+                        .and_then(|value| value.get("nextEvent"))
+                        .filter(|value| !value.is_null())
+                    else {
+                        continue;
+                    };
+                    let lead_ms =
+                        i64::from(*max_lead_minutes).saturating_mul(MINUTE_MS);
+                    if let Some(start_at) = next.get("startAt").and_then(Value::as_i64) {
+                        let lead_at = start_at.saturating_sub(lead_ms);
+                        if lead_at > now_ms {
+                            candidates.push(lead_at);
+                        }
+                        if start_at > now_ms {
+                            candidates.push(start_at);
+                        }
+                    }
+                    if let Some(end_at) = next.get("endAt").and_then(Value::as_i64)
+                        && end_at > now_ms
+                    {
+                        candidates.push(end_at);
+                    }
+                }
                 ProactiveCondition::OngoingOrUpcomingEvent {
                     data_key,
                     max_lead_minutes,
                     ..
-                } => data
-                    .get(data_key)
-                    .and_then(|value| value.get("focusEvent"))
-                    .filter(|value| !value.is_null())
-                    .map(|event| (event, *max_lead_minutes)),
-                ProactiveCondition::AppOpenDayHasItems { .. } => None,
-            };
-            let Some((next, max_lead_minutes)) = event_candidate else {
-                continue;
-            };
-            let lead_ms = i64::from(max_lead_minutes).saturating_mul(MINUTE_MS);
-            if let Some(start_at) = next.get("startAt").and_then(Value::as_i64) {
-                let lead_at = start_at.saturating_sub(lead_ms);
-                if lead_at > now_ms {
-                    candidates.push(lead_at);
+                } => {
+                    let Some(focus) = data
+                        .get(data_key)
+                        .and_then(|value| value.get("focusEvent"))
+                        .filter(|value| !value.is_null())
+                    else {
+                        continue;
+                    };
+                    let lead_ms =
+                        i64::from(*max_lead_minutes).saturating_mul(MINUTE_MS);
+                    if let Some(start_at) = focus.get("startAt").and_then(Value::as_i64) {
+                        let lead_at = start_at.saturating_sub(lead_ms);
+                        if lead_at > now_ms {
+                            candidates.push(lead_at);
+                        }
+                        if start_at > now_ms {
+                            candidates.push(start_at);
+                        }
+                    }
+                    if let Some(end_at) = focus.get("endAt").and_then(Value::as_i64)
+                        && end_at > now_ms
+                    {
+                        candidates.push(end_at);
+                    }
                 }
-                if start_at > now_ms {
-                    candidates.push(start_at);
+                ProactiveCondition::ItemWithinWindow {
+                    data_key,
+                    item_field,
+                    time_field,
+                    before_minutes,
+                    after_minutes,
+                    ..
+                } => {
+                    let Some(at) = data
+                        .get(data_key)
+                        .and_then(|value| value.get(item_field))
+                        .filter(|value| !value.is_null())
+                        .and_then(|item| item.get(time_field))
+                        .and_then(Value::as_i64)
+                    else {
+                        continue;
+                    };
+                    let before_ms =
+                        i64::from(*before_minutes).saturating_mul(MINUTE_MS);
+                    let after_ms = i64::from(after_minutes.unwrap_or(0))
+                        .saturating_mul(MINUTE_MS);
+                    for candidate in [
+                        at.saturating_sub(before_ms),
+                        at,
+                        at.saturating_add(after_ms),
+                    ] {
+                        if candidate > now_ms {
+                            candidates.push(candidate);
+                        }
+                    }
+                }
+                ProactiveCondition::ElapsedBetween {
+                    data_key,
+                    field,
+                    min_minutes,
+                    max_minutes,
+                    ..
+                } => {
+                    let Some(timestamp) = data
+                        .get(data_key)
+                        .and_then(|value| resolve_field_path(value, field))
+                        .and_then(Value::as_i64)
+                    else {
+                        continue;
+                    };
+                    let min_at = timestamp
+                        .saturating_add(i64::from(*min_minutes).saturating_mul(MINUTE_MS));
+                    if min_at > now_ms {
+                        candidates.push(min_at);
+                    }
+                    if let Some(max_minutes) = max_minutes {
+                        let max_at = timestamp.saturating_add(
+                            i64::from(*max_minutes).saturating_mul(MINUTE_MS),
+                        );
+                        if max_at > now_ms {
+                            candidates.push(max_at);
+                        }
+                    }
                 }
             }
-            if let Some(end_at) = next.get("endAt").and_then(Value::as_i64)
-                && end_at > now_ms
+            if let ProactiveCondition::CountAtLeast { data_key, .. } = &rule.when
+                && let Some(valid_until) = data
+                    .get(data_key)
+                    .and_then(|value| value.get("validUntil"))
+                    .and_then(Value::as_i64)
+                && valid_until > now_ms
             {
-                candidates.push(end_at);
+                candidates.push(valid_until);
             }
         }
     }
@@ -576,7 +672,8 @@ mod tests {
             "endAt": end_at,
             "status": "open",
             "subtasksTotal": 0,
-            "subtasksDone": 0
+            "subtasksDone": 0,
+            "isRecurring": false
         })
     }
 
@@ -592,7 +689,9 @@ mod tests {
             "insideEvent": inside,
             "currentEvent": Value::Null,
             "nextEvent": next_value,
-            "focusEvent": focus
+            "focusEvent": focus,
+            "focusReminder": Value::Null,
+            "focusDueTodo": Value::Null
         })
     }
 
@@ -608,8 +707,30 @@ mod tests {
             "insideEvent": !current.is_null(),
             "currentEvent": current,
             "nextEvent": next_value,
-            "focusEvent": focus
+            "focusEvent": focus,
+            "focusReminder": Value::Null,
+            "focusDueTodo": Value::Null
         })
+    }
+
+    fn next_payload_with_focus(
+        now: i64,
+        focus_reminder: Option<Value>,
+        focus_due_todo: Option<Value>,
+    ) -> Value {
+        json!({
+            "now": now,
+            "insideEvent": false,
+            "currentEvent": Value::Null,
+            "nextEvent": Value::Null,
+            "focusEvent": Value::Null,
+            "focusReminder": focus_reminder.unwrap_or(Value::Null),
+            "focusDueTodo": focus_due_todo.unwrap_or(Value::Null)
+        })
+    }
+
+    fn empty_overdue(now: i64) -> Value {
+        json!({ "now": now, "total": 0, "items": [] })
     }
 
     struct FakeResolver {
@@ -682,6 +803,11 @@ mod tests {
                 day_payload("2027-01-06", vec![]),
             )
             .with_response("schedule.next", json!({}), next_payload(0, false, None))
+            .with_response(
+                "schedule.overdue",
+                json!({ "limit": 5 }),
+                empty_overdue(0),
+            )
     }
 
     fn widgets(state: &ProactiveHomeState) -> Vec<MatchedWidget> {
@@ -1346,7 +1472,7 @@ mod tests {
         assert_eq!(service.id, "builtin-schedule.home");
         assert_eq!(service.plugin_id, "builtin-schedule");
         assert_eq!(service.name, "日程主动服务");
-        assert_eq!(service.data.len(), 3);
+        assert_eq!(service.data.len(), 4);
         assert_eq!(service.data[0].key, "today");
         assert_eq!(service.data[0].provider, "schedule.occurrences");
         assert_eq!(service.data[0].params["day"], "today");
@@ -1354,6 +1480,9 @@ mod tests {
         assert_eq!(service.data[1].params["day"], "tomorrow");
         assert_eq!(service.data[2].key, "next");
         assert_eq!(service.data[2].provider, "schedule.next");
+        assert_eq!(service.data[3].key, "overdue");
+        assert_eq!(service.data[3].provider, "schedule.overdue");
+        assert_eq!(service.data[3].params["limit"], 5);
 
         let rule_ids: Vec<&str> = service.rules.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
@@ -1361,12 +1490,24 @@ mod tests {
             vec![
                 "today_first_open",
                 "tomorrow_evening_open",
-                "upcoming_event_in_gap"
+                "upcoming_event_in_gap",
+                "reminder_due_soon",
+                "todo_due_soon",
+                "overdue_todos_present"
             ]
         );
         assert_eq!(service.rules[0].widgets[0].priority, 30);
         assert_eq!(service.rules[1].widgets[0].priority, 20);
         assert_eq!(service.rules[2].widgets[0].priority, 40);
+        assert_eq!(service.rules[3].widgets[0].widget_type, "schedule_reminder");
+        assert_eq!(service.rules[3].widgets[0].size, WidgetSize::OneByOne);
+        assert_eq!(service.rules[3].widgets[0].priority, 45);
+        assert_eq!(service.rules[4].widgets[0].widget_type, "schedule_deadline");
+        assert_eq!(service.rules[4].widgets[0].size, WidgetSize::OneByOne);
+        assert_eq!(service.rules[4].widgets[0].priority, 38);
+        assert_eq!(service.rules[5].widgets[0].widget_type, "schedule_overdue");
+        assert_eq!(service.rules[5].widgets[0].size, WidgetSize::TwoByOne);
+        assert_eq!(service.rules[5].widgets[0].priority, 35);
         match &service.rules[1].when {
             ProactiveCondition::AppOpenDayHasItems {
                 day_part: Some(DayPart { from, to }),
@@ -1394,6 +1535,258 @@ mod tests {
             service.rules[2].widgets[0].props["event"]["$ref"],
             "next.focusEvent"
         );
+        match &service.rules[3].when {
+            ProactiveCondition::ItemWithinWindow {
+                item_field,
+                time_field,
+                before_minutes,
+                after_minutes,
+                ..
+            } => {
+                assert_eq!(item_field, "focusReminder");
+                assert_eq!(time_field, "startAt");
+                assert_eq!(*before_minutes, 30);
+                assert_eq!(*after_minutes, Some(15));
+            }
+            other => panic!("提醒规则条件不符: {other:?}"),
+        }
+        match &service.rules[4].when {
+            ProactiveCondition::ItemWithinWindow {
+                item_field,
+                time_field,
+                before_minutes,
+                after_minutes,
+                ..
+            } => {
+                assert_eq!(item_field, "focusDueTodo");
+                assert_eq!(time_field, "endAt");
+                assert_eq!(*before_minutes, 120);
+                assert_eq!(*after_minutes, None);
+            }
+            other => panic!("截止规则条件不符: {other:?}"),
+        }
+        match &service.rules[5].when {
+            ProactiveCondition::CountAtLeast {
+                path, min, ..
+            } => {
+                assert_eq!(path.as_deref(), Some("total"));
+                assert_eq!(*min, 1);
+            }
+            other => panic!("逾期规则条件不符: {other:?}"),
+        }
+        assert_eq!(
+            service.rules[3].widgets[0].props["reminder"]["$ref"],
+            "next.focusReminder"
+        );
+        assert_eq!(
+            service.rules[4].widgets[0].props["todo"]["$ref"],
+            "next.focusDueTodo"
+        );
+        assert_eq!(
+            service.rules[5].widgets[0].props["items"]["$ref"],
+            "overdue.items"
+        );
+    }
+
+    #[tokio::test]
+    async fn reminder_rule_matches_window_boundaries_and_schedules_next_evaluation() {
+        let start = local_ms(2027, 1, 5, 10, 0, 0);
+        let service = builtin_service();
+        let reminder = item("吃药", "reminder", start, None);
+
+        // 提前 30 分钟边界：前一毫秒不命中，恰好 30 分钟命中。
+        let before = start - 30 * MINUTE_MS - 1;
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(before, Some(reminder.clone()), None),
+        );
+        let state = evaluate_proactive(before, false, false, &[service.clone()], &resolver).await;
+        let ProactiveHomeState::Idle { next_evaluation_at, .. } = state else {
+            panic!("进入提醒窗口前不应命中: {state:?}");
+        };
+        assert_eq!(next_evaluation_at, Some(start - 30 * MINUTE_MS));
+
+        let at_lead = start - 30 * MINUTE_MS;
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(at_lead, Some(reminder.clone()), None),
+        );
+        let state = evaluate_proactive(at_lead, false, false, &[service.clone()], &resolver).await;
+        let matched = widgets(&state);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].instance_id, "builtin-schedule.home:reminder_due");
+        assert_eq!(matched[0].widget_type, "schedule_reminder");
+        assert_eq!(matched[0].rule_id, "reminder_due_soon");
+        assert_eq!(matched[0].size, WidgetSize::OneByOne);
+        assert_eq!(matched[0].priority, 45);
+        assert_eq!(matched[0].props["now"], at_lead);
+        assert_eq!(matched[0].props["reminder"]["title"], "吃药");
+        let ProactiveHomeState::Matched { next_evaluation_at, .. } = state else {
+            unreachable!()
+        };
+        assert_eq!(next_evaluation_at, Some(start));
+
+        // 到点时刻仍命中；宽限 15 分钟整仍命中，多 1ms 不命中。
+        let due = start + 5 * MINUTE_MS;
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(due, Some(reminder.clone()), None),
+        );
+        let state = evaluate_proactive(due, false, false, &[service.clone()], &resolver).await;
+        assert_eq!(widgets(&state)[0].widget_type, "schedule_reminder");
+
+        let grace_end = start + 15 * MINUTE_MS;
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(grace_end, Some(reminder.clone()), None),
+        );
+        let state = evaluate_proactive(grace_end, false, false, &[service.clone()], &resolver).await;
+        assert_eq!(widgets(&state)[0].widget_type, "schedule_reminder");
+
+        let expired = grace_end + 1;
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(expired, Some(reminder), None),
+        );
+        let state = evaluate_proactive(expired, false, false, &[service], &resolver).await;
+        assert!(matches!(state, ProactiveHomeState::Idle { .. }));
+    }
+
+    #[tokio::test]
+    async fn deadline_rule_window_and_overdue_handoff() {
+        let now = local_ms(2027, 1, 5, 10, 0, 0);
+        let service = builtin_service();
+        let due_at = now + 35 * MINUTE_MS;
+        let todo = item("提交周报", "todo", now, Some(due_at));
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(now, None, Some(todo.clone())),
+        );
+        let state = evaluate_proactive(now, false, false, &[service.clone()], &resolver).await;
+        let matched = widgets(&state);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].instance_id, "builtin-schedule.home:deadline_soon");
+        assert_eq!(matched[0].widget_type, "schedule_deadline");
+        assert_eq!(matched[0].size, WidgetSize::OneByOne);
+        assert_eq!(matched[0].priority, 38);
+        assert_eq!(matched[0].props["todo"]["title"], "提交周报");
+        assert_eq!(matched[0].props["now"], now);
+        let ProactiveHomeState::Matched { next_evaluation_at, .. } = state else {
+            unreachable!()
+        };
+        assert_eq!(next_evaluation_at, Some(due_at));
+
+        // 提前 120 分钟整命中；多 1ms 不命中。
+        let earliest = due_at - 120 * MINUTE_MS;
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(earliest, None, Some(todo.clone())),
+        );
+        let state = evaluate_proactive(earliest, false, false, &[service.clone()], &resolver).await;
+        assert_eq!(widgets(&state)[0].widget_type, "schedule_deadline");
+
+        let too_early = earliest - 1;
+        let resolver = schedule_resolver().with_response(
+            "schedule.next",
+            json!({}),
+            next_payload_with_focus(too_early, None, Some(todo.clone())),
+        );
+        let state = evaluate_proactive(too_early, false, false, &[service.clone()], &resolver).await;
+        assert!(matches!(state, ProactiveHomeState::Idle { .. }));
+
+        // 截止时刻之后：截止卡退出，逾期待办卡接管。
+        let after_due = due_at + 1;
+        let overdue_item = json!({
+            "occurrenceId": "todo-1:1",
+            "scheduleId": "todo-1",
+            "kind": "todo",
+            "title": "提交周报",
+            "detail": "",
+            "startAt": now,
+            "endAt": due_at,
+            "status": "overdue",
+            "subtasksTotal": 0,
+            "subtasksDone": 0,
+            "isRecurring": false
+        });
+        let resolver = schedule_resolver()
+            .with_response(
+                "schedule.next",
+                json!({}),
+                next_payload_with_focus(after_due, None, None),
+            )
+            .with_response(
+                "schedule.overdue",
+                json!({ "limit": 5 }),
+                json!({ "now": after_due, "total": 1, "items": [overdue_item] }),
+            );
+        let state =
+            evaluate_proactive(after_due, false, false, &[service], &resolver).await;
+        let matched = widgets(&state);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].instance_id, "builtin-schedule.home:overdue_todos");
+        assert_eq!(matched[0].widget_type, "schedule_overdue");
+        assert_eq!(matched[0].size, WidgetSize::TwoByOne);
+        assert_eq!(matched[0].priority, 35);
+        assert_eq!(matched[0].props["total"], 1);
+        assert_eq!(matched[0].props["items"][0]["title"], "提交周报");
+    }
+
+    #[tokio::test]
+    async fn new_schedule_rules_sort_by_priority_45_40_38_35_30() {
+        let now = local_ms(2027, 1, 5, 10, 0, 0);
+        let service = builtin_service();
+        let reminder = item("吃药", "reminder", now + 10 * MINUTE_MS, None);
+        let todo = item("提交周报", "todo", now, Some(now + 30 * MINUTE_MS));
+        let event = item("开会", "event", now + 30 * MINUTE_MS, Some(now + 60 * MINUTE_MS));
+        let overdue_item = item("逾期任务", "todo", now - 60 * MINUTE_MS, Some(now - 30 * MINUTE_MS));
+        let resolver = schedule_resolver()
+            .with_response(
+                "schedule.occurrences",
+                json!({ "day": "today" }),
+                day_payload("2027-01-05", vec![item("今日日程", "event", now, None)]),
+            )
+            .with_response(
+                "schedule.next",
+                json!({}),
+                json!({
+                    "now": now,
+                    "insideEvent": false,
+                    "currentEvent": Value::Null,
+                    "focusEvent": event.clone(),
+                    "nextEvent": event,
+                    "focusReminder": reminder,
+                    "focusDueTodo": todo
+                }),
+            )
+            .with_response(
+                "schedule.overdue",
+                json!({ "limit": 5 }),
+                json!({ "now": now, "total": 1, "items": [overdue_item] }),
+            );
+        let state =
+            evaluate_proactive(now, true, false, &[service], &resolver).await;
+        let matched = widgets(&state);
+        let ids: Vec<&str> = matched.iter().map(|w| w.instance_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "builtin-schedule.home:reminder_due",
+                "builtin-schedule.home:next_event",
+                "builtin-schedule.home:deadline_soon",
+                "builtin-schedule.home:overdue_todos",
+                "builtin-schedule.home:today_day",
+            ]
+        );
+        let priorities: Vec<i32> = matched.iter().map(|w| w.priority).collect();
+        assert_eq!(priorities, vec![45, 40, 38, 35, 30]);
     }
 
     // -----------------------------------------------------------------------
@@ -1608,12 +2001,19 @@ mod tests {
         assert_eq!(views[0].id, "builtin-schedule.home");
         assert_eq!(views[0].plugin_id, "builtin-schedule");
         assert!(views[0].enabled);
-        assert_eq!(views[0].data_keys, vec!["today", "tomorrow", "next"]);
+        assert_eq!(
+            views[0].data_keys,
+            vec!["today", "tomorrow", "next", "overdue"]
+        );
         assert_eq!(
             views[0].data_providers,
-            vec!["schedule.occurrences", "schedule.next"]
+            vec![
+                "schedule.occurrences",
+                "schedule.next",
+                "schedule.overdue"
+            ]
         );
-        assert_eq!(views[0].rule_count, 3);
+        assert_eq!(views[0].rule_count, 6);
 
         // 禁用内置日程：求值走 welcome(no_services)，诊断视图仍列出注册但 enabled=false。
         state
@@ -1707,5 +2107,123 @@ mod tests {
         assert_eq!(matched[1].props["date"], "2027-05-10");
         assert_eq!(matched[2].props["date"], "2027-05-11");
         assert_eq!(stored_first_open(&state).as_deref(), Some("2027-05-10"));
+    }
+
+    #[tokio::test]
+    async fn integrated_reminder_deadline_and_overdue_with_real_schedule_provider() {
+        use crate::schedule::{
+            RepeatEnd, ScheduleInput, ScheduleKind, TriggerDateKind, TriggerSpec,
+        };
+
+        let state = test_state();
+        insert_persisted_user(&state);
+        let now = local_ms(2027, 5, 10, 17, 0, 0);
+        let reminder_at = local_ms(2027, 5, 10, 17, 20, 0);
+        let deadline_at = local_ms(2027, 5, 10, 17, 35, 0);
+        let old_due_at = local_ms(2027, 5, 10, 16, 0, 0);
+
+        crate::schedule::service::create_schedule(
+            &state.db,
+            &ScheduleInput {
+                kind: ScheduleKind::Reminder,
+                title: "吃药".to_string(),
+                detail: String::new(),
+                start_at: None,
+                end_at: None,
+                trigger: Some(TriggerSpec {
+                    date_kind: TriggerDateKind::Absolute,
+                    date_value: "2027-05-10".to_string(),
+                    time_of_day: "17:20:00".to_string(),
+                }),
+                repeat_rule: None,
+                reminder_methods: Vec::new(),
+                subtasks: Vec::new(),
+                extra_reminder: None,
+            },
+        )
+        .expect("新增提醒失败");
+        for (title, due_at) in [("提交周报", deadline_at), ("旧待办", old_due_at)] {
+            crate::schedule::service::create_schedule(
+                &state.db,
+                &ScheduleInput {
+                    kind: ScheduleKind::Todo,
+                    title: title.to_string(),
+                    detail: String::new(),
+                    start_at: Some(now - 2 * 60 * MINUTE_MS),
+                    end_at: Some(due_at),
+                    trigger: None,
+                    repeat_rule: None,
+                    reminder_methods: Vec::new(),
+                    subtasks: Vec::new(),
+                    extra_reminder: None,
+                },
+            )
+            .expect("新增待办失败");
+        }
+        // 重复逾期待办不进入逾期待办卡。
+        crate::schedule::service::create_schedule(
+            &state.db,
+            &ScheduleInput {
+                kind: ScheduleKind::Todo,
+                title: "每日重复".to_string(),
+                detail: String::new(),
+                start_at: Some(local_ms(2027, 5, 8, 8, 0, 0)),
+                end_at: Some(local_ms(2027, 5, 8, 9, 0, 0)),
+                trigger: None,
+                repeat_rule: Some(crate::schedule::RepeatRule {
+                    kind: crate::schedule::RepeatKind::Daily,
+                    unit: None,
+                    interval: None,
+                    end: RepeatEnd::Never,
+                }),
+                reminder_methods: Vec::new(),
+                subtasks: Vec::new(),
+                extra_reminder: None,
+            },
+        )
+        .expect("新增重复待办失败");
+
+        let state_now = evaluate_home_at(&state, ProactiveTrigger::Foreground, now)
+            .await
+            .expect("求值失败");
+        let matched = widgets(&state_now);
+        let ids: Vec<&str> = matched.iter().map(|w| w.instance_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "builtin-schedule.home:reminder_due",
+                "builtin-schedule.home:deadline_soon",
+                "builtin-schedule.home:overdue_todos",
+            ]
+        );
+        let priorities: Vec<i32> = matched.iter().map(|w| w.priority).collect();
+        assert_eq!(priorities, vec![45, 38, 35]);
+        assert_eq!(matched[0].props["reminder"]["title"], "吃药");
+        assert_eq!(matched[0].props["reminder"]["startAt"], reminder_at);
+        assert_eq!(matched[1].props["todo"]["title"], "提交周报");
+        assert_eq!(matched[1].props["todo"]["endAt"], deadline_at);
+        assert_eq!(matched[1].props["todo"]["isRecurring"], false);
+        assert_eq!(matched[2].props["total"], 1);
+        assert_eq!(matched[2].props["items"][0]["title"], "旧待办");
+        let ProactiveHomeState::Matched { next_evaluation_at, .. } = state_now else {
+            unreachable!()
+        };
+        assert_eq!(next_evaluation_at, Some(reminder_at));
+
+        // 截止时刻之后：截止卡退出，两条一次性待办都进入逾期列表（最近逾期在前）。
+        let after_due = deadline_at + 1;
+        let state_after = evaluate_home_at(&state, ProactiveTrigger::DataChange, after_due)
+            .await
+            .expect("求值失败");
+        let matched = widgets(&state_after);
+        let ids: Vec<&str> = matched.iter().map(|w| w.instance_id.as_str()).collect();
+        assert!(!ids.contains(&"builtin-schedule.home:deadline_soon"));
+        let overdue = matched
+            .iter()
+            .find(|widget| widget.instance_id == "builtin-schedule.home:overdue_todos")
+            .expect("应命中逾期待办卡");
+        assert_eq!(overdue.props["total"], 2);
+        assert_eq!(overdue.props["items"][0]["title"], "提交周报");
+        assert_eq!(overdue.props["items"][1]["title"], "旧待办");
     }
 }

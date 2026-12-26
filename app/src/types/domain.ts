@@ -935,6 +935,34 @@ export type ProactiveCondition =
       dataKey: string;
       nextKind: "event";
       maxLeadMinutes: number;
+    }
+  | {
+      kind: "count_at_least";
+      dataKey: string;
+      /** 缺省读取 dataKey 结果本身；支持点路径，如 "total"。 */
+      path?: string;
+      min: number;
+      dayPart?: { from: string; to: string };
+      firstOpenOnly?: boolean;
+    }
+  | {
+      kind: "item_within_window";
+      dataKey: string;
+      itemField: string;
+      timeField: "startAt" | "endAt";
+      beforeMinutes: number;
+      afterMinutes?: number;
+      dayPart?: { from: string; to: string };
+      firstOpenOnly?: boolean;
+    }
+  | {
+      kind: "elapsed_between";
+      dataKey: string;
+      field: string;
+      minMinutes: number;
+      maxMinutes?: number;
+      dayPart?: { from: string; to: string };
+      firstOpenOnly?: boolean;
     };
 
 export interface WidgetActivation {
@@ -960,6 +988,8 @@ export interface ProactiveScheduleItem {
   status: OccurrenceStatus;
   subtasksTotal: number;
   subtasksDone: number;
+  /** 是否由重复规则展开；重复待办勾选完成时需携带本次 startAt。 */
+  isRecurring: boolean;
 }
 
 export type ProactiveHomeState =

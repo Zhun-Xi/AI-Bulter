@@ -18,7 +18,7 @@ use crate::proactive::state::{
     format_local_date, local_date_of_millis, local_day_start_millis, next_local_date,
 };
 use crate::schedule::service;
-use crate::schedule::{OccurrenceStatus, ScheduleKind, ScheduleOccurrence};
+use crate::schedule::{OccurrenceStatus, ScheduleKind, ScheduleOccurrence, TodoStatus};
 use crate::store::db::Database;
 
 // ---------------------------------------------------------------------------
@@ -181,7 +181,11 @@ impl BuiltinPlugin for SchedulePlugin {
 
     // WP-B1 扩展点：在内置日程插件上暴露数据提供者与主动服务注册。
     fn data_providers(&self) -> Vec<&'static str> {
-        vec![PROVIDER_SCHEDULE_OCCURRENCES, PROVIDER_SCHEDULE_NEXT]
+        vec![
+            PROVIDER_SCHEDULE_OCCURRENCES,
+            PROVIDER_SCHEDULE_NEXT,
+            PROVIDER_SCHEDULE_OVERDUE,
+        ]
     }
 
     fn resolve_data<'a>(
@@ -196,6 +200,9 @@ impl BuiltinPlugin for SchedulePlugin {
                     schedule_occurrences_payload(&ctx.state.db, params, ctx.now_ms)
                 }
                 PROVIDER_SCHEDULE_NEXT => schedule_next_payload(&ctx.state.db, ctx.now_ms),
+                PROVIDER_SCHEDULE_OVERDUE => {
+                    schedule_overdue_payload(&ctx.state.db, params, ctx.now_ms)
+                }
                 other => Err(AppError::NotFound(format!(
                     "日程数据提供者 {other} 未注册或未实现"
                 ))),
@@ -214,7 +221,12 @@ impl BuiltinPlugin for SchedulePlugin {
 
 const PROVIDER_SCHEDULE_OCCURRENCES: &str = "schedule.occurrences";
 const PROVIDER_SCHEDULE_NEXT: &str = "schedule.next";
+const PROVIDER_SCHEDULE_OVERDUE: &str = "schedule.overdue";
 const SCHEDULE_PROACTIVE_SERVICE_ID: &str = "builtin-schedule.home";
+const REMINDER_RECENT_GRACE_MS: i64 = 15 * 60_000;
+const FOCUS_LOOKAHEAD_MS: i64 = 24 * 60 * 60 * 1000;
+const OVERDUE_DEFAULT_LIMIT: usize = 5;
+const OVERDUE_MAX_LIMIT: usize = 20;
 
 fn schedule_occurrences_payload(
     db: &Database,
@@ -309,6 +321,51 @@ fn schedule_next_payload(db: &Database, now_ms: i64) -> AppResult<Value> {
         .filter(|occurrence| occurrence.start_at > now_ms)
         .min_by_key(|occurrence| occurrence.start_at);
 
+    // 提醒：过去 15 分钟内的最近一条优先，否则取未来 24 小时内最近一条。
+    let reminder_past_start = now_ms.saturating_sub(REMINDER_RECENT_GRACE_MS);
+    let recent_reminders = service::list_occurrences_at(
+        db,
+        reminder_past_start,
+        now_ms,
+        Some(ScheduleKind::Reminder),
+        now_ms,
+    )?;
+    let recent_reminder = recent_reminders
+        .iter()
+        .filter(|occurrence| {
+            occurrence.start_at >= reminder_past_start && occurrence.start_at <= now_ms
+        })
+        .max_by_key(|occurrence| occurrence.start_at);
+    let focus_future_end = now_ms.saturating_add(FOCUS_LOOKAHEAD_MS);
+    let future_reminders = service::list_occurrences_at(
+        db,
+        now_ms,
+        focus_future_end,
+        Some(ScheduleKind::Reminder),
+        now_ms,
+    )?;
+    let next_reminder = future_reminders
+        .iter()
+        .filter(|occurrence| occurrence.start_at > now_ms)
+        .min_by_key(|occurrence| occurrence.start_at);
+    let focus_reminder = recent_reminder.or(next_reminder);
+
+    // 待办截止：未完成、有截止时间且 endAt > now 的最近一条（含重复待办本次实例）。
+    let future_todos = service::list_occurrences_at(
+        db,
+        now_ms,
+        focus_future_end,
+        Some(ScheduleKind::Todo),
+        now_ms,
+    )?;
+    let focus_due_todo = future_todos
+        .iter()
+        .filter(|occurrence| {
+            occurrence.status != OccurrenceStatus::Done
+                && occurrence.end_at.is_some_and(|end_at| end_at > now_ms)
+        })
+        .min_by_key(|occurrence| occurrence.end_at.unwrap_or(i64::MAX));
+
     let details = schedule_detail_map(db, Some(ScheduleKind::Event))?;
     let event_value = |occurrence: &ScheduleOccurrence| -> AppResult<Value> {
         let detail = details
@@ -334,12 +391,98 @@ fn schedule_next_payload(db: &Database, now_ms: i64) -> AppResult<Value> {
         current_event_value.clone()
     };
 
+    let reminder_details = schedule_detail_map(db, Some(ScheduleKind::Reminder))?;
+    let focus_reminder_value = match focus_reminder {
+        Some(occurrence) => serde_json::to_value(proactive_schedule_item(
+            occurrence,
+            reminder_details
+                .get(&occurrence.schedule_id)
+                .cloned()
+                .unwrap_or_default(),
+        ))
+        .map_err(|err| AppError::Internal(format!("序列化主动服务提醒条目失败: {err}")))?,
+        None => Value::Null,
+    };
+
+    let todo_details = schedule_detail_map(db, Some(ScheduleKind::Todo))?;
+    let focus_due_todo_value = match focus_due_todo {
+        Some(occurrence) => serde_json::to_value(proactive_schedule_item(
+            occurrence,
+            todo_details
+                .get(&occurrence.schedule_id)
+                .cloned()
+                .unwrap_or_default(),
+        ))
+        .map_err(|err| AppError::Internal(format!("序列化主动服务待办条目失败: {err}")))?,
+        None => Value::Null,
+    };
+
     Ok(json!({
         "now": now_ms,
         "insideEvent": inside_event,
         "currentEvent": current_event_value,
         "nextEvent": next_event_value,
         "focusEvent": focus_event_value,
+        "focusReminder": focus_reminder_value,
+        "focusDueTodo": focus_due_todo_value,
+    }))
+}
+
+fn schedule_overdue_payload(
+    db: &Database,
+    params: &Value,
+    now_ms: i64,
+) -> AppResult<Value> {
+    let limit = params
+        .as_object()
+        .and_then(|object| object.get("limit"))
+        .and_then(Value::as_u64)
+        .map(|value| (value as usize).clamp(1, OVERDUE_MAX_LIMIT))
+        .unwrap_or(OVERDUE_DEFAULT_LIMIT);
+
+    let records = service::list_schedules(db, Some(ScheduleKind::Todo), None)?;
+    let mut overdue_records: Vec<_> = records
+        .into_iter()
+        .filter(|record| record.repeat_rule.is_none())
+        .filter(|record| record.status == TodoStatus::Open)
+        .filter(|record| record.end_at.is_some_and(|end_at| end_at < now_ms))
+        .collect();
+    // 最近逾期在前，更早的通过「还有 N 项」提示。
+    overdue_records.sort_by(|left, right| {
+        right
+            .end_at
+            .unwrap_or(i64::MIN)
+            .cmp(&left.end_at.unwrap_or(i64::MIN))
+            .then(right.id.cmp(&left.id))
+    });
+
+    let total = overdue_records.len();
+    let items: Vec<ProactiveScheduleItem> = overdue_records
+        .into_iter()
+        .take(limit)
+        .map(|record| {
+            let start_at = record.start_at.unwrap_or(record.created_at);
+            ProactiveScheduleItem {
+                occurrence_id: format!("{}:{start_at}", record.id),
+                schedule_id: record.id,
+                kind: ScheduleKind::Todo.as_str().to_string(),
+                title: record.title,
+                detail: record.detail,
+                start_at,
+                end_at: record.end_at,
+                status: OccurrenceStatus::Overdue.as_str().to_string(),
+                subtasks_total: record.subtasks.len(),
+                subtasks_done: record.subtasks.iter().filter(|subtask| subtask.done).count(),
+                is_recurring: false,
+            }
+        })
+        .collect();
+    let items_value = serde_json::to_value(&items)
+        .map_err(|err| AppError::Internal(format!("序列化逾期待办失败: {err}")))?;
+    Ok(json!({
+        "now": now_ms,
+        "total": total,
+        "items": items_value,
     }))
 }
 
@@ -369,6 +512,7 @@ fn proactive_schedule_item(
         status: occurrence.status.as_str().to_string(),
         subtasks_total: occurrence.subtasks_total,
         subtasks_done: occurrence.subtasks_done,
+        is_recurring: occurrence.is_recurring,
     }
 }
 
@@ -393,6 +537,11 @@ fn schedule_home_service() -> ProactiveServiceRegistration {
                 key: "next".to_string(),
                 provider: PROVIDER_SCHEDULE_NEXT.to_string(),
                 params: json!({}),
+            },
+            DataRequirement {
+                key: "overdue".to_string(),
+                provider: PROVIDER_SCHEDULE_OVERDUE.to_string(),
+                params: json!({ "limit": 5 }),
             },
         ],
         rules: vec![
@@ -452,6 +601,71 @@ fn schedule_home_service() -> ProactiveServiceRegistration {
                     props: json!({
                         "event": { "$ref": "next.focusEvent" },
                         "now": { "$ref": "next.now" },
+                    }),
+                }],
+            },
+            ProactiveRule {
+                id: "reminder_due_soon".to_string(),
+                when: ProactiveCondition::ItemWithinWindow {
+                    data_key: "next".to_string(),
+                    item_field: "focusReminder".to_string(),
+                    time_field: "startAt".to_string(),
+                    before_minutes: 30,
+                    after_minutes: Some(15),
+                    day_part: None,
+                    first_open_only: None,
+                },
+                widgets: vec![WidgetActivation {
+                    key: "reminder_due".to_string(),
+                    widget_type: "schedule_reminder".to_string(),
+                    size: WidgetSize::OneByOne,
+                    priority: 45,
+                    props: json!({
+                        "now": { "$ref": "next.now" },
+                        "reminder": { "$ref": "next.focusReminder" },
+                    }),
+                }],
+            },
+            ProactiveRule {
+                id: "todo_due_soon".to_string(),
+                when: ProactiveCondition::ItemWithinWindow {
+                    data_key: "next".to_string(),
+                    item_field: "focusDueTodo".to_string(),
+                    time_field: "endAt".to_string(),
+                    before_minutes: 120,
+                    after_minutes: None,
+                    day_part: None,
+                    first_open_only: None,
+                },
+                widgets: vec![WidgetActivation {
+                    key: "deadline_soon".to_string(),
+                    widget_type: "schedule_deadline".to_string(),
+                    size: WidgetSize::OneByOne,
+                    priority: 38,
+                    props: json!({
+                        "now": { "$ref": "next.now" },
+                        "todo": { "$ref": "next.focusDueTodo" },
+                    }),
+                }],
+            },
+            ProactiveRule {
+                id: "overdue_todos_present".to_string(),
+                when: ProactiveCondition::CountAtLeast {
+                    data_key: "overdue".to_string(),
+                    path: Some("total".to_string()),
+                    min: 1,
+                    day_part: None,
+                    first_open_only: None,
+                },
+                widgets: vec![WidgetActivation {
+                    key: "overdue_todos".to_string(),
+                    widget_type: "schedule_overdue".to_string(),
+                    size: WidgetSize::TwoByOne,
+                    priority: 35,
+                    props: json!({
+                        "now": { "$ref": "overdue.now" },
+                        "total": { "$ref": "overdue.total" },
+                        "items": { "$ref": "overdue.items" },
                     }),
                 }],
             },
@@ -679,14 +893,14 @@ mod tests {
         let plugin = SchedulePlugin;
         assert_eq!(
             plugin.data_providers(),
-            vec!["schedule.occurrences", "schedule.next"]
+            vec!["schedule.occurrences", "schedule.next", "schedule.overdue"]
         );
         let services = plugin.proactive_services();
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].id, "builtin-schedule.home");
         assert_eq!(services[0].plugin_id, "builtin-schedule");
-        assert_eq!(services[0].data.len(), 3);
-        assert_eq!(services[0].rules.len(), 3);
+        assert_eq!(services[0].data.len(), 4);
+        assert_eq!(services[0].rules.len(), 6);
     }
 
     #[test]
@@ -847,6 +1061,11 @@ mod tests {
         assert_eq!(none["now"], now);
         assert_eq!(none["insideEvent"], false);
         assert!(none["nextEvent"].is_null());
+        assert_eq!(none["focusReminder"]["title"], "近期提醒");
+        assert_eq!(none["focusReminder"]["isRecurring"], false);
+        assert_eq!(none["focusDueTodo"]["title"], "近期待办");
+        assert_eq!(none["focusDueTodo"]["endAt"], now + 30 * 60_000);
+        assert_eq!(none["focusDueTodo"]["isRecurring"], false);
 
         // 进行中事件 + 下一个更晚事件。
         add_event(
@@ -895,5 +1114,90 @@ mod tests {
         assert!(gap_payload["currentEvent"].is_null());
         assert_eq!(gap_payload["nextEvent"]["title"], "下一场会议");
         assert_eq!(gap_payload["focusEvent"]["title"], "下一场会议");
+    }
+
+    #[test]
+    fn next_provider_prefers_recent_reminder_within_grace_then_falls_back_to_future() {
+        let db = fixture();
+        let now = local_ms(2027, 5, 10, 10, 0);
+        add_reminder(&db, "刚过提醒", "2027-05-10", "09:50:00");
+        add_reminder(&db, "稍后提醒", "2027-05-10", "10:20:00");
+
+        let recent = schedule_next_payload(&db, now).expect("应成功");
+        assert_eq!(recent["focusReminder"]["title"], "刚过提醒");
+
+        // 距离过去提醒超过 15 分钟宽限：回落到未来最近一条。
+        let at = local_ms(2027, 5, 10, 10, 6);
+        let fallback = schedule_next_payload(&db, at).expect("应成功");
+        assert_eq!(fallback["focusReminder"]["title"], "稍后提醒");
+
+        // 未来提醒进入 15 分钟宽限后，即使已过点仍作为 focusReminder。
+        let after = local_ms(2027, 5, 10, 10, 25);
+        let overdue_grace = schedule_next_payload(&db, after).expect("应成功");
+        assert_eq!(overdue_grace["focusReminder"]["title"], "稍后提醒");
+    }
+
+    #[test]
+    fn next_provider_focus_due_todo_chooses_earliest_open_deadline() {
+        let db = fixture();
+        let now = local_ms(2027, 5, 10, 10, 0);
+        add_todo(&db, "一小时后", now, Some(now + 60 * 60_000));
+        add_todo(&db, "半小时后", now, Some(now + 30 * 60_000));
+        let done_id = add_todo(&db, "已完成", now, Some(now + 10 * 60_000));
+        service::set_schedule_status(&db, &done_id, TodoStatus::Done, None).expect("完成失败");
+        add_todo(&db, "无截止", now, None);
+
+        let payload = schedule_next_payload(&db, now).expect("应成功");
+        assert_eq!(payload["focusDueTodo"]["title"], "半小时后");
+        assert_eq!(payload["focusDueTodo"]["endAt"], now + 30 * 60_000);
+    }
+
+    #[test]
+    fn overdue_provider_only_returns_non_recurring_open_todos_sorted_recent_first() {
+        let db = fixture();
+        let now = local_ms(2027, 5, 10, 10, 0);
+        add_todo(&db, "较早逾期", now - 3 * 60 * 60_000, Some(now - 2 * 60 * 60_000));
+        add_todo(&db, "最近逾期", now - 60 * 60_000, Some(now - 30 * 60_000));
+        add_todo(&db, "未来待办", now, Some(now + 30 * 60_000));
+        let done_id = add_todo(&db, "已完成逾期", now - 60 * 60_000, Some(now - 30 * 60_000));
+        service::set_schedule_status(&db, &done_id, TodoStatus::Done, None).expect("完成失败");
+        // 重复待办即使逾期也不进入逾期待办卡。
+        service::create_schedule(
+            &db,
+            &crate::schedule::ScheduleInput {
+                kind: crate::schedule::ScheduleKind::Todo,
+                title: "每日重复逾期".to_string(),
+                detail: String::new(),
+                start_at: Some(now - 2 * 86_400_000),
+                end_at: Some(now - 2 * 86_400_000 + 60 * 60_000),
+                trigger: None,
+                repeat_rule: Some(crate::schedule::RepeatRule {
+                    kind: crate::schedule::RepeatKind::Daily,
+                    unit: None,
+                    interval: None,
+                    end: crate::schedule::RepeatEnd::Never,
+                }),
+                reminder_methods: Vec::new(),
+                subtasks: Vec::new(),
+                extra_reminder: None,
+            },
+        )
+        .expect("新增重复待办失败");
+
+        let payload = schedule_overdue_payload(&db, &json!({ "limit": 5 }), now).expect("应成功");
+        assert_eq!(payload["total"], 2);
+        let items = payload["items"].as_array().expect("items 应为数组");
+        let titles: Vec<&str> = items.iter().map(|item| item["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, vec!["最近逾期", "较早逾期"]);
+        assert_eq!(items[0]["status"], "overdue");
+        assert_eq!(items[0]["isRecurring"], false);
+        assert_eq!(items[0]["endAt"], now - 30 * 60_000);
+        assert_eq!(items[0]["detail"], "todo detail");
+
+        // limit 截断不改变 total。
+        let limited = schedule_overdue_payload(&db, &json!({ "limit": 1 }), now).expect("应成功");
+        assert_eq!(limited["total"], 2);
+        assert_eq!(limited["items"].as_array().unwrap().len(), 1);
+        assert_eq!(limited["items"][0]["title"], "最近逾期");
     }
 }

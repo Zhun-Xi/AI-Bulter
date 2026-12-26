@@ -1,11 +1,7 @@
 import type { ProactiveScheduleItem, WidgetSize } from "@/types/domain";
-import { ScheduleEventRow } from "./schedule_event_block";
-import {
-  SCHEDULE_HOUR_MS,
-  compactEventDetail,
-  formatChineseRange,
-  formatClock,
-} from "./schedule_widget_format";
+import { ScheduleEventRow } from "@/features/schedule/schedule_event_block";
+import { compactEventDetail, formatChineseRange } from "@/features/schedule/schedule_format";
+import { SCHEDULE_HOUR_MS, formatClock } from "./schedule_widget_format";
 
 /** 卡片内容区可用高度：行高 184px，减去内边距、头部与上下间距（2x1 / 2x2）。 */
 const CONTENT_HEIGHT_2X1 = 126;

@@ -194,6 +194,47 @@ pub enum ProactiveCondition {
         next_kind: String,
         max_lead_minutes: u32,
     },
+    /// 数据中的计数值达到下限；`path` 缺省时读取数据根对象本身。
+    #[serde(rename_all = "camelCase")]
+    CountAtLeast {
+        data_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        min: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day_part: Option<DayPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_open_only: Option<bool>,
+    },
+    /// 数据中某个条目对象的时间字段落在 `[at - beforeMinutes, at + afterMinutes]` 窗口内。
+    #[serde(rename_all = "camelCase")]
+    ItemWithinWindow {
+        data_key: String,
+        item_field: String,
+        /// `startAt` 或 `endAt`。
+        time_field: String,
+        before_minutes: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_minutes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day_part: Option<DayPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_open_only: Option<bool>,
+    },
+    /// 数据中某个时间字段距今位于 `[minMinutes, maxMinutes]` 之间。
+    #[serde(rename_all = "camelCase")]
+    ElapsedBetween {
+        data_key: String,
+        /// 支持点路径，例如 `conversation.lastMessageAt`。
+        field: String,
+        min_minutes: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_minutes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day_part: Option<DayPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_open_only: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,6 +550,69 @@ mod tests {
         }));
         let parsed: ProactiveCondition = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, condition);
+    }
+
+    #[test]
+    fn proactive_generic_conditions_round_trip() {
+        let conditions = vec![
+            (
+                ProactiveCondition::CountAtLeast {
+                    data_key: "overdue".into(),
+                    path: Some("total".into()),
+                    min: 1,
+                    day_part: None,
+                    first_open_only: None,
+                },
+                json!({
+                    "kind": "count_at_least",
+                    "dataKey": "overdue",
+                    "path": "total",
+                    "min": 1
+                }),
+            ),
+            (
+                ProactiveCondition::ItemWithinWindow {
+                    data_key: "next".into(),
+                    item_field: "focusReminder".into(),
+                    time_field: "startAt".into(),
+                    before_minutes: 30,
+                    after_minutes: Some(15),
+                    day_part: None,
+                    first_open_only: None,
+                },
+                json!({
+                    "kind": "item_within_window",
+                    "dataKey": "next",
+                    "itemField": "focusReminder",
+                    "timeField": "startAt",
+                    "beforeMinutes": 30,
+                    "afterMinutes": 15
+                }),
+            ),
+            (
+                ProactiveCondition::ElapsedBetween {
+                    data_key: "recent".into(),
+                    field: "conversation.lastMessageAt".into(),
+                    min_minutes: 240,
+                    max_minutes: Some(10080),
+                    day_part: None,
+                    first_open_only: None,
+                },
+                json!({
+                    "kind": "elapsed_between",
+                    "dataKey": "recent",
+                    "field": "conversation.lastMessageAt",
+                    "minMinutes": 240,
+                    "maxMinutes": 10080
+                }),
+            ),
+        ];
+        for (condition, expected) in conditions {
+            let value = serde_json::to_value(&condition).unwrap();
+            assert_eq!(value, expected);
+            let parsed: ProactiveCondition = serde_json::from_value(value).unwrap();
+            assert_eq!(parsed, condition);
+        }
     }
 
     #[test]

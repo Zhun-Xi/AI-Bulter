@@ -1,7 +1,6 @@
 export const SCHEDULE_HOUR_MS = 60 * 60 * 1000;
 
 const DAY_MS = 86_400_000;
-const MAX_VISUAL_DETAIL_CHARS = 18;
 
 export function pad2(value: number): string {
   return String(value).padStart(2, "0");
@@ -10,43 +9,6 @@ export function pad2(value: number): string {
 export function formatClock(ms: number): string {
   const date = new Date(ms);
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-function chinesePeriod(hour: number): string {
-  if (hour < 12) {
-    return "上午";
-  }
-  if (hour < 13) {
-    return "中午";
-  }
-  if (hour < 18) {
-    return "下午";
-  }
-  return "晚上";
-}
-
-function displayHour12(hour: number): number {
-  return hour % 12 === 0 ? 12 : hour % 12;
-}
-
-export function formatChineseClock(ms: number): string {
-  const date = new Date(ms);
-  return `${chinesePeriod(date.getHours())} ${displayHour12(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-/** 中文时段区间：同上午/下午/晚上时省略结束时段，例如「下午 1:00-2:00」。 */
-export function formatChineseRange(start_ms: number, end_ms: number | null): string {
-  const start = formatChineseClock(start_ms);
-  if (end_ms === null || end_ms <= start_ms) {
-    return start;
-  }
-  const start_date = new Date(start_ms);
-  const end_date = new Date(end_ms);
-  const same_period = chinesePeriod(start_date.getHours()) === chinesePeriod(end_date.getHours());
-  if (same_period) {
-    return `${start}-${displayHour12(end_date.getHours())}:${pad2(end_date.getMinutes())}`;
-  }
-  return `${start}-${formatChineseClock(end_ms)}`;
 }
 
 /** 摘要卡片用状态文案：未开始显示倒计时，进行中/结束显示状态，避免误导。 */
@@ -82,6 +44,60 @@ function startOfLocalDay(ms: number): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
+/** 提醒卡右侧状态：未到点显示「X 分钟后」，到点后显示「刚刚到点 / X 分钟前」。 */
+export function formatReminderRelativeLabel(start_ms: number, now_ms: number): string {
+  if (now_ms >= start_ms) {
+    const elapsed_minutes = Math.max(0, Math.floor((now_ms - start_ms) / 60_000));
+    return elapsed_minutes <= 0 ? "刚刚到点" : `${elapsed_minutes} 分钟前`;
+  }
+  const minutes = Math.max(1, Math.ceil((start_ms - now_ms) / 60_000));
+  return `${minutes} 分钟后`;
+}
+
+/** 待办截止卡右侧倒计时：≤1 分钟显示「马上截止」，否则「X 分钟后」（规则窗口上限 120 分钟）。 */
+export function formatDeadlineCountdown(end_ms: number, now_ms: number): string {
+  const delta = end_ms - now_ms;
+  if (delta <= 0) {
+    return "马上截止";
+  }
+  const minutes = Math.max(1, Math.ceil(delta / 60_000));
+  return `${minutes} 分钟后`;
+}
+
+/** 待办截止卡截止行：「今天 18:00 / 明天 00:30 / M月D日 HH:MM」。 */
+export function formatDeadlineDueLabel(end_ms: number, now_ms: number): string {
+  const diff_days = Math.round((startOfLocalDay(end_ms) - startOfLocalDay(now_ms)) / DAY_MS);
+  if (diff_days === 0) {
+    return `今天 ${formatClock(end_ms)}`;
+  }
+  if (diff_days === 1) {
+    return `明天 ${formatClock(end_ms)}`;
+  }
+  const date = new Date(end_ms);
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${formatClock(end_ms)}`;
+}
+
+/** 逾期待办行右侧时间：今天 HH:MM / 昨天 HH:MM / M月D日 / YYYY年M月D日。 */
+export function formatOverdueDueLabel(end_ms: number, now_ms: number): string {
+  const diff_days = Math.round((startOfLocalDay(now_ms) - startOfLocalDay(end_ms)) / DAY_MS);
+  if (diff_days <= 0) {
+    return `今天 ${formatClock(end_ms)}`;
+  }
+  if (diff_days === 1) {
+    return `昨天 ${formatClock(end_ms)}`;
+  }
+  const due = new Date(end_ms);
+  const now = new Date(now_ms);
+  if (due.getFullYear() === now.getFullYear()) {
+    return `${due.getMonth() + 1}月${due.getDate()}日`;
+  }
+  return `${due.getFullYear()}年${due.getMonth() + 1}月${due.getDate()}日`;
+}
+
+export function isDeadlineUrgent(end_ms: number, now_ms: number): boolean {
+  return end_ms - now_ms <= 30 * 60_000;
+}
+
 /** 事件相对当前的日期标签：今天 / 明天 / 后天，更远时退回月日。 */
 export function resolveEventDayLabel(start_ms: number, now_ms: number): string {
   const diff_days = Math.round((startOfLocalDay(start_ms) - startOfLocalDay(now_ms)) / DAY_MS);
@@ -98,26 +114,4 @@ export function resolveEventDayLabel(start_ms: number, now_ms: number): string {
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
-/**
- * 摘要卡片只展示可扫读的短语（地点、同行人、备注）。
- * 口语复述、时间承诺和过长说明不进入卡片，避免把对话原文搬到界面上。
- */
-export function compactEventDetail(detail: unknown, title?: string): string | null {
-  if (typeof detail !== "string") {
-    return null;
-  }
-  const normalized = detail.replace(/\s+/g, " ").trim();
-  if (!normalized) {
-    return null;
-  }
-  if (Array.from(normalized).length > MAX_VISUAL_DETAIL_CHARS) {
-    return null;
-  }
-  if (/(分钟后|小时后|点钟|点半|提醒我|记得|帮我)/.test(normalized)) {
-    return null;
-  }
-  if (title && normalized.includes(title) && /(去|要|做|进行)/.test(normalized)) {
-    return null;
-  }
-  return normalized;
-}
+

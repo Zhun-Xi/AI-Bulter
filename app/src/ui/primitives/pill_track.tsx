@@ -1,4 +1,10 @@
-import { useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useRef,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { usePillIndicator } from "@/ui/motion/use_pill_indicator";
@@ -24,6 +30,10 @@ export interface PillTrackProps<T extends string = string> {
   orientation?: "horizontal" | "vertical";
   /** 仅显示图标，视觉隐藏标签（标签仍用于 aria-label / title）。 */
   icon_only?: boolean;
+  /** 仅纵向玻璃图标轨：悬停或键盘聚焦时向右展开并显示标签。 */
+  expand_on_hover?: boolean;
+  /** `expand_on_hover` 展开态的轨道宽度（px 或 CSS 长度）；默认 96px。 */
+  expanded_width?: number | string;
   /** 玻璃轨道的胶囊着色强度；默认 0.44。 */
   tint_alpha?: number;
   /** surface 尺寸档位；glass 恒为 tab 布局。 */
@@ -40,12 +50,18 @@ export interface PillTrackProps<T extends string = string> {
 const GLASS_ITEM_CLASS =
   "relative z-10 flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-[3px] rounded-pill text-[10.5px] leading-none tracking-[0.01em] transition-[color,transform] duration-[var(--duration-instant)] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent fine:active:scale-[0.94] motion-reduce:transition-none motion-reduce:active:scale-100";
 
-function renderIcon(icon: LucideIcon, is_selected: boolean, size: number): ReactNode {
+function renderIcon(
+  icon: LucideIcon,
+  is_selected: boolean,
+  size: number,
+  className?: string,
+): ReactNode {
   const Icon = icon;
   return (
     <Icon
       size={size}
       strokeWidth={is_selected ? 2.15 : 1.75}
+      className={className}
       aria-hidden="true"
     />
   );
@@ -66,6 +82,8 @@ export function PillTrack<T extends string = string>({
   variant = "surface",
   orientation = "horizontal",
   icon_only = false,
+  expand_on_hover = false,
+  expanded_width = 96,
   tint_alpha = 0.44,
   size = "md",
   multiline = false,
@@ -80,6 +98,9 @@ export function PillTrack<T extends string = string>({
   const is_navigation = variant === "glass" || items.some((item) => Boolean(item.href));
   const is_glass = variant === "glass" || size === "tab";
   const is_vertical = orientation === "vertical";
+  const is_expanding_rail = is_glass && is_vertical && expand_on_hover;
+  const expanded_width_css =
+    typeof expanded_width === "number" ? `${expanded_width}px` : expanded_width;
 
   const { bar_ref, pill_ref, scrub_index, handle_pointer_down, is_click_suppressed } =
     usePillIndicator({
@@ -235,7 +256,12 @@ export function PillTrack<T extends string = string>({
         const common_props = {
           "data-pill-item": "",
           "data-active": is_active ? "true" : undefined,
-          ...(icon_only ? { "aria-label": item.label, title: item.label } : {}),
+          ...(icon_only
+            ? {
+                "aria-label": item.label,
+                ...(is_expanding_rail ? {} : { title: item.label }),
+              }
+            : {}),
           tabIndex: is_active || (active_index < 0 && index === 0) ? 0 : -1,
           onClick: (event: MouseEvent<HTMLElement>) => handleItemClick(event, item, index),
           onKeyDown: (event: KeyboardEvent<HTMLElement>) => handleKeyDown(event, index),
@@ -245,7 +271,9 @@ export function PillTrack<T extends string = string>({
               : "relative z-10 flex flex-1 items-center justify-center rounded-full text-center font-medium transition-colors duration-[var(--duration-quick)] motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent",
             is_glass &&
               is_vertical &&
-              "size-11 min-h-0 flex-none shrink-0 gap-0",
+              (is_expanding_rail
+                ? "h-11 w-[calc(var(--pill-rail-expanded-width)-8px)] min-h-0 flex-none shrink-0 flex-row justify-start gap-2.5 px-3 text-[14px] tracking-normal"
+                : "size-11 min-h-0 flex-none shrink-0 gap-0"),
             !is_glass && size === "sm" && "min-h-8 min-w-[40px] px-2 py-1 text-[12px]",
             !is_glass &&
               size !== "sm" &&
@@ -268,7 +296,25 @@ export function PillTrack<T extends string = string>({
         };
 
         if (is_glass) {
-          const content = (
+          const content = is_expanding_rail ? (
+            <>
+              {item.icon ? renderIcon(item.icon, is_selected, 20, "shrink-0") : null}
+              {icon_only ? (
+                <span
+                  className={cn(
+                    "shrink-0 whitespace-nowrap opacity-0",
+                    "transition-opacity duration-[var(--duration-quick)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                    "fine:group-hover:opacity-100",
+                    "group-has-[:focus-visible]:opacity-100",
+                  )}
+                >
+                  {item.label}
+                </span>
+              ) : (
+                <span>{item.label}</span>
+              )}
+            </>
+          ) : (
             <>
               {item.icon ? renderIcon(item.icon, is_selected, is_vertical ? 20 : 21) : null}
               {icon_only ? null : <span>{item.label}</span>}
@@ -339,11 +385,19 @@ export function PillTrack<T extends string = string>({
     "aria-label": aria_label,
     "data-no-swipe": "",
     onPointerDown: handle_pointer_down,
+    style: is_expanding_rail
+      ? ({ "--pill-rail-expanded-width": expanded_width_css } as CSSProperties)
+      : undefined,
     className: cn(
       "relative flex select-none",
       is_glass
         ? is_vertical
-          ? "w-fit flex-col items-center gap-1 rounded-pill p-1"
+          ? cn(
+              "w-fit flex-col items-center gap-1 p-1",
+              is_expanding_rail
+                ? "group w-[52px] items-start rounded-panel transition-[width,box-shadow] duration-[var(--duration-quick)] ease-[var(--ease-out)] motion-reduce:transition-none fine:hover:w-[var(--pill-rail-expanded-width)] has-[:focus-visible]:w-[var(--pill-rail-expanded-width)]"
+                : "rounded-pill",
+            )
           : "h-[var(--mobile-tab-bar-height)] items-center rounded-pill p-1"
         : "w-full items-stretch rounded-full bg-fg/[0.055] p-1",
       className,

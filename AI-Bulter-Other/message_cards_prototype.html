@@ -1,0 +1,1494 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="orange-blue">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI 消息卡片 · 自定义视图原型</title>
+  <style>
+    :root {
+      --surface: #ffffff;
+      --fg: #1b1d22;
+      --fg-soft: #5c616b;
+      --muted: #8b909a;
+      --line: rgba(27, 29, 34, 0.08);
+      --line-strong: rgba(27, 29, 34, 0.14);
+      --hover: rgba(27, 29, 34, 0.05);
+      --row-bg: rgba(27, 29, 34, 0.04);
+      --row-hover: rgba(27, 29, 34, 0.065);
+      --danger: #d94b45;
+      --danger-soft: rgba(217, 75, 69, 0.1);
+      --radius-card: 20px;
+      --radius-control: 12px;
+      --radius-pill: 999px;
+      --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 12px 32px -20px rgba(16, 24, 40, 0.2);
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    html[data-theme="orange-blue"] {
+      --bg-top: #c4d9f7;
+      --bg-mid: #e9eff9;
+      --bg-bottom: #f6d0a6;
+      --accent: #3d7de0;
+      --accent-soft: rgba(61, 125, 224, 0.12);
+    }
+
+    html[data-theme="pink-blue"] {
+      --bg-top: #c8daf7;
+      --bg-mid: #f1e8f6;
+      --bg-bottom: #f7c4d8;
+      --accent: #c0508f;
+      --accent-soft: rgba(192, 80, 143, 0.12);
+    }
+
+    html[data-theme="pure-white"] {
+      --bg-top: #f5f6f8;
+      --bg-mid: #f5f6f8;
+      --bg-bottom: #f5f6f8;
+      --accent: #23262d;
+      --accent-soft: rgba(35, 38, 45, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      color-scheme: light;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(ellipse 80% 50% at 18% -10%, rgba(255, 255, 255, 0.55), transparent 68%),
+        linear-gradient(180deg, var(--bg-top) 0%, var(--bg-mid) 46%, var(--bg-bottom) 100%);
+      background-attachment: fixed;
+      color: var(--fg);
+      font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 15px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    button {
+      font-family: inherit;
+    }
+
+    .icon {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .page-head {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 40px 24px 24px;
+    }
+
+    .head-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 11px;
+      border-radius: var(--radius-pill);
+      border: 1px solid rgba(255, 255, 255, 0.68);
+      background: rgba(255, 255, 255, 0.48);
+      color: var(--fg-soft);
+      font-size: 11.5px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      backdrop-filter: blur(10px);
+    }
+
+    .theme-switch {
+      display: inline-flex;
+      gap: 2px;
+      padding: 3px;
+      border-radius: var(--radius-pill);
+      border: 1px solid rgba(255, 255, 255, 0.72);
+      background: rgba(255, 255, 255, 0.5);
+      backdrop-filter: blur(10px);
+    }
+
+    .theme-switch button {
+      border: 0;
+      border-radius: var(--radius-pill);
+      background: transparent;
+      color: var(--fg-soft);
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .theme-switch button.is-active {
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: 0 1px 4px rgba(16, 24, 40, 0.12);
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      max-width: 760px;
+      font-size: clamp(27px, 4vw, 38px);
+      font-weight: 600;
+      line-height: 1.22;
+      letter-spacing: -0.03em;
+    }
+
+    .lede {
+      margin: 0 0 16px;
+      max-width: 730px;
+      color: var(--fg-soft);
+      font-size: 14.5px;
+      line-height: 1.75;
+    }
+
+    .principles {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .principles span {
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      border: 1px solid rgba(255, 255, 255, 0.58);
+      background: rgba(255, 255, 255, 0.4);
+      color: var(--fg-soft);
+      font-size: 11.5px;
+    }
+
+    main {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 12px 24px 72px;
+      display: flex;
+      flex-direction: column;
+      gap: 46px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .section-head > div {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .section-index {
+      color: var(--fg-soft);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.08em;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--fg-soft);
+      font-size: 12.5px;
+    }
+
+    /* ── Chat scene ─────────────────────────────────────── */
+
+    .chat-stage {
+      display: grid;
+      grid-template-columns: minmax(0, 680px) minmax(220px, 1fr);
+      gap: 34px;
+      align-items: start;
+    }
+
+    .message-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    .bubble-row {
+      display: flex;
+    }
+
+    .bubble-row.end {
+      justify-content: flex-end;
+    }
+
+    .bubble-user {
+      max-width: 82%;
+      padding: 10px 16px;
+      border-radius: 22px 22px 8px 22px;
+      background: #23262d;
+      color: #ffffff;
+      font-size: 15px;
+      line-height: 1.7;
+    }
+
+    .ai-turn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .bubble-ai {
+      max-width: 100%;
+      padding: 12px 16px;
+      border-radius: var(--radius-card);
+      background: var(--surface);
+      color: var(--fg);
+      font-size: 15px;
+      line-height: 1.7;
+      box-shadow: var(--shadow-card);
+    }
+
+    /* ── Card shells ────────────────────────────────────── */
+
+    .msg-card {
+      width: 100%;
+      min-width: 0;
+      margin: 0;
+      padding: 12px 16px;
+      border: 0;
+      border-radius: var(--radius-card);
+      background: var(--surface);
+      color: var(--fg);
+      font: inherit;
+      text-align: left;
+      box-shadow: var(--shadow-card);
+      transition:
+        box-shadow 150ms var(--ease),
+        border-color 150ms var(--ease),
+        background-color 150ms var(--ease),
+        color 150ms var(--ease);
+    }
+
+    button.msg-card {
+      display: flex;
+      align-items: center;
+      appearance: none;
+      cursor: pointer;
+    }
+
+    button.msg-card:hover {
+      box-shadow:
+        var(--shadow-card),
+        0 0 0 1px var(--line-strong);
+    }
+
+    button.msg-card:focus-visible {
+      outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+      outline-offset: 2px;
+    }
+
+    .icon-tile {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      flex-shrink: 0;
+    }
+
+    .icon-tile .icon {
+      width: 15px;
+      height: 15px;
+    }
+
+    .accent-soft {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .space-soft {
+      background: var(--hover);
+      color: var(--fg-soft);
+    }
+
+    .danger-soft {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    /* ── Feature card: schedule timeline + todo checklist ── */
+
+    .feature-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .card-head-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .card-title {
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-count {
+      flex-shrink: 0;
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .date-anchor {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 2px;
+    }
+
+    .date-main {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .date-sub {
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .event-row {
+      position: relative;
+      height: 104px;
+      margin: 8px 0 6px;
+    }
+
+    .event-guide {
+      position: absolute;
+      left: 42px;
+      right: 0;
+      height: 1px;
+      background: var(--line);
+      pointer-events: none;
+    }
+
+    .event-guide.top {
+      top: 0;
+    }
+
+    .event-guide.bottom {
+      bottom: 0;
+    }
+
+    .event-time-label {
+      position: absolute;
+      left: 0;
+      width: 38px;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+    }
+
+    .event-time-label.start {
+      top: 0;
+      transform: translateY(-50%);
+    }
+
+    .event-time-label.end {
+      bottom: 0;
+      transform: translateY(50%);
+    }
+
+    .event-block {
+      position: absolute;
+      left: 42px;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 10px 12px;
+      border: 1.5px dashed var(--accent);
+      border-radius: var(--radius-control);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      overflow: hidden;
+      transition: background-color 150ms var(--ease);
+    }
+
+    .event-block:hover {
+      background: color-mix(in srgb, var(--accent-soft), var(--accent) 7%);
+    }
+
+    .event-block:focus-visible {
+      outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+      outline-offset: 2px;
+    }
+
+    .event-title {
+      max-width: 100%;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .event-time {
+      margin-top: 4px;
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.25;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .event-detail {
+      max-width: 100%;
+      margin-top: 4px;
+      color: var(--accent);
+      font-size: 13px;
+      line-height: 1.25;
+      opacity: 0.9;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-divider {
+      height: 1px;
+      background: var(--line);
+    }
+
+    .mini-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--fg-soft);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .mini-head span:last-child {
+      color: var(--muted);
+      font-weight: 400;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-control);
+      background: var(--row-bg);
+      transition: background-color 150ms var(--ease);
+    }
+
+    .check-row:hover {
+      background: var(--row-hover);
+    }
+
+    .check-toggle {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      border: 1.5px solid var(--line-strong);
+      border-radius: 50%;
+      background: var(--surface);
+      color: transparent;
+      cursor: pointer;
+      transition: border-color 150ms var(--ease), color 150ms var(--ease), background-color 150ms var(--ease);
+    }
+
+    .check-toggle:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .check-toggle .icon {
+      width: 13px;
+      height: 13px;
+    }
+
+    .check-toggle.is-done {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .check-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .row-title {
+      font-size: 13.5px;
+      font-weight: 500;
+      line-height: 1.45;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+
+    .row-title.is-done {
+      color: var(--muted);
+      text-decoration: line-through;
+    }
+
+    .row-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.45;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress {
+      width: 40px;
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: rgba(27, 29, 34, 0.08);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .progress i {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--accent);
+    }
+
+    .row-chevron {
+      width: 15px;
+      height: 15px;
+      color: var(--muted);
+      flex-shrink: 0;
+      transition: color 150ms var(--ease);
+    }
+
+    button:hover .row-chevron {
+      color: var(--accent);
+    }
+
+    /* ── Saved record card ──────────────────────────────── */
+
+    .record-card {
+      gap: 12px;
+    }
+
+    .record-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .record-title {
+      color: var(--fg);
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1.45;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .record-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      background: var(--hover);
+      color: var(--fg-soft);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 18px;
+      white-space: nowrap;
+    }
+
+    .tag-accent {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .tag-danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .state-ok {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+
+    .state-ok .icon {
+      width: 12px;
+      height: 12px;
+      color: var(--accent);
+    }
+
+    /* ── Notes beside scene ─────────────────────────────── */
+
+    .stage-notes {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      padding-top: 6px;
+    }
+
+    .note {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    .note-dot {
+      width: 6px;
+      height: 6px;
+      margin-top: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .note strong {
+      display: block;
+      margin-bottom: 2px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .note p {
+      margin: 0;
+      color: var(--fg-soft);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+
+    /* ── Gallery ────────────────────────────────────────── */
+
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 26px 24px;
+    }
+
+    .demo-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .demo-caption {
+      margin: 0;
+      color: var(--fg-soft);
+      font-size: 12.5px;
+      line-height: 1.65;
+    }
+
+    .demo-caption strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    /* Suggestion / ghost preview */
+
+    .suggestion-card {
+      flex-wrap: wrap;
+      gap: 12px;
+      background: rgba(255, 255, 255, 0.62);
+      border: 1px dashed var(--line-strong);
+      box-shadow: none;
+    }
+
+    .suggestion-card:hover {
+      border-color: var(--accent);
+      background: rgba(255, 255, 255, 0.82);
+      box-shadow: none;
+    }
+
+    .ghost-preview {
+      flex: 1 1 170px;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .ghost-date {
+      width: 38px;
+      height: 38px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      border: 1px dashed var(--line-strong);
+      border-radius: 11px;
+      background: rgba(255, 255, 255, 0.55);
+      color: var(--fg-soft);
+    }
+
+    .ghost-date strong {
+      font-size: 14px;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ghost-date small {
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 9.5px;
+      line-height: 1;
+    }
+
+    .ghost-info {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .ghost-title {
+      color: var(--fg-soft);
+      font-size: 13.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ghost-time {
+      color: var(--muted);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ghost-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-left: auto;
+      padding: 6px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .ghost-action .icon {
+      width: 13px;
+      height: 13px;
+    }
+
+    .suggestion-card:hover .ghost-action {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    /* Memory feature card */
+
+    .memory-feature {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .feature-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .memory-row {
+      width: 100%;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: var(--radius-control);
+      background: var(--row-bg);
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease);
+    }
+
+    .memory-row:hover {
+      background: var(--row-hover);
+    }
+
+    .memory-row:focus-visible {
+      outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+      outline-offset: 1px;
+    }
+
+    .memory-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .memory-excerpt {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      color: var(--fg);
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+
+    .memory-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .memory-row .row-chevron {
+      margin-top: 3px;
+    }
+
+    /* Approval card */
+
+    .approval-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .approval-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .approval-head-left {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .approval-title {
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-pill {
+      flex-shrink: 0;
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 16px;
+    }
+
+    .target-preview {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 9px 10px;
+      border-radius: var(--radius-control);
+      background: var(--danger-soft);
+    }
+
+    .target-label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--danger);
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .target-label .icon {
+      width: 12px;
+      height: 12px;
+    }
+
+    .target-content {
+      color: var(--fg);
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+
+    .target-meta {
+      display: flex;
+      gap: 5px;
+    }
+
+    .approval-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding-top: 2px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 36px;
+      padding: 0 12px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-control);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease), border-color 150ms var(--ease), filter 150ms var(--ease);
+    }
+
+    .btn-primary {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(0.94);
+    }
+
+    .btn-secondary {
+      border-color: var(--line-strong);
+      background: var(--surface);
+      color: var(--fg);
+    }
+
+    .btn-secondary:hover {
+      background: var(--hover);
+    }
+
+    .btn-danger {
+      border-color: rgba(217, 75, 69, 0.25);
+      background: var(--surface);
+      color: var(--danger);
+    }
+
+    .btn-danger:hover {
+      background: var(--danger-soft);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+      outline-offset: 2px;
+    }
+
+    .prototype-foot {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 0 24px 40px;
+      color: var(--fg-soft);
+      font-size: 12px;
+      line-height: 1.7;
+    }
+
+    .prototype-foot code {
+      padding: 1px 5px;
+      border-radius: 6px;
+      background: rgba(27, 29, 34, 0.06);
+      font-family: "SFMono-Regular", "JetBrains Mono", Consolas, monospace;
+      font-size: 11px;
+    }
+
+    @media (max-width: 900px) {
+      .chat-stage {
+        grid-template-columns: 1fr;
+      }
+
+      .stage-notes {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+        padding-top: 0;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .page-head {
+        padding: 28px 16px 18px;
+      }
+
+      main {
+        padding: 8px 16px 52px;
+        gap: 36px;
+      }
+
+      .gallery {
+        grid-template-columns: 1fr;
+      }
+
+      .stage-notes {
+        grid-template-columns: 1fr;
+      }
+
+      .bubble-user {
+        max-width: 92%;
+      }
+
+      .prototype-foot {
+        padding: 0 16px 32px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-calendar" viewBox="0 0 24 24">
+      <rect width="18" height="18" x="3" y="4" rx="2"/>
+      <path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>
+    </symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24">
+      <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/>
+      <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>
+      <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>
+      <path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/>
+      <path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/>
+      <path d="M3.477 10.896a4 4 0 0 1 .585-.396"/>
+      <path d="M19.938 10.5a4 4 0 0 1 .585.396"/>
+      <path d="M6 18a4 4 0 0 1-1.967-.516"/>
+      <path d="M19.967 17.484A4 4 0 0 1 18 18"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24">
+      <path d="M5 12h14M12 5v14"/>
+    </symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24">
+      <path d="m9 18 6-6-6-6"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="M20 6 9 17l-5-5"/>
+    </symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+    </symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24">
+      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10"/>
+      <path d="M12 8v4M12 16h.01"/>
+    </symbol>
+  </svg>
+
+  <header class="page-head">
+    <div class="head-meta">
+      <span class="eyebrow">UI 设计评审原型 · AI 消息卡片</span>
+      <div class="theme-switch" role="group" aria-label="主题切换">
+        <button type="button" data-theme-btn="orange-blue" class="is-active">橙蓝</button>
+        <button type="button" data-theme-btn="pink-blue">粉蓝</button>
+        <button type="button" data-theme-btn="pure-white">纯白</button>
+      </div>
+    </div>
+    <h1>用自定义视图传达摘要卡片</h1>
+    <p class="lede">
+      对话负责“说清楚”，卡片负责“一眼看懂”。外壳继续统一为 20px 圆角白卡，
+      但内部不再共用“图标 + 文字行”模板：事件用与主动服务卡同款的虚线强调色时间块，待办用 checklist，
+      记忆用分类摘录，未落库的建议用虚线幽灵预览。
+    </p>
+    <div class="principles">
+      <span>对话归正文气泡</span>
+      <span>卡片不复读原句</span>
+      <span>时间 / 状态可视化</span>
+      <span>虚线 = 未落库建议</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage-section">
+      <div class="section-head">
+        <div>
+          <span class="section-index">01</span>
+          <h2>一条 AI 消息里的卡片</h2>
+        </div>
+        <p>统一 20px 白卡外壳；日程卡复用主动服务卡的「虚线强调色事件块」+ checklist，已保存记忆是回执卡。</p>
+      </div>
+
+      <div class="chat-stage">
+        <div class="message-stack">
+          <div class="bubble-row end">
+            <div class="bubble-user">
+              明天下午两点到三点半开产品需求评审会，帮我排上；再记一下，我习惯提前一天拿到议程。
+            </div>
+          </div>
+
+          <div class="ai-turn">
+            <div class="bubble-ai">好，已排进明天下午，也记下了你的议程偏好。</div>
+
+            <article class="msg-card feature-card" aria-label="日程功能卡片">
+              <header class="card-head">
+                <span class="card-head-title">
+                  <span class="icon-tile accent-soft">
+                    <svg class="icon"><use href="#i-calendar"/></svg>
+                  </span>
+                  <span class="card-title">日程安排</span>
+                </span>
+                <span class="card-count">2 项</span>
+              </header>
+
+              <div class="date-anchor">
+                <span class="date-main">明天</span>
+                <span class="date-sub">12月27日 · 周日</span>
+              </div>
+
+              <div class="event-row" aria-label="事件摘要块">
+                <span class="event-guide top" aria-hidden="true"></span>
+                <span class="event-guide bottom" aria-hidden="true"></span>
+                <span class="event-time-label start" aria-hidden="true">14:00</span>
+                <span class="event-time-label end" aria-hidden="true">15:30</span>
+                <button
+                  type="button"
+                  class="event-block"
+                  aria-label="查看「产品需求评审会」详情"
+                >
+                  <span class="event-title">产品需求评审会</span>
+                  <span class="event-time">下午 2:00-3:30</span>
+                  <span class="event-detail">302 会议室 · 王敏、张亮</span>
+                </button>
+              </div>
+
+              <div class="card-divider"></div>
+
+              <div class="mini-head">
+                <span>待办</span>
+                <span>1 项</span>
+              </div>
+
+              <div class="check-row">
+                <button type="button" class="check-toggle" aria-label="完成「整理评审问题清单」">
+                  <svg class="icon"><use href="#i-check"/></svg>
+                </button>
+                <button type="button" class="check-main">
+                  <span class="row-title">整理评审问题清单</span>
+                  <span class="row-meta">
+                    <span class="progress" aria-hidden="true"><i style="width:33%"></i></span>
+                    子任务 1/3 · 明天 13:00
+                  </span>
+                </button>
+                <svg class="icon row-chevron"><use href="#i-chevron-right"/></svg>
+              </div>
+            </article>
+
+            <button type="button" class="msg-card record-card" aria-label="查看记忆「偏好：评审会提前一天发议程」详情">
+              <span class="icon-tile accent-soft">
+                <svg class="icon"><use href="#i-brain"/></svg>
+              </span>
+              <span class="record-main">
+                <span class="record-title">偏好：评审会提前一天发议程</span>
+                <span class="record-meta">
+                  <span class="tag tag-accent">偏好</span>
+                  <span class="state-ok">
+                    <svg class="icon"><use href="#i-check"/></svg>
+                    已保存记忆
+                  </span>
+                </span>
+              </span>
+              <svg class="icon row-chevron"><use href="#i-chevron-right"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <aside class="stage-notes" aria-label="设计说明">
+          <div class="note">
+            <span class="note-dot"></span>
+            <div>
+              <strong>日程卡：复用主动服务卡语言</strong>
+              <p>事件用浅强调色底 + 1.5px 虚线强调描边；左上开始时刻 / 左下结束时刻 + 水平引导线。块高填满摘要区，不按真实时长缩放；待办区走 checklist。</p>
+            </div>
+          </div>
+          <div class="note">
+            <span class="note-dot"></span>
+            <div>
+              <strong>记忆回执：结构化字段</strong>
+              <p>分类徽标 + 保存状态 + 截断标题；整卡可点开详情弹窗，卡片本身不写说明句解释用途。</p>
+            </div>
+          </div>
+          <div class="note">
+            <span class="note-dot"></span>
+            <div>
+              <strong>外壳统一，内视图定制</strong>
+              <p>正文气泡、日程卡、记忆回执共用 20px 圆角、白底、卡片阴影与 16/12 内边距。</p>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="stage-section">
+      <div class="section-head">
+        <div>
+          <span class="section-index">02</span>
+          <h2>其他卡片状态</h2>
+        </div>
+        <p>虚线补录、记忆功能卡与工具审批卡：各自用对应语义的视觉模型。</p>
+      </div>
+
+      <div class="gallery">
+        <article class="demo-cell">
+          <div class="demo-card-wrap">
+            <button type="button" class="msg-card suggestion-card" aria-label="把「射箭练习」加进日程">
+              <span class="ghost-preview">
+                <span class="ghost-date">
+                  <strong>28</strong>
+                  <small>周一</small>
+                </span>
+                <span class="ghost-info">
+                  <span class="ghost-title">射箭练习</span>
+                  <span class="ghost-time">14:00 – 15:30</span>
+                </span>
+              </span>
+              <span class="ghost-action">
+                <svg class="icon"><use href="#i-plus"/></svg>
+                加进日程
+              </span>
+            </button>
+          </div>
+          <p class="demo-caption">
+            <strong>虚线补录 · 幽灵日程槽</strong><br>
+            虚线只表达「建议 / 未落库」；幽灵时间块直接预演将创建的对象，动作收进胶囊按钮，不再用一句说明解释用途。
+          </p>
+        </article>
+
+        <article class="demo-cell">
+          <div class="demo-card-wrap">
+            <button type="button" class="msg-card suggestion-card" aria-label="把这条偏好记进长期记忆">
+              <span class="ghost-preview">
+                <span class="icon-tile accent-soft" style="width:38px;height:38px;">
+                  <svg class="icon"><use href="#i-brain"/></svg>
+                </span>
+                <span class="ghost-info">
+                  <span class="ghost-title">偏好：评审会提前一天发议程</span>
+                  <span class="ghost-time">记忆 · 偏好</span>
+                </span>
+              </span>
+              <span class="ghost-action">
+                <svg class="icon"><use href="#i-plus"/></svg>
+                记进长期记忆
+              </span>
+            </button>
+          </div>
+          <p class="demo-caption">
+            <strong>虚线补录 · 幽灵记忆条</strong><br>
+            记忆类建议用幽灵记忆条 + 分类预览；省略「把刚才的关键信息记下来」这类对话式说明，保留虚线、Plus 与 hover 强调色。
+          </p>
+        </article>
+
+        <article class="demo-cell">
+          <div class="demo-card-wrap">
+            <div class="msg-card memory-feature">
+              <header class="card-head">
+                <span class="card-head-title">
+                  <span class="icon-tile accent-soft">
+                    <svg class="icon"><use href="#i-brain"/></svg>
+                  </span>
+                  <span class="card-title">相关记忆</span>
+                </span>
+                <span class="card-count">2 条</span>
+              </header>
+
+              <div class="feature-list">
+                <button type="button" class="memory-row" aria-label="查看记忆详情：评审会提前一天发议程">
+                  <span class="memory-main">
+                    <span class="memory-excerpt">
+                      评审会提前一天发议程，并附上会议纪要模板；评审问题清单至少提前半天同步给参会人。
+                    </span>
+                    <span class="memory-meta">
+                      <span class="tag tag-accent">偏好</span>
+                      <span class="tag">活跃</span>
+                    </span>
+                  </span>
+                  <svg class="icon row-chevron"><use href="#i-chevron-right"/></svg>
+                </button>
+
+                <button type="button" class="memory-row" aria-label="查看记忆详情：王敏负责评审会记录">
+                  <span class="memory-main">
+                    <span class="memory-excerpt">
+                      王敏负责产品需求评审会的会议记录与后续跟进。
+                    </span>
+                    <span class="memory-meta">
+                      <span class="tag">事实</span>
+                      <span class="tag">已归档</span>
+                    </span>
+                  </span>
+                  <svg class="icon row-chevron"><use href="#i-chevron-right"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <p class="demo-caption">
+            <strong>记忆功能卡</strong><br>
+            记忆正文本身是数据，但不是整段铺开：两行截断 + 分类色标 + 归档状态 + 整行点击详情，长文不撑爆卡片。
+          </p>
+        </article>
+
+        <article class="demo-cell">
+          <div class="demo-card-wrap">
+            <div class="msg-card approval-card">
+              <header class="approval-head">
+                <span class="approval-head-left">
+                  <span class="icon-tile space-soft">
+                    <svg class="icon"><use href="#i-wrench"/></svg>
+                  </span>
+                  <span class="approval-title">删除记忆</span>
+                </span>
+                <span class="status-pill">等待确认</span>
+              </header>
+
+              <div class="target-preview">
+                <span class="target-label">
+                  <svg class="icon"><use href="#i-trash"/></svg>
+                  将被删除的记忆
+                </span>
+                <span class="target-content">偏好：评审会提前一天发议程</span>
+                <span class="target-meta">
+                  <span class="tag tag-danger">偏好</span>
+                  <span class="tag">活跃</span>
+                </span>
+              </div>
+
+              <div class="approval-actions">
+                <button type="button" class="btn btn-primary">允许本次</button>
+                <button type="button" class="btn btn-secondary">始终允许</button>
+                <button type="button" class="btn btn-danger">拒绝</button>
+              </div>
+            </div>
+          </div>
+          <p class="demo-caption">
+            <strong>工具审批卡</strong><br>
+            不靠一段 <code>approvalSummary</code> 文字解释：直接把将被删除的记忆对象画出来，叠加危险色与明确按钮，一眼知道在删什么。
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="prototype-foot">
+    原型对齐实现：<code>features/chat/message_card_style.ts</code> 负责统一外壳；<code>FeatureCardBlock</code> 按 <code>card_type</code> 分发内视图；
+    <code>SavedItemsCards</code> 用实心回执卡 / 虚线幽灵卡保持按钮语义；事件块对齐 <code>features/home/widgets/schedule_event_block.tsx</code> 的
+    <code>ScheduleEventBlock</code> / <code>ScheduleEventRow</code> 风格。此页面仅用于设计评审，不接真实数据。
+  </footer>
+
+  <script>
+    const theme_buttons = [...document.querySelectorAll("[data-theme-btn]")];
+    function apply_theme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      for (const button of theme_buttons) {
+        button.classList.toggle("is-active", button.dataset.themeBtn === theme);
+      }
+    }
+    for (const button of theme_buttons) {
+      button.addEventListener("click", () => apply_theme(button.dataset.themeBtn));
+    }
+  </script>
+</body>
+</html>

@@ -44,6 +44,57 @@ fn local_time_of_day_ms(now_ms: i64) -> Option<i64> {
     )
 }
 
+fn first_open_gate(first_open_only: Option<bool>, first_open_today: bool) -> bool {
+    first_open_only != Some(true) || first_open_today
+}
+
+fn day_part_matches(day_part: Option<&crate::plugin::contract::DayPart>, now_ms: i64) -> bool {
+    let Some(day_part) = day_part else {
+        return true;
+    };
+    let Some(from_ms) = parse_hhmm_offset_ms(&day_part.from) else {
+        return false;
+    };
+    let Some(to_ms) = parse_hhmm_offset_ms(&day_part.to) else {
+        return false;
+    };
+    let Some(now_of_day) = local_time_of_day_ms(now_ms) else {
+        return false;
+    };
+    // [from, to) 半开区间：17:59:59 不在 [18:00, 24:00)，18:00:00 在。
+    now_of_day >= from_ms && now_of_day < to_ms
+}
+
+/// 按点路径读取对象/数组字段；空路径返回根值。
+pub(crate) fn resolve_field_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    if path.is_empty() {
+        return Some(value);
+    }
+    let mut current = value;
+    for segment in path.split('.') {
+        if segment.is_empty() {
+            return None;
+        }
+        match current {
+            Value::Object(map) => current = map.get(segment)?,
+            Value::Array(items) => {
+                let index = segment.parse::<usize>().ok()?;
+                current = items.get(index)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(current)
+}
+
+fn numeric_i64(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_u64()
+            .and_then(|number| i64::try_from(number).ok())
+    })
+}
+
 fn evaluate_app_open_day_has_items(
     data: &HashMap<String, Value>,
     data_key: &str,
@@ -61,25 +112,99 @@ fn evaluate_app_open_day_has_items(
     if occurrences.is_empty() {
         return false;
     }
-    if first_open_only == Some(true) && !first_open_today {
+    if !first_open_gate(first_open_only, first_open_today) {
         return false;
     }
-    if let Some(day_part) = day_part {
-        let Some(from_ms) = parse_hhmm_offset_ms(&day_part.from) else {
-            return false;
-        };
-        let Some(to_ms) = parse_hhmm_offset_ms(&day_part.to) else {
-            return false;
-        };
-        let Some(now_of_day) = local_time_of_day_ms(now_ms) else {
-            return false;
-        };
-        // [from, to) 半开区间：17:59:59 不在 [18:00, 24:00)，18:00:00 在。
-        if now_of_day < from_ms || now_of_day >= to_ms {
-            return false;
-        }
+    day_part_matches(day_part, now_ms)
+}
+
+fn evaluate_count_at_least(
+    data: &HashMap<String, Value>,
+    data_key: &str,
+    path: Option<&str>,
+    min: i64,
+    day_part: Option<&crate::plugin::contract::DayPart>,
+    first_open_only: Option<bool>,
+    now_ms: i64,
+    first_open_today: bool,
+) -> bool {
+    if !first_open_gate(first_open_only, first_open_today) || !day_part_matches(day_part, now_ms)
+    {
+        return false;
     }
-    true
+    let Some(result) = data.get(data_key) else {
+        return false;
+    };
+    let target = match path.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(path) => resolve_field_path(result, path),
+        None => Some(result),
+    };
+    target
+        .and_then(numeric_i64)
+        .is_some_and(|count| count >= min)
+}
+
+fn evaluate_item_within_window(
+    data: &HashMap<String, Value>,
+    data_key: &str,
+    item_field: &str,
+    time_field: &str,
+    before_minutes: u32,
+    after_minutes: Option<u32>,
+    day_part: Option<&crate::plugin::contract::DayPart>,
+    first_open_only: Option<bool>,
+    now_ms: i64,
+    first_open_today: bool,
+) -> bool {
+    if !first_open_gate(first_open_only, first_open_today) || !day_part_matches(day_part, now_ms)
+    {
+        return false;
+    }
+    if !matches!(time_field, "startAt" | "endAt") {
+        return false;
+    }
+    let Some(result) = data.get(data_key) else {
+        return false;
+    };
+    let Some(item) = result.get(item_field).filter(|value| !value.is_null()) else {
+        return false;
+    };
+    let Some(at) = item.get(time_field).and_then(Value::as_i64) else {
+        return false;
+    };
+    let before_ms = i64::from(before_minutes).saturating_mul(MINUTE_MS);
+    let after_ms = i64::from(after_minutes.unwrap_or(0)).saturating_mul(MINUTE_MS);
+    let delta = at.saturating_sub(now_ms);
+    delta <= before_ms && delta >= -after_ms
+}
+
+fn evaluate_elapsed_between(
+    data: &HashMap<String, Value>,
+    data_key: &str,
+    field: &str,
+    min_minutes: u32,
+    max_minutes: Option<u32>,
+    day_part: Option<&crate::plugin::contract::DayPart>,
+    first_open_only: Option<bool>,
+    now_ms: i64,
+    first_open_today: bool,
+) -> bool {
+    if !first_open_gate(first_open_only, first_open_today) || !day_part_matches(day_part, now_ms)
+    {
+        return false;
+    }
+    let Some(result) = data.get(data_key) else {
+        return false;
+    };
+    let Some(timestamp) = resolve_field_path(result, field).and_then(Value::as_i64) else {
+        return false;
+    };
+    let age = now_ms.saturating_sub(timestamp);
+    let min_ms = i64::from(min_minutes).saturating_mul(MINUTE_MS);
+    let within_max = max_minutes
+        .map(|max| age <= i64::from(max).saturating_mul(MINUTE_MS))
+        .unwrap_or(true);
+    age >= min_ms && within_max
 }
 
 fn evaluate_gap_before_next(
@@ -199,6 +324,60 @@ pub fn evaluate_condition(
             next_kind,
             *max_lead_minutes,
             now_ms,
+        ),
+        ProactiveCondition::CountAtLeast {
+            data_key,
+            path,
+            min,
+            day_part,
+            first_open_only,
+        } => evaluate_count_at_least(
+            data,
+            data_key,
+            path.as_deref(),
+            *min,
+            day_part.as_ref(),
+            *first_open_only,
+            now_ms,
+            first_open_today,
+        ),
+        ProactiveCondition::ItemWithinWindow {
+            data_key,
+            item_field,
+            time_field,
+            before_minutes,
+            after_minutes,
+            day_part,
+            first_open_only,
+        } => evaluate_item_within_window(
+            data,
+            data_key,
+            item_field,
+            time_field,
+            *before_minutes,
+            *after_minutes,
+            day_part.as_ref(),
+            *first_open_only,
+            now_ms,
+            first_open_today,
+        ),
+        ProactiveCondition::ElapsedBetween {
+            data_key,
+            field,
+            min_minutes,
+            max_minutes,
+            day_part,
+            first_open_only,
+        } => evaluate_elapsed_between(
+            data,
+            data_key,
+            field,
+            *min_minutes,
+            *max_minutes,
+            day_part.as_ref(),
+            *first_open_only,
+            now_ms,
+            first_open_today,
         ),
     }
 }
@@ -545,6 +724,177 @@ mod tests {
         assert!(!evaluate_condition(
             &condition,
             &payload(todo_now, true, next_soon),
+            now,
+            false
+        ));
+    }
+
+    #[test]
+    fn count_at_least_reads_root_or_nested_path_and_honors_window() {
+        let now = local_ms(2027, 1, 5, 10, 0, 0);
+        let mut data = HashMap::new();
+        data.insert(
+            "overdue".to_string(),
+            json!({ "total": 2, "nested": { "count": 1 }, "zero": 0 }),
+        );
+        let condition = |path: Option<&str>, min: i64| ProactiveCondition::CountAtLeast {
+            data_key: "overdue".into(),
+            path: path.map(str::to_string),
+            min,
+            day_part: None,
+            first_open_only: None,
+        };
+        assert!(evaluate_condition(&condition(Some("total"), 2), &data, now, false));
+        assert!(!evaluate_condition(&condition(Some("total"), 3), &data, now, false));
+        assert!(evaluate_condition(&condition(Some("nested.count"), 1), &data, now, false));
+        assert!(!evaluate_condition(&condition(Some("zero"), 1), &data, now, false));
+        assert!(!evaluate_condition(&condition(Some("missing"), 1), &data, now, false));
+        // 负数下限可匹配 0；缺省 path 读取根对象本身不是数字 → false。
+        assert!(evaluate_condition(&condition(Some("zero"), 0), &data, now, false));
+        assert!(!evaluate_condition(&condition(None, 0), &data, now, false));
+
+        // dayPart / firstOpenOnly 门控。
+        let gated = ProactiveCondition::CountAtLeast {
+            data_key: "overdue".into(),
+            path: Some("total".into()),
+            min: 1,
+            day_part: Some(DayPart {
+                from: "09:00".into(),
+                to: "12:00".into(),
+            }),
+            first_open_only: Some(true),
+        };
+        assert!(evaluate_condition(&gated, &data, now, true));
+        assert!(!evaluate_condition(&gated, &data, now, false));
+        assert!(!evaluate_condition(
+            &gated,
+            &data,
+            local_ms(2027, 1, 5, 12, 0, 0),
+            true
+        ));
+    }
+
+    #[test]
+    fn item_within_window_checks_before_after_and_time_field() {
+        let now = local_ms(2027, 1, 5, 10, 0, 0);
+        let payload = |item: Value| {
+            let mut data = HashMap::new();
+            data.insert("next".to_string(), json!({ "focus": item, "now": now }));
+            data
+        };
+        let condition = |field: &str, time_field: &str, before: u32, after: Option<u32>| {
+            ProactiveCondition::ItemWithinWindow {
+                data_key: "next".into(),
+                item_field: field.into(),
+                time_field: time_field.into(),
+                before_minutes: before,
+                after_minutes: after,
+                day_part: None,
+                first_open_only: None,
+            }
+        };
+
+        // 未来 30 分钟整：before=30 命中；30 分 1 秒不命中；过去 15 分钟整（after=15）仍命中。
+        let due = condition("focus", "endAt", 30, Some(0));
+        assert!(evaluate_condition(
+            &due,
+            &payload(json!({ "startAt": now, "endAt": now + 30 * MINUTE_MS })),
+            now,
+            false
+        ));
+        assert!(!evaluate_condition(
+            &due,
+            &payload(json!({ "startAt": now, "endAt": now + 30 * MINUTE_MS + 1_000 })),
+            now,
+            false
+        ));
+        // after 缺省为 0：已过时间的 item 不命中。
+        assert!(!evaluate_condition(
+            &due,
+            &payload(json!({ "endAt": now - 1 })),
+            now,
+            false
+        ));
+
+        let reminder = condition("focus", "startAt", 30, Some(15));
+        assert!(evaluate_condition(
+            &reminder,
+            &payload(json!({ "startAt": now - 15 * MINUTE_MS })),
+            now,
+            false
+        ));
+        assert!(!evaluate_condition(
+            &reminder,
+            &payload(json!({ "startAt": now - 15 * MINUTE_MS - 1 })),
+            now,
+            false
+        ));
+        assert!(evaluate_condition(
+            &reminder,
+            &payload(json!({ "startAt": now + 30 * MINUTE_MS })),
+            now,
+            false
+        ));
+        assert!(!evaluate_condition(
+            &reminder,
+            &payload(json!({ "startAt": now + 30 * MINUTE_MS + 1 })),
+            now,
+            false
+        ));
+
+        // item 为 null / 缺失 / timeField 非 startAt|endAt / 时间非法 → 不命中。
+        assert!(!evaluate_condition(&reminder, &payload(Value::Null), now, false));
+        assert!(!evaluate_condition(
+            &condition("missing", "startAt", 30, Some(15)),
+            &payload(json!({ "startAt": now })),
+            now,
+            false
+        ));
+        assert!(!evaluate_condition(
+            &condition("focus", "triggerAt", 30, Some(15)),
+            &payload(json!({ "triggerAt": now })),
+            now,
+            false
+        ));
+        assert!(!evaluate_condition(
+            &reminder,
+            &payload(json!({ "startAt": "not-a-number" })),
+            now,
+            false
+        ));
+    }
+
+    #[test]
+    fn elapsed_between_uses_dot_path_and_bounds() {
+        let now = local_ms(2027, 1, 5, 10, 0, 0);
+        let mut data = HashMap::new();
+        data.insert(
+            "recent".to_string(),
+            json!({ "conversation": { "lastMessageAt": now - 4 * 60 * MINUTE_MS } }),
+        );
+        let condition = |min: u32, max: Option<u32>| ProactiveCondition::ElapsedBetween {
+            data_key: "recent".into(),
+            field: "conversation.lastMessageAt".into(),
+            min_minutes: min,
+            max_minutes: max,
+            day_part: None,
+            first_open_only: None,
+        };
+        assert!(evaluate_condition(&condition(240, None), &data, now, false));
+        assert!(!evaluate_condition(&condition(241, None), &data, now, false));
+        assert!(evaluate_condition(&condition(0, Some(240)), &data, now, false));
+        assert!(!evaluate_condition(&condition(0, Some(239)), &data, now, false));
+        // 字段缺失 / 非数字 → false。
+        assert!(!evaluate_condition(
+            &ProactiveCondition::ElapsedBetween {
+                data_key: "recent".into(),
+                field: "conversation.missing".into(),
+                min_minutes: 0,
+                max_minutes: None,
+                day_part: None,
+                first_open_only: None,
+            },
+            &data,
             now,
             false
         ));

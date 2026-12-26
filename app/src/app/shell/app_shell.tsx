@@ -94,9 +94,11 @@ export function AppShell() {
       : last_main_location_ref.current
     : location;
 
-  // 设置浮层打开时，整个壳层（侧栏、标题栏宿主等）仍按当前会话位置渲染，
+  // 桌面端设置浮层打开时，整个壳层（侧栏、标题栏宿主等）仍按当前会话位置渲染，
   // 保证背景内容与打开设置前完全一致；设置页面自身在弹层内读取真实位置。
-  const shell_location = is_settings ? background_location : location;
+  // 窄屏设置是整页路由（没有浮层），壳层与设置页必须读取真实的 /settings 位置，
+  // 否则设置页的路由匹配与子路径状态都会落在背景会话上。
+  const shell_location = is_desktop_settings ? background_location : location;
   const shell_location_context = useMemo<ShellLocationContextValue>(
     () => ({ location: shell_location, navigationType: NavigationType.Pop }),
     [shell_location],

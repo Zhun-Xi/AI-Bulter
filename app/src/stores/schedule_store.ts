@@ -43,7 +43,7 @@ interface ScheduleState {
     schedule_id: string,
     status: TodoStatus,
     occurrence_start_at?: number | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   toggleSubtask: (schedule_id: string, subtask_id: string, done: boolean) => Promise<void>;
   attach: (schedule_id: string, file_path: string, name?: string | null) => Promise<ScheduleRecord | null>;
   detach: (schedule_id: string, attachment_id: string) => Promise<ScheduleRecord | null>;
@@ -139,8 +139,10 @@ export const useScheduleStore = create<ScheduleState>()((set, get) => {
         await setScheduleStatus(schedule_id, status, occurrence_start_at ?? null);
         await get().refresh();
         markDataChanged();
+        return true;
       } catch (error) {
         reportError(error, "更新日程状态失败");
+        return false;
       }
     },
     toggleSubtask: async (schedule_id, subtask_id, done) => {

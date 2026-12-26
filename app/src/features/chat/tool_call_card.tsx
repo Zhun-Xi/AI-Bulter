@@ -1,10 +1,25 @@
-import { useState } from "react";
-import { ChevronRight, Wrench } from "lucide-react";
-import type { ToolApprovalDecision, ToolCallStatus, ToolCallView } from "@/types/domain";
+import { useEffect, useState } from "react";
+import { ChevronRight, Trash2, Wrench } from "lucide-react";
+import type {
+  MemoryRecord,
+  ScheduleRecord,
+  ToolApprovalDecision,
+  ToolCallStatus,
+  ToolCallView,
+} from "@/types/domain";
+import { getMemory } from "@/api/memory_api";
+import { getSchedule } from "@/api/schedule_api";
 import { cn } from "@/shared/lib/cn";
+import { CATEGORY_LABELS, STATUS_LABELS } from "@/features/memory/memory_filters";
+import { SCHEDULE_KIND_LABELS } from "@/features/schedule/schedule_format";
 import { Button } from "@/ui/primitives/button";
 import { Collapse } from "@/ui/primitives/collapse";
-import { MESSAGE_CARD_ROW_CLASS, messageCardClass } from "./message_card_style";
+import {
+  MESSAGE_CARD_ICON_TILE_CLASS,
+  MESSAGE_CARD_ROW_CLASS,
+  MESSAGE_CARD_TAG_CLASS,
+  messageCardClass,
+} from "./message_card_style";
 
 const STATUS_LABEL: Record<ToolCallStatus, string> = {
   running: "执行中",
@@ -52,22 +67,88 @@ export function ToolCallCard({
 }: ToolCallCardProps) {
   const [is_expanded, setExpanded] = useState(false);
   const [is_submitting, setSubmitting] = useState(false);
+  const [target_memory, setTargetMemory] = useState<MemoryRecord | null>(null);
+  const [target_schedule, setTargetSchedule] = useState<ScheduleRecord | null>(null);
   const is_awaiting_approval = tool_call.status === "awaiting_approval";
   const is_builtin_memory = tool_call.serverId === "builtin-memory";
+  const is_delete_memory = tool_call.toolName === "delete_memory";
+  const is_delete_schedule = tool_call.toolName === "delete_schedule";
   // 是否提供「始终允许」由工具的审批声明决定（随轨迹持久化），
   // 不再按 serverId / 工具名猜测。
   const is_forced_per_call = tool_call.alwaysAsk === true;
   const argument_record = parseToolArguments(tool_call.argumentsJson);
   const arguments_text = tool_call.argumentsJson.trim() || "（等待参数）";
   const display_name = resolveToolDisplayName(tool_call, is_builtin_memory);
+  const full_approval_summary = approval_summary ?? tool_call.approvalSummary ?? null;
   const summary_text = buildToolSummary(
     tool_call,
     argument_record,
     is_builtin_memory,
-    approval_summary ?? tool_call.approvalSummary ?? null,
+    full_approval_summary,
   );
   const duration_text = formatExecutionDuration(tool_call);
   const approval_wait_text = formatApprovalWait(tool_call);
+  const has_target_preview = is_awaiting_approval && Boolean(full_approval_summary);
+
+  // 审批卡优先展示真实目标对象（记忆内容 / 日程标题）而非一段 summary 文字。
+  useEffect(() => {
+    if (!is_awaiting_approval || (!is_delete_memory && !is_delete_schedule)) {
+      return;
+    }
+    const id = typeof argument_record?.id === "string" ? argument_record.id.trim() : "";
+    if (!id) {
+      return;
+    }
+    setTargetMemory(null);
+    setTargetSchedule(null);
+    let cancelled = false;
+    if (is_delete_memory) {
+      void getMemory(id)
+        .then((detail) => {
+          if (!cancelled) {
+            setTargetMemory(detail.memory);
+          }
+        })
+        .catch(() => {});
+    } else {
+      void getSchedule(id)
+        .then((record) => {
+          if (!cancelled) {
+            setTargetSchedule(record);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [is_awaiting_approval, is_delete_memory, is_delete_schedule, tool_call.argumentsJson]);
+
+  const target_label = is_delete_memory
+    ? "将被删除的记忆"
+    : is_delete_schedule
+      ? "将被删除的日程"
+      : "操作内容";
+  const target_content =
+    target_memory?.content ??
+    target_schedule?.title ??
+    strip_approval_prefix(full_approval_summary ?? "");
+  const target_tags: Array<{ label: string; tone: "danger" | "neutral" }> = [];
+  if (target_memory) {
+    target_tags.push({ label: CATEGORY_LABELS[target_memory.category], tone: "danger" });
+    target_tags.push({ label: STATUS_LABELS[target_memory.status], tone: "neutral" });
+  } else if (target_schedule) {
+    target_tags.push({ label: SCHEDULE_KIND_LABELS[target_schedule.kind], tone: "danger" });
+    target_tags.push({
+      label: target_schedule.status === "done" ? "已完成" : "未完成",
+      tone: "neutral",
+    });
+  } else if (is_delete_memory) {
+    target_tags.push({ label: "记忆", tone: "danger" });
+  } else if (is_delete_schedule) {
+    target_tags.push({ label: "日程", tone: "danger" });
+  }
 
   async function handleDecision(decision: ToolApprovalDecision): Promise<void> {
     if (!on_resolve_approval || is_submitting) {
@@ -83,25 +164,103 @@ export function ToolCallCard({
 
   return (
     <div className={cn(messageCardClass("approval"), "w-full max-w-full scroll-mt-4")}>
-      <div className="flex min-w-0 items-center gap-1.5">
-        <Wrench size={12} className="shrink-0 text-muted" />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-fg">{display_name}</span>
+      <header className="flex min-w-0 items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <span className={cn(MESSAGE_CARD_ICON_TILE_CLASS, "bg-hover text-fg-soft")}>
+            <Wrench size={15} />
+          </span>
+          <span className="min-w-0 truncate text-[14px] font-semibold leading-[1.4] text-fg">
+            {display_name}
+          </span>
+        </span>
         <span
           className={cn(
-            "shrink-0 rounded-pill px-1.5 text-[10.5px] leading-4",
+            "shrink-0 rounded-pill px-2 py-0.5 text-[10.5px] font-medium leading-4",
             STATUS_TONE[tool_call.status],
           )}
         >
           {STATUS_LABEL[tool_call.status]}
         </span>
-      </div>
+      </header>
+
+      {has_target_preview ? (
+        <div className="mt-2.5 flex flex-col gap-1.5 rounded-control bg-danger-soft px-3 py-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium leading-4 text-danger">
+            <Trash2 size={12} />
+            {target_label}
+          </span>
+          <span className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-fg">
+            {target_content}
+          </span>
+          {target_tags.length > 0 ? (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {target_tags.map((tag) => (
+                <span
+                  key={tag.label}
+                  className={cn(
+                    MESSAGE_CARD_TAG_CLASS,
+                    "bg-surface/75",
+                    tag.tone === "danger" ? "text-danger" : "text-fg-soft",
+                  )}
+                >
+                  {tag.label}
+                </span>
+              ))}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {tool_call.errorMessage ? (
+        <p className="mt-2 whitespace-pre-wrap break-words text-[11.5px] text-danger">
+          {tool_call.errorMessage}
+        </p>
+      ) : null}
+
+      {is_awaiting_approval ? (
+        <div className={cn("mt-2.5", !has_target_preview && "rounded-control bg-hover/65 px-3 py-2")}>
+          {/*
+            手机上按钮等分铺满一行（两个各半、三个各三分之一），比挤在左下角好按；
+            「提交中…」放不下时自动换到下一行。桌面保持内容宽度。
+          */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="primary"
+              className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
+              disabled={is_submitting || !on_resolve_approval}
+              onClick={() => void handleDecision("allow_once")}
+            >
+              允许本次
+            </Button>
+            {is_forced_per_call ? null : (
+              <Button
+                variant="secondary"
+                className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
+                disabled={is_submitting || !on_resolve_approval}
+                onClick={() => void handleDecision("always_allow")}
+              >
+                始终允许
+              </Button>
+            )}
+            <Button
+              variant="danger"
+              className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
+              disabled={is_submitting || !on_resolve_approval}
+              onClick={() => void handleDecision("deny")}
+            >
+              拒绝
+            </Button>
+            {is_submitting ? <span className="text-[11.5px] text-muted">提交中…</span> : null}
+          </div>
+        </div>
+      ) : null}
 
       <button
         type="button"
         aria-expanded={is_expanded}
         aria-label={is_expanded ? "收起工具详情" : "展开工具详情"}
         onClick={() => setExpanded((value) => !value)}
-        className="mt-1 flex min-h-11 w-full min-w-0 items-start gap-1 rounded-control py-1 text-left"
+        className="mt-2 flex min-h-11 w-full min-w-0 items-start gap-1 rounded-control py-1 text-left"
       >
         <ChevronRight
           size={13}
@@ -116,7 +275,7 @@ export function ToolCallCard({
             is_expanded ? "break-words" : "truncate",
           )}
         >
-          {summary_text}
+          {has_target_preview ? "查看技术详情" : summary_text}
         </span>
       </button>
 
@@ -153,62 +312,12 @@ export function ToolCallCard({
           ) : null}
         </div>
       </Collapse>
-
-      {tool_call.errorMessage ? (
-        <p className="mt-1 whitespace-pre-wrap break-words text-[11.5px] text-danger">
-          {tool_call.errorMessage}
-        </p>
-      ) : null}
-
-      {is_awaiting_approval ? (
-        <div className="mt-2 border-t border-line pt-2">
-          {approval_summary ?? tool_call.approvalSummary ? (
-            <div
-              className={cn(
-                MESSAGE_CARD_ROW_CLASS,
-                "text-[12.5px] leading-relaxed break-words text-fg",
-              )}
-            >
-              {approval_summary ?? tool_call.approvalSummary}
-            </div>
-          ) : null}
-          {/*
-            手机上按钮等分铺满一行（两个各半、三个各三分之一），比挤在左下角好按；
-            「提交中…」放不下时自动换到下一行。桌面保持内容宽度。
-          */}
-          <div className={cn("flex flex-wrap items-center gap-1.5", approval_summary && "mt-2")}>
-            <Button
-              variant="primary"
-              className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
-              disabled={is_submitting || !on_resolve_approval}
-              onClick={() => void handleDecision("allow_once")}
-            >
-              允许本次
-            </Button>
-            {is_forced_per_call ? null : (
-              <Button
-                variant="secondary"
-                className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
-                disabled={is_submitting || !on_resolve_approval}
-                onClick={() => void handleDecision("always_allow")}
-              >
-                始终允许
-              </Button>
-            )}
-            <Button
-              variant="danger"
-              className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
-              disabled={is_submitting || !on_resolve_approval}
-              onClick={() => void handleDecision("deny")}
-            >
-              拒绝
-            </Button>
-            {is_submitting ? <span className="text-[11.5px] text-muted">提交中…</span> : null}
-          </div>
-        </div>
-      ) : null}
     </div>
   );
+}
+
+function strip_approval_prefix(summary: string): string {
+  return summary.replace(/^(删除记忆|删除日程)：/, "").trim();
 }
 
 function resolveToolDisplayName(tool_call: ToolCallView, is_builtin_memory: boolean): string {

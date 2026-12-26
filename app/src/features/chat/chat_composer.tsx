@@ -53,6 +53,10 @@ const MAX_ATTACHMENT_COUNT = 10;
 const STACKED_TEXTAREA_MIN_HEIGHT = 44;
 /** 窄屏底栏与上方文本域的垂直间距（px）。 */
 const STACKED_ROW_GAP = 2;
+/** 收起态单行胶囊高度（px）：`size-11` 按钮 44 + 上下 `py-1.5` 内边距 12。 */
+const COMPOSER_COLLAPSED_HEIGHT = STACKED_TEXTAREA_MIN_HEIGHT + 12;
+/** 输入条高度过渡时长（ms）：展开/收起、附件增减与多行输入共用同一节奏。 */
+const COMPOSER_HEIGHT_TRANSITION_MS = 600;
 /**
  * 收起态输入层的水平平移（px）：
  * 容器左内距 8 + 「＋」44 + 间距 6 = 58，减去层自身 left: 12 = 46，
@@ -261,6 +265,10 @@ export function ChatComposer({
     (Boolean(trimmed) || ready_drafts.length > 0) &&
     !is_extracting &&
     !is_generating;
+  // 根容器始终给出明确高度，展开/收起、附件增减与多行输入都通过 height 过渡平滑改变胶囊高度。
+  const composer_height = is_composer_expanded
+    ? COMPOSER_COLLAPSED_HEIGHT + STACKED_ROW_GAP + editor_layer_height
+    : COMPOSER_COLLAPSED_HEIGHT;
 
   function next_draft_id(): string {
     const id = `draft_${Date.now().toString(36)}_${draft_counter_ref.current}`;
@@ -661,7 +669,7 @@ export function ChatComposer({
     };
   });
 
-  // 输入层高度（附件条 + 编辑区）变化时同步首行占位，保证展开动画跟手且不滞后。
+  // 输入层高度（附件条 + 编辑区）变化时同步根容器目标高度，保证展开与增高动画跟手且不滞后。
   useLayoutEffect(() => {
     const element = editor_layer_ref.current;
     if (!element) {
@@ -955,7 +963,13 @@ export function ChatComposer({
   }
 
   return (
-    <div className="relative flex w-full flex-col gap-1.5">
+    <div
+      className="relative flex w-full flex-col gap-1.5 transition-[height] ease-[var(--ease-in-out)] motion-reduce:transition-none"
+      style={{
+        height: composer_height,
+        transitionDuration: `${COMPOSER_HEIGHT_TRANSITION_MS}ms`,
+      }}
+    >
       {is_dragging ? (
         <div className="pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-panel border-2 border-dashed border-accent bg-surface/90 text-fg fade-rise">
           <span className="text-[14px] font-medium">松开以添加文件</span>
@@ -974,26 +988,13 @@ export function ChatComposer({
           onFocusCapture={handleComposerFocusCapture}
           onBlurCapture={handleComposerBlurCapture}
           className={cn(
-            "relative rounded-[28px] px-2 py-1.5",
+            "relative h-full rounded-[28px] px-2 py-1.5",
             is_stacked
-              ? "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1.5 overflow-clip"
+              ? "grid grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[minmax(0,1fr)_auto] items-center gap-x-1.5 overflow-clip"
               : "flex items-end gap-1.5",
             "transition-shadow duration-[var(--duration-quick)] ease-[var(--ease-out)] focus-within:shadow-[0_6px_28px_-8px_rgba(16,24,40,0.16)]",
           )}
         >
-          {is_stacked ? (
-            /* 展开占位层：只动画 grid-template-rows，输入层/附件条高度即时跟随不滞后。 */
-            <div
-              aria-hidden="true"
-              className="col-span-3 row-start-1 grid transition-[grid-template-rows] duration-[var(--duration-smooth)] ease-[var(--ease-out)] motion-reduce:transition-none"
-              style={{ gridTemplateRows: is_composer_expanded ? "1fr" : "0fr" }}
-            >
-              <div className="min-h-0 overflow-hidden">
-                <div style={{ height: `${editor_layer_height + STACKED_ROW_GAP}px` }} />
-              </div>
-            </div>
-          ) : null}
-
           <button
             type="button"
             aria-label="添加附件"
@@ -1069,11 +1070,11 @@ export function ChatComposer({
             />
           </div>
 
-          {/* 编辑层：附件条与富文本都在胶囊内部，随展开态一起上移。 */}
+          {/* 编辑层：附件条与富文本都在胶囊内部，随展开态一起上移；位移与高度过渡同拍，避免文字先到位、胶囊还在变高。 */}
           <div
             ref={editor_layer_ref}
-            style={
-              is_stacked
+            style={{
+              ...(is_stacked
                 ? {
                     transform: is_composer_expanded
                       ? `translate3d(0, ${EXPANDED_TEXTAREA_OFFSET_Y}px, 0)`
@@ -1082,11 +1083,12 @@ export function ChatComposer({
                       ? "inset(0 0 0 0)"
                       : `inset(0 ${COLLAPSED_TEXTAREA_CLIP_RIGHT}px 0 0)`,
                   }
-                : undefined
-            }
+                : {}),
+              transitionDuration: `${COMPOSER_HEIGHT_TRANSITION_MS}ms`,
+            }}
             className={cn(
               "absolute bottom-1.5 left-3 right-3 z-10 flex min-h-[44px] flex-col gap-1.5",
-              "transition-[transform,clip-path] duration-[var(--duration-smooth)] ease-[var(--ease-out)] motion-reduce:transition-none",
+              "transition-[transform,clip-path] ease-[var(--ease-in-out)] motion-reduce:transition-none",
             )}
           >
             {ordered_attachments.length > 0 ? (

@@ -547,7 +547,8 @@ async fn proactive_and_data_provider_extension_points_are_wired() {
         providers,
         vec![
             "schedule.occurrences".to_string(),
-            "schedule.next".to_string()
+            "schedule.next".to_string(),
+            "schedule.overdue".to_string()
         ]
     );
     let err = state
@@ -578,9 +579,17 @@ async fn proactive_and_data_provider_extension_points_are_wired() {
         view.data_providers,
         vec![
             "schedule.occurrences".to_string(),
-            "schedule.next".to_string()
+            "schedule.next".to_string(),
+            "schedule.overdue".to_string()
         ]
     );
+    let overdue = state
+        .plugins
+        .resolve_provider(&state, "schedule.overdue", &json!({ "limit": 3 }))
+        .await
+        .expect("schedule.overdue 应可解析");
+    assert_eq!(overdue["total"], 0);
+    assert_eq!(overdue["items"].as_array().unwrap().len(), 0);
     assert!(view
         .capabilities
         .contains(&PluginCapabilityTag::DataProviders));
@@ -624,7 +633,7 @@ async fn proactive_and_data_provider_extension_points_are_wired() {
         .await
         .expect("重新启用日程失败");
     assert_eq!(enabled.proactive_service_count, 1);
-    assert_eq!(enabled.data_providers.len(), 2);
+    assert_eq!(enabled.data_providers.len(), 3);
     assert_eq!(
         state
             .plugins
