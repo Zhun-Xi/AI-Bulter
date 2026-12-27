@@ -177,7 +177,9 @@ function FixedNavRail({ on_navigate }: { on_navigate: (to: string) => void }) {
   }));
 
   return (
-    <aside className="relative z-30 ml-2 flex w-[52px] shrink-0 flex-col items-start justify-center">
+    // 整列 aside 与顶栏同处 z-30 且 DOM 在后：不关掉命中测试会盖住左上角展开钮，
+    // 只让真正可点的导航轨接收指针事件（悬停展开时溢出的部分仍可点）。
+    <aside className="pointer-events-none relative z-30 ml-2 flex w-[52px] shrink-0 flex-col items-start justify-center">
       <PillTrack
         variant="glass"
         orientation="vertical"
@@ -190,7 +192,7 @@ function FixedNavRail({ on_navigate }: { on_navigate: (to: string) => void }) {
         onChange={on_navigate}
         on_navigate={on_navigate}
         sync_key={pathname}
-        className="fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]"
+        className="pointer-events-auto fine:hover:shadow-[0_2px_6px_rgba(16,24,40,.10)]"
       />
     </aside>
   );
