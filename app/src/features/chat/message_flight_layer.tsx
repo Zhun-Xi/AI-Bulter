@@ -39,11 +39,9 @@ function to_rect(rect: DOMRect): FlightRect {
 }
 
 function find_target_column(node_id: string): HTMLElement | null {
-  const candidates = document.querySelectorAll<HTMLElement>("[data-flight-node-id]");
+  const selector = `[data-flight-node-id="${CSS.escape(node_id)}"]`;
+  const candidates = document.querySelectorAll<HTMLElement>(selector);
   for (const candidate of candidates) {
-    if (candidate.dataset.flightNodeId !== node_id) {
-      continue;
-    }
     // 切层时旧层仍挂在 DOM 里淡出（inert + aria-hidden），不能把旧层节点当目标。
     if (candidate.closest("[inert], [aria-hidden='true']")) {
       continue;
@@ -57,8 +55,10 @@ function find_target_column(node_id: string): HTMLElement | null {
 }
 
 function measure_target(column: HTMLElement): TargetMeasurement {
-  // 用户气泡外层固定带 `animated-bubble-outer` 标记类，直接复用，避免额外属性透传。
-  const bubble_el = column.querySelector<HTMLElement>(".animated-bubble-outer");
+  // 优先读显式 `data-flight-bubble` 标记，兼容带内嵌测量层的待发送气泡；普通用户气泡回退 `.animated-bubble-outer`。
+  const bubble_el =
+    column.querySelector<HTMLElement>("[data-flight-bubble]") ??
+    column.querySelector<HTMLElement>(".animated-bubble-outer");
   const bubble = bubble_el ? to_rect(bubble_el.getBoundingClientRect()) : null;
   const chip_els = Array.from(
     column.querySelectorAll<HTMLElement>("[data-flight-attachment]"),
@@ -132,6 +132,8 @@ function FlightGhost({ flight }: { flight: MessageFlight }) {
     let stable_frames = 0;
     let target_missing_since: number | null = null;
     let offscreen_since: number | null = null;
+    let cached_column: HTMLElement | null = null;
+    let cached_column_node_id: string | null = null;
 
     function apply_positions(target: TargetMeasurement, progress: number): void {
       // 中段轻微上浮：起止 scale 为 1，中途 1.02，落地与真实气泡完全对齐。
@@ -209,7 +211,19 @@ function FlightGhost({ flight }: { flight: MessageFlight }) {
         return;
       }
 
-      const column = find_target_column(target_node_id);
+      let column: HTMLElement | null = null;
+      if (
+        cached_column &&
+        cached_column_node_id === target_node_id &&
+        cached_column.isConnected &&
+        !cached_column.closest("[inert], [aria-hidden='true']")
+      ) {
+        column = cached_column;
+      } else {
+        column = find_target_column(target_node_id);
+        cached_column = column;
+        cached_column_node_id = column ? target_node_id : null;
+      }
       if (!column) {
         if (target_missing_since === null) {
           target_missing_since = now;
@@ -277,6 +291,7 @@ function FlightGhost({ flight }: { flight: MessageFlight }) {
   }, [flight.id]);
 
   const is_flying = flight.phase === "flying";
+  const is_pending = flight.variant === "pending";
 
   return (
     <div
@@ -292,10 +307,18 @@ function FlightGhost({ flight }: { flight: MessageFlight }) {
             transform: flight.source.text
               ? `translate3d(${flight.source.text.x}px, ${flight.source.text.y}px, 0)`
               : "translate3d(-9999px, -9999px, 0)",
-            // 起始态：输入框原色文字 + 透明底 + 大圆角；结束态：白字 + 深色气泡 + 22/8 圆角。
-            // 颜色/背景/圆角与飞行同长（1s、ease-in-out）渐变，不再瞬间变成黑气泡。
-            backgroundColor: is_flying ? "var(--color-bubble-user)" : "transparent",
-            color: is_flying ? "var(--color-bubble-user-fg)" : "var(--color-fg)",
+            // 起始态：输入框原色文字 + 透明底 + 大圆角；
+            // 结束态：sent 飞入深色正式用户气泡，pending 飞入浅色半透明待发送气泡。
+            backgroundColor: is_flying
+              ? is_pending
+                ? "var(--color-bubble-pending)"
+                : "var(--color-bubble-user)"
+              : "transparent",
+            color: is_flying
+              ? is_pending
+                ? "var(--color-bubble-pending-fg)"
+                : "var(--color-bubble-user-fg)"
+              : "var(--color-fg)",
             borderRadius: is_flying ? "22px 22px 8px 22px" : "28px",
             transition: [
               `background-color ${FLIGHT_DURATION_MS}ms var(--ease-in-out)`,
@@ -304,6 +327,16 @@ function FlightGhost({ flight }: { flight: MessageFlight }) {
             ].join(", "),
           }}
         >
+          {is_pending ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-[inset_0_0_0_0.5px_var(--color-line)]"
+              style={{
+                opacity: is_flying ? 1 : 0,
+                transition: `opacity ${FLIGHT_DURATION_MS}ms var(--ease-in-out)`,
+              }}
+            />
+          ) : null}
           <p className="whitespace-pre-wrap break-words">{flight.content}</p>
         </div>
       ) : null}

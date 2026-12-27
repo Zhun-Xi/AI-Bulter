@@ -21,6 +21,11 @@ export interface SendMessageParams {
   reasoningEffort?: ModelReasoningEffort | null;
   /** 随消息发送的文件提取文本。 */
   attachments?: ConversationAttachment[];
+  /** 「待发送」批量转正时跟在首条之后的用户消息；整批合并为同一轮回复。 */
+  extraUserMessages?: Array<{
+    content: string;
+    attachments?: ConversationAttachment[];
+  }>;
   onEvent: (event: ChatStreamEvent) => void;
 }
 
@@ -44,8 +49,16 @@ export interface ResolveToolApprovalParams {
 }
 
 export function sendMessage(params: SendMessageParams): Promise<void> {
-  const { onEvent, modelConfigId, model, reasoningEffort, isTemp, attachments, ...rest } =
-    params;
+  const {
+    onEvent,
+    modelConfigId,
+    model,
+    reasoningEffort,
+    isTemp,
+    attachments,
+    extraUserMessages,
+    ...rest
+  } = params;
   return invokeStreamingCommand(
     "send_message",
     {
@@ -56,6 +69,7 @@ export function sendMessage(params: SendMessageParams): Promise<void> {
       model: model ?? null,
       reasoningEffort: reasoningEffort ?? null,
       attachments: attachments ?? null,
+      extraUserMessages: extraUserMessages ?? null,
     },
     onEvent,
   );
@@ -77,6 +91,11 @@ export function regenerateMessage(params: RegenerateMessageParams): Promise<void
 
 export function stopGeneration(request_id: string): Promise<void> {
   return invokeCommand<void>("stop_generation", { requestId: request_id });
+}
+
+/** 通知后端在当前 step（工具结果补齐）结束后让位给排队消息，不取消正在执行的工具。 */
+export function steerGeneration(request_id: string): Promise<void> {
+  return invokeCommand<void>("steer_generation", { requestId: request_id });
 }
 
 /** 提交工具审批决策；成功与否由后端校验。 */

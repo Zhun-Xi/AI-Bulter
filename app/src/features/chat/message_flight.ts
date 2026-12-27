@@ -26,8 +26,12 @@ export interface MessageFlight {
   started_at: number;
   /** 发送前已存在的用户节点 id，避免同内容旧消息误认领。 */
   baseline_ids: ReadonlySet<string>;
-  /** 认领到的目标用户节点 id。 */
+  /** 认领到的目标用户节点 id（`variant === "sent"` 时由用户节点认领写入）。 */
   target_node_id: string | null;
+  /** `variant === "pending"` 时唯一允许认领的队列项 id。 */
+  target_pending_id: string | null;
+  /** sent：普通发送飞入正式用户气泡；pending：加入队列飞入「待发送」气泡。 */
+  variant: "sent" | "pending";
   phase: "waiting" | "flying";
 }
 
@@ -37,6 +41,8 @@ export interface StartMessageFlightInput {
   attachments: FlightAttachment[];
   source: MessageFlightSource;
   baseline_ids: Iterable<string>;
+  variant?: "sent" | "pending";
+  target_pending_id?: string | null;
 }
 
 export interface ClaimMessageFlightInput {
@@ -101,6 +107,8 @@ export function start_message_flight(input: StartMessageFlightInput): string | n
     started_at: Date.now(),
     baseline_ids: new Set(input.baseline_ids),
     target_node_id: null,
+    target_pending_id: input.target_pending_id ?? null,
+    variant: input.variant ?? "sent",
     phase: "waiting",
   };
   emit();
@@ -108,14 +116,29 @@ export function start_message_flight(input: StartMessageFlightInput): string | n
 }
 
 /**
- * 新用户节点出现时尝试认领当前飞行。
+ * 新用户节点出现时尝试认领当前普通发送飞行（variant 为 "sent"）。
  *
  * 幂等：同一节点重复调用（StrictMode 双挂载 / 快照刷新）返回 true 且不重复触发。
  * 旧节点（发送前已存在、或创建时间早于发送时刻）不会被误认领。
  */
 export function claim_message_flight(input: ClaimMessageFlightInput): boolean {
+  return claim_flight(input, "sent");
+}
+
+/** 「待发送」气泡挂载时认领入队飞行（variant 为 "pending"，仅允许指定队列项认领）。 */
+export function claim_pending_message_flight(input: ClaimMessageFlightInput): boolean {
+  return claim_flight(input, "pending");
+}
+
+function claim_flight(
+  input: ClaimMessageFlightInput,
+  expected_variant: "sent" | "pending",
+): boolean {
   const flight = current_flight;
-  if (!flight) {
+  if (!flight || flight.variant !== expected_variant) {
+    return false;
+  }
+  if (expected_variant === "pending" && flight.target_pending_id !== input.node_id) {
     return false;
   }
   if (flight.target_node_id !== null) {

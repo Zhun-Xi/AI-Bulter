@@ -165,6 +165,7 @@ pub fn run() {
             commands::streaming::send_message,
             commands::streaming::regenerate_message,
             commands::streaming::stop_generation,
+            commands::streaming::steer_generation,
             commands::streaming::resolve_tool_approval,
             commands::plugin::list_plugins,
             commands::plugin::set_plugin_enabled,

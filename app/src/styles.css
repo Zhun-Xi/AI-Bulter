@@ -28,6 +28,10 @@
   --color-bubble-user: #23262d;
   --color-bubble-user-fg: #ffffff;
 
+  /* 「待发送」队列气泡：浅色半透明底 + 柔和正文色，转正后过渡为用户气泡色 */
+  --color-bubble-pending: rgba(255, 255, 255, 0.74);
+  --color-bubble-pending-fg: #5c616b;
+
   /* 强调色：跟随主题 */
   --color-accent: #3d7de0;
   --color-accent-soft: rgba(61, 125, 224, 0.12);
@@ -359,6 +363,27 @@ html[data-theme="pure-white"] .theme-background__glow {
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+.pending-caption-enter {
+  animation: pending-caption-enter 260ms var(--ease-out) both;
+}
+
+@keyframes pending-caption-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pending-caption-enter {
+    animation: none;
   }
 }
 

@@ -6,6 +6,8 @@
 //! - 删除子树时活跃节点回退到被删节点的父节点；
 //! - 上下文只取活跃节点回溯到根的路径。
 
+use std::collections::HashMap;
+
 use crate::error::{AppError, AppResult};
 use crate::store::models::{
     ChatRole, ConversationAttachment, ConversationNode, ConversationSnapshot, NodeOrigin,
@@ -218,8 +220,140 @@ pub fn append_exchange(
         &[user.clone(), assistant.clone()],
         Some(&assistant.id),
     )?;
-    let context = load_context_path(repo, conversation_id)?;
+    let mut context = build_context_path_from_nodes(&nodes, active_node_id.as_deref())?;
+    context.push(user.clone());
+    context.push(assistant.clone());
     Ok((user, assistant, context))
+}
+
+fn build_and_persist_exchange_batch(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    items: Vec<(String, Vec<ConversationAttachment>)>,
+) -> AppResult<(
+    Vec<ConversationNode>,
+    Option<String>,
+    Vec<ConversationNode>,
+    ConversationNode,
+)> {
+    if items.is_empty() {
+        return Err(AppError::InvalidInput("批量消息不能为空".into()));
+    }
+    let nodes = repo.load_nodes(conversation_id)?;
+    let active_node_id = repo.get_active_node_id(conversation_id)?;
+    if let Some(active_id) = &active_node_id
+        && !nodes.iter().any(|node| &node.id == active_id)
+    {
+        return Err(AppError::Internal(format!(
+            "活跃节点 {active_id} 不在会话 {conversation_id} 中"
+        )));
+    }
+    if nodes
+        .iter()
+        .any(|node| node.status == NodeStatus::Streaming)
+    {
+        return Err(AppError::GenerationInProgress);
+    }
+    let added_count = items.len() + 1;
+    if nodes.len() + added_count > MAX_NODES_PER_CONVERSATION {
+        return Err(AppError::InvalidInput(format!(
+            "会话节点数已达上限 {MAX_NODES_PER_CONVERSATION}，请新建会话"
+        )));
+    }
+    if parent_path_depth(&nodes, active_node_id.as_deref()) + added_count > MAX_TREE_DEPTH {
+        return Err(AppError::InvalidInput(format!(
+            "会话层级过深，已超过 {MAX_TREE_DEPTH} 层，请新建会话"
+        )));
+    }
+
+    let now = now_millis();
+    let first_seq = sibling_max_seq(&nodes, active_node_id.as_deref()) + 1;
+    let total_items = items.len();
+    let mut persisted: Vec<ConversationNode> = Vec::with_capacity(added_count);
+    let mut parent_id = active_node_id.clone();
+    for (index, (content, attachments)) in items.into_iter().enumerate() {
+        let seq = if index == 0 { first_seq } else { 1 };
+        let created_at = now + index as i64;
+        let user = ConversationNode {
+            id: new_node_id(),
+            conversation_id: conversation_id.to_string(),
+            parent_id,
+            role: ChatRole::User,
+            content,
+            reasoning_content: String::new(),
+            status: NodeStatus::Complete,
+            origin: NodeOrigin::Generated,
+            copied_from_node_id: None,
+            tool_calls: Vec::new(),
+            blocks: Vec::new(),
+            process_items: Vec::new(),
+            attachments,
+            error_message: None,
+            generation_meta: serde_json::json!({}),
+            created_at,
+            updated_at: created_at,
+            seq,
+        };
+        parent_id = Some(user.id.clone());
+        persisted.push(user);
+    }
+    let assistant_id = new_node_id();
+    let assistant = ConversationNode {
+        id: assistant_id.clone(),
+        conversation_id: conversation_id.to_string(),
+        parent_id,
+        role: ChatRole::Assistant,
+        content: String::new(),
+        reasoning_content: String::new(),
+        status: NodeStatus::Streaming,
+        origin: NodeOrigin::Generated,
+        copied_from_node_id: None,
+        tool_calls: Vec::new(),
+        blocks: Vec::new(),
+        process_items: Vec::new(),
+        attachments: Vec::new(),
+        error_message: None,
+        generation_meta: serde_json::json!({}),
+        created_at: now + total_items as i64,
+        updated_at: now + total_items as i64,
+        seq: 1,
+    };
+    persisted.push(assistant);
+    repo.persist_nodes_and_active(conversation_id, &persisted, Some(&assistant_id))?;
+    let assistant = persisted
+        .pop()
+        .ok_or_else(|| AppError::Internal("批量追加缺少助手节点".into()))?;
+    Ok((nodes, active_node_id, persisted, assistant))
+}
+
+/// 把一批「待发送」用户消息整批串成连续父子链，并只在末尾挂一个流式助手节点。
+///
+/// 链结构：`active → U1 → U2 → … → Un → A`，`active_node_id` 指向 `A`，
+/// 一次事务落库，回放路径天然包含全部用户消息。
+pub fn append_exchange_batch(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    items: &[(String, Vec<ConversationAttachment>)],
+) -> AppResult<(Vec<ConversationNode>, ConversationNode, Vec<ConversationNode>)> {
+    let (nodes, active_node_id, user_nodes, assistant) =
+        build_and_persist_exchange_batch(repo, conversation_id, items.to_vec())?;
+    let mut context = build_context_path_from_nodes(&nodes, active_node_id.as_deref())?;
+    context.extend(user_nodes.iter().cloned());
+    context.push(assistant.clone());
+    Ok((user_nodes, assistant, context))
+}
+
+/// 命令层发送热路径使用的零额外克隆版本：移入消息所有权，仅返回全部用户节点 id 与助手节点，
+/// 不重复读库或构造会被丢弃的上下文副本。
+pub fn append_exchange_batch_nodes(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+    items: Vec<(String, Vec<ConversationAttachment>)>,
+) -> AppResult<(Vec<String>, ConversationNode)> {
+    let (_nodes, _active_node_id, user_nodes, assistant) =
+        build_and_persist_exchange_batch(repo, conversation_id, items)?;
+    let ids = user_nodes.into_iter().map(|node| node.id).collect();
+    Ok((ids, assistant))
 }
 
 /// 编辑任意节点：新建同父节点作为新根，递归复制原子树挂到新根下，活跃节点停在新根。
@@ -342,24 +476,24 @@ pub fn latest_leaf_of_branch(
     Ok(leaf)
 }
 
-/// 请求上下文：从活跃节点回溯到根，只含活跃路径。
-pub fn load_context_path(
-    repo: &dyn ConversationRepo,
-    conversation_id: &str,
+fn build_context_path_from_nodes(
+    nodes: &[ConversationNode],
+    active_node_id: Option<&str>,
 ) -> AppResult<Vec<ConversationNode>> {
-    let nodes = repo.load_nodes(conversation_id)?;
-    let Some(active_node_id) = repo.get_active_node_id(conversation_id)? else {
+    let Some(active_id) = active_node_id else {
         return Ok(Vec::new());
     };
+    let by_id: HashMap<&str, &ConversationNode> =
+        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
     let mut path = Vec::new();
-    let mut cursor = Some(active_node_id);
+    let mut cursor = Some(active_id);
     let mut hops = 0_usize;
     while let Some(node_id) = cursor {
-        let node = nodes
-            .iter()
-            .find(|node| node.id == node_id)
+        let node = by_id
+            .get(node_id)
+            .copied()
             .ok_or_else(|| AppError::Internal(format!("会话树断裂，节点 {node_id} 缺失")))?;
-        cursor = node.parent_id.clone();
+        cursor = node.parent_id.as_deref();
         path.push(node.clone());
         hops += 1;
         if hops > 10_000 {
@@ -368,6 +502,16 @@ pub fn load_context_path(
     }
     path.reverse();
     Ok(path)
+}
+
+/// 请求上下文：从活跃节点回溯到根，只含活跃路径。
+pub fn load_context_path(
+    repo: &dyn ConversationRepo,
+    conversation_id: &str,
+) -> AppResult<Vec<ConversationNode>> {
+    let nodes = repo.load_nodes(conversation_id)?;
+    let active_node_id = repo.get_active_node_id(conversation_id)?;
+    build_context_path_from_nodes(&nodes, active_node_id.as_deref())
 }
 
 /// 会话中存在流式节点时，编辑/删除/重生成/删除会话都应被拒绝。
@@ -416,16 +560,22 @@ fn find_node<'a>(nodes: &'a [ConversationNode], node_id: &str) -> AppResult<&'a 
 
 /// 父节点回溯到根的层数；父节点为空（或已在树中断裂）时为 0。
 fn parent_path_depth(nodes: &[ConversationNode], parent_id: Option<&str>) -> usize {
+    let Some(mut current_id) = parent_id else {
+        return 0;
+    };
+    let by_id: HashMap<&str, Option<&str>> = nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.parent_id.as_deref()))
+        .collect();
     let mut depth = 0_usize;
-    let mut cursor = parent_id.map(str::to_string);
-    while let Some(current_id) = cursor {
-        let Some(node) = nodes.iter().find(|node| node.id == current_id) else {
-            break;
-        };
+    while let Some(&next_parent) = by_id.get(current_id) {
         depth += 1;
-        cursor = node.parent_id.clone();
         if depth > nodes.len() {
             break;
+        }
+        match next_parent {
+            Some(parent) => current_id = parent,
+            None => break,
         }
     }
     depth
@@ -572,6 +722,98 @@ mod tests {
             .with_conn(|conn| node_store::list_nodes_of_conversation(conn, &conversation_id))
             .expect("读取节点失败");
         assert_eq!(stored.len(), 2);
+    }
+
+    #[test]
+    fn append_exchange_batch_chains_users_into_one_turn() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+        let first_user = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "先跑起来",
+            NodeStatus::Complete,
+        )
+        .expect("首轮用户失败");
+        let first_assistant = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "首轮回复",
+            NodeStatus::Complete,
+        )
+        .expect("首轮助手失败");
+
+        let items = vec![
+            ("第一条补充".to_string(), Vec::new()),
+            ("第二条补充".to_string(), Vec::new()),
+            ("第三条补充".to_string(), Vec::new()),
+        ];
+        let (users, assistant, context) =
+            append_exchange_batch(&repo, &conversation_id, &items).expect("批量追加失败");
+        assert_eq!(users.len(), 3);
+        assert_eq!(users[0].parent_id.as_deref(), Some(first_assistant.id.as_str()));
+        assert_eq!(first_user.parent_id, None);
+        assert_eq!(users[1].parent_id.as_deref(), Some(users[0].id.as_str()));
+        assert_eq!(users[2].parent_id.as_deref(), Some(users[1].id.as_str()));
+        assert_eq!(assistant.parent_id.as_deref(), Some(users[2].id.as_str()));
+        assert_eq!(assistant.role, ChatRole::Assistant);
+        assert_eq!(assistant.status, NodeStatus::Streaming);
+        assert_eq!(context[context.len() - 1].id, assistant.id);
+        assert_eq!(context[context.len() - 2].id, users[2].id);
+        assert_eq!(context[context.len() - 3].id, users[1].id);
+        assert_eq!(context[context.len() - 4].id, users[0].id);
+        assert_eq!(
+            repo.get_active_node_id(&conversation_id).expect("读取活跃节点"),
+            Some(assistant.id)
+        );
+
+        // 仍处于流式状态时拒绝再次追加（防并发双写）。
+        let rejected = append_exchange_batch(&repo, &conversation_id, &items);
+        assert!(matches!(rejected, Err(AppError::GenerationInProgress)));
+
+        let rejected_empty = append_exchange_batch(&repo, &conversation_id, &[]);
+        assert!(matches!(rejected_empty, Err(AppError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn append_exchange_batch_nodes_returns_chained_ids_without_reloading() {
+        let database = setup_database();
+        let conversation_id = create_persistent_conversation(&database);
+        let repo = SqliteConversationRepo::new(&database);
+        let _u0 = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::User,
+            "首轮",
+            NodeStatus::Complete,
+        )
+        .expect("首轮用户失败");
+        let a0 = append_message(
+            &repo,
+            &conversation_id,
+            ChatRole::Assistant,
+            "首轮答复",
+            NodeStatus::Complete,
+        )
+        .expect("首轮助手失败");
+
+        let items = vec![
+            ("补充一".to_string(), Vec::new()),
+            ("补充二".to_string(), Vec::new()),
+        ];
+        let (ids, assistant) =
+            append_exchange_batch_nodes(&repo, &conversation_id, items).expect("批量发送失败");
+        assert_eq!(ids.len(), 2);
+        assert_eq!(assistant.parent_id.as_deref(), Some(ids[1].as_str()));
+        let context = load_context_path(&repo, &conversation_id).expect("加载上下文失败");
+        assert_eq!(context.len(), 5);
+        assert_eq!(context[1].id, a0.id);
+        assert_eq!(context[2].id, ids[0]);
+        assert_eq!(context[3].id, ids[1]);
+        assert_eq!(context[4].id, assistant.id);
     }
 
     #[test]

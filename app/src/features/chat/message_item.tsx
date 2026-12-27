@@ -21,6 +21,7 @@ import { useLongPress } from "@/shared/lib/use_long_press";
 import { useAppStore } from "@/stores/app_store";
 import { Button } from "@/ui/primitives/button";
 import { MarkdownContent } from "@/ui/primitives/markdown_content";
+import { prefersReducedMotion } from "@/ui/motion/reduced_motion";
 import {
   AttachmentFullscreenPreview,
   AttachmentTile,
@@ -42,6 +43,7 @@ import {
   get_message_flight_snapshot,
   subscribe_message_flight,
 } from "./message_flight";
+import { take_promotion_flip_rect, type PromotionFlipRect } from "@/stores/chat_store";
 import { MessageActions } from "./message_actions";
 import type { ChatModelSelection } from "./model_selector";
 import { collectSavedItems, SavedItemsCards } from "./saved_items_card";
@@ -63,6 +65,10 @@ export interface MessageItemProps {
   summary_bar_slot?: ReactNode;
   /** 轮次结束后常驻显示的静态摘要行；展示在操作栏上方，不影响消息操作入口。 */
   persistent_summary_bar?: ReactNode;
+  /** 与上一条连续的用户消息保持 6px 紧凑间距（抵消列表 gap-5 的 14px）。 */
+  compact_top?: boolean;
+  /** step 让位打断的本轮：不展示「已中断」标签与空内容提示。 */
+  steered?: boolean;
   /** 当前展开「…」菜单的消息 id；同一时刻只允许一条。 */
   open_actions_node_id: string | null;
   on_actions_open_change: (node_id: string | null) => void;
@@ -95,6 +101,8 @@ export function MessageItem({
   on_retry,
   on_view_process,
   is_round_pending = false,
+  compact_top = false,
+  steered = false,
   summary_bar_slot = null,
   persistent_summary_bar = null,
   open_actions_node_id,
@@ -107,6 +115,8 @@ export function MessageItem({
   on_activate,
 }: MessageItemProps) {
   const is_user = node.role === "user";
+  const column_ref = useRef<HTMLDivElement | null>(null);
+  const promotion_flip_rect_ref = useRef<PromotionFlipRect | null | undefined>(undefined);
   const [is_flight_target, setFlightTarget] = useState(false);
   const [preview, setPreview] = useState<FullscreenPreviewState | null>(null);
   const sorted_attachments = is_user ? sort_attachments(node.attachments) : [];
@@ -163,6 +173,55 @@ export function MessageItem({
       window.clearTimeout(fallback_timer);
     };
   }, [is_flight_target, node.id]);
+
+  // 批量转正：正式用户气泡挂载后从「待发送」气泡最后位置纯 transform FLIP 滑入当前位置，不碰布局。
+  // 在 layout 阶段消费并缓存矩形（而非渲染体），避免并发渲染丢弃时提前消耗，且兼容 StrictMode 双挂载。
+  useLayoutEffect(() => {
+    if (!is_user) {
+      return;
+    }
+    if (promotion_flip_rect_ref.current === undefined) {
+      promotion_flip_rect_ref.current = take_promotion_flip_rect(node.id);
+    }
+    const flip_rect = promotion_flip_rect_ref.current;
+    if (!flip_rect || prefersReducedMotion() || typeof Element.prototype.animate !== "function") {
+      return;
+    }
+    const bubble_el = column_ref.current?.querySelector<HTMLElement>(".animated-bubble-outer");
+    if (!bubble_el) {
+      return;
+    }
+    const next = bubble_el.getBoundingClientRect();
+    if (next.width <= 0 || next.height <= 0) {
+      return;
+    }
+    const dx = flip_rect.left - next.left;
+    const dy = flip_rect.top - next.top;
+    const sx = flip_rect.width / next.width;
+    const sy = flip_rect.height / next.height;
+    if (Math.hypot(dx, dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) {
+      return;
+    }
+    const animation = bubble_el.animate(
+      [
+        {
+          transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+          transformOrigin: "top left",
+        },
+        {
+          transform: "translate3d(0px, 0px, 0px) scale(1, 1)",
+          transformOrigin: "top left",
+        },
+      ],
+      {
+        duration: 460,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+    );
+    return () => {
+      animation.cancel();
+    };
+  }, [is_user, node.id]);
   const is_assistant = node.role === "assistant";
   const is_streaming = node.status === "streaming";
   const round_pending = is_assistant && (is_streaming || is_round_pending || Boolean(summary_bar_slot));
@@ -225,9 +284,12 @@ export function MessageItem({
       ? collectSavedItems(node.toolCalls).filter((item) => !rendered_card_ids.has(item.id))
       : [];
 
-  // 流式阶段若还没有正文气泡也没有功能卡片且没有报错，不渲染空壳白卡——由下方的常驻行为摘要行承载状态反馈。
+  // 流式阶段或 step 让位打断的空正文轮次不渲染空壳白卡——由常驻行为摘要行承载状态反馈。
   const hide_empty_streaming_card =
-    is_assistant && is_streaming && !has_visible_blocks && !has_error_message;
+    is_assistant &&
+    !has_visible_blocks &&
+    !has_error_message &&
+    (is_streaming || steered);
 
   const last_text_block_id = findLastTextBlockId(blocks);
 
@@ -244,8 +306,15 @@ export function MessageItem({
   }
 
   return (
-    <div className={cn("group flex w-full gap-2.5", is_user ? "justify-end" : "justify-start")}>
+    <div
+      className={cn(
+        "group flex w-full gap-2.5",
+        is_user ? "justify-end" : "justify-start",
+        compact_top && "-mt-3.5",
+      )}
+    >
       <div
+        ref={column_ref}
         data-flight-node-id={is_user ? node.id : undefined}
         style={is_flight_target ? { visibility: "hidden" } : undefined}
         className={cn(
@@ -395,7 +464,7 @@ export function MessageItem({
                   <MessageTag>基于旧内容生成</MessageTag>
                 ) : null}
                 {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
-                {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
+                {node.status === "interrupted" && !steered ? <MessageTag>已中断</MessageTag> : null}
                 {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
                 <BranchSwitcher
                   node_id={node.id}
@@ -416,7 +485,7 @@ export function MessageItem({
                 <MessageTag>基于旧内容生成</MessageTag>
               ) : null}
               {node.origin === "regenerated" ? <MessageTag>重新生成</MessageTag> : null}
-              {node.status === "interrupted" ? <MessageTag>已中断</MessageTag> : null}
+              {node.status === "interrupted" && !steered ? <MessageTag>已中断</MessageTag> : null}
               {node.status === "error" ? <MessageTag tone="danger">生成失败</MessageTag> : null}
               <BranchSwitcher
                 node_id={node.id}

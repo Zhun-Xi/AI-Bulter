@@ -39,6 +39,8 @@ struct ActiveModel {
     reasoning: Option<ReasoningParams>,
     extra_params: serde_json::Map<String, serde_json::Value>,
     custom_headers: Vec<crate::store::models::ModelConfigHeader>,
+    /// 该模型声明支持的输入类型（用于附件校验，避免发送路径重复查库）。
+    input_types: Vec<String>,
     /// 该模型是否声明支持图片输入；决定文档内嵌图片内联还是降级。
     allows_image: bool,
 }
@@ -106,10 +108,11 @@ fn resolve_active_model(
         .secrets
         .get_api_key(&config.id)?
         .ok_or(AppError::NotConfigured)?;
-    // 图片能力在解析阶段一次定下，避免装配/校验两处各自查库导致口径漂移。
-    let allows_image = setting
-        .map(|setting| setting.input_types.iter().any(|item| item == "image"))
-        .unwrap_or(false);
+    // 输入能力在解析阶段一次定下，避免装配/批量附件校验两处各自查库。
+    let input_types = setting
+        .map(|setting| setting.input_types.clone())
+        .unwrap_or_default();
+    let allows_image = input_types.iter().any(|item| item == "image");
     let extra_params = crate::llm::extra_params::build_body_params(&config.extra_params);
     Ok(ActiveModel {
         id: config.id,
@@ -123,6 +126,7 @@ fn resolve_active_model(
         reasoning,
         extra_params,
         custom_headers: config.custom_headers,
+        input_types,
         allows_image,
     })
 }
@@ -136,22 +140,13 @@ fn resolve_active_model(
 /// 降级为文本说明（对齐 ZCode 的 `projectMessagesForInputFormat`）。理由是用户选的是
 /// 「一份文档」，不该因为文档里恰好带图就整份发不出去。
 fn validate_attachments_against_model(
-    state: &AppState,
     model: &ActiveModel,
     attachments: &[ConversationAttachment],
 ) -> AppResult<()> {
     if attachments.is_empty() {
         return Ok(());
     }
-    let input_types = state
-        .db
-        .with_conn(|conn| {
-            Ok(model_config_store::find_model_config_row(conn, &model.id)?
-                .and_then(|row| row.model_settings.get(&model.model).cloned()))
-        })?
-        .map(|setting| setting.input_types)
-        .unwrap_or_default();
-    let has = |value: &str| input_types.iter().any(|item| item == value);
+    let has = |value: &str| model.input_types.iter().any(|item| item == value);
     for attachment in attachments {
         let (required, label) = if attachment.kind == "image" {
             ("image", "图片")
@@ -203,6 +198,16 @@ struct AgentRunParams {
     node: ConversationNode,
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraUserMessage {
+    pub content: String,
+    pub attachments: Option<Vec<ConversationAttachment>>,
+}
+
+/// 单次合并发送的最大用户消息条数（含首条），防止异常队列撑爆上下文与树深度。
+const MAX_BATCH_USER_MESSAGES: usize = 20;
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn send_message(
@@ -219,6 +224,7 @@ pub async fn send_message(
     // 本次请求的思考强度临时覆盖；缺省走模型/厂商默认。
     reasoning_effort: Option<String>,
     attachments: Option<Vec<ConversationAttachment>>,
+    extra_user_messages: Option<Vec<ExtraUserMessage>>,
 ) -> AppResult<()> {
     let mut content = content.trim().to_string();
     let attachments = normalize_attachments(attachments)?;
@@ -230,15 +236,48 @@ pub async fn send_message(
         content = "请阅读以下附件内容。".to_string();
     }
     let app_state = state.inner();
+    let mut extra_items: Vec<(String, Vec<ConversationAttachment>)> = Vec::new();
+    let mut total_media_bytes = sum_attachment_media_bytes(&attachments);
+    if let Some(extras) = extra_user_messages {
+        for extra in extras {
+            let extra_text = extra.content.trim().to_string();
+            let extra_attachments = normalize_attachments(extra.attachments)?;
+            if extra_text.is_empty() && extra_attachments.is_empty() {
+                continue;
+            }
+            if 1 + extra_items.len() >= MAX_BATCH_USER_MESSAGES {
+                return Err(AppError::InvalidInput(format!(
+                    "单次合并发送最多 {MAX_BATCH_USER_MESSAGES} 条消息"
+                )));
+            }
+            total_media_bytes =
+                total_media_bytes.saturating_add(sum_attachment_media_bytes(&extra_attachments));
+            if total_media_bytes > MAX_ATTACHMENT_MEDIA_BYTES {
+                return Err(AppError::InvalidInput(format!(
+                    "本批合并发送的附件图片合计超过 {} MB 上限，请减少附件或分批发送",
+                    MAX_ATTACHMENT_MEDIA_BYTES / 1024 / 1024
+                )));
+            }
+            let extra_text = if extra_text.is_empty() {
+                "请阅读以下附件内容。".to_string()
+            } else {
+                extra_text
+            };
+            extra_items.push((extra_text, extra_attachments));
+        }
+    }
     let is_temp = is_temp.unwrap_or(false);
     let existing_id = conversation_id.clone();
 
     // 用户可见校验顺序：会话存在 → 模型可用；之后才注册与落库。
-    if let Some(existing_id) = existing_id.as_deref() {
+    let existing_needs_title = if let Some(existing_id) = existing_id.as_deref() {
         with_conversation_repo(app_state, existing_id, |repo| {
-            repo.load_summary(existing_id).map(|_| ())
-        })?;
-    }
+            let summary = repo.load_summary(existing_id)?;
+            Ok(summary.title == crate::session::DEFAULT_CONVERSATION_TITLE)
+        })?
+    } else {
+        false
+    };
     let model = resolve_active_model(
         app_state,
         model_config_id.as_deref(),
@@ -252,8 +291,11 @@ pub async fn send_message(
             uuid::Uuid::new_v4().to_string()
         }
     });
-    // 附件能力校验：前端已按模型声明过滤，这里是防绕过的最终裁决。
-    validate_attachments_against_model(app_state, &model, &attachments)?;
+    // 附件能力校验：直接复用 resolve_active_model 阶段已查出的 input_types，零额外查库。
+    validate_attachments_against_model(&model, &attachments)?;
+    for (_, item_attachments) in &extra_items {
+        validate_attachments_against_model(&model, item_attachments)?;
+    }
     let provider: Arc<dyn ChatProvider> = Arc::from(crate::llm::create_provider_with_session(
         &model.api_format,
         model.base_url.clone(),
@@ -265,23 +307,59 @@ pub async fn send_message(
     // 按会话互斥：同一会话的校验、注册与首个节点写入串行化。
     let cancel = app_state.generation.register(&request_id, &target_id)?;
 
-    let prepared = prepare_send_exchange(
-        app_state,
-        existing_id.as_deref(),
-        &target_id,
-        is_temp,
-        &content,
-        &attachments,
-    );
-    let (conversation_id, user_node, assistant_node) = match prepared {
+    let title_seed = if existing_needs_title {
+        crate::session::derive_title_from_content(&content)
+    } else {
+        String::new()
+    };
+    let prepared: AppResult<(String, String, ConversationNode, Vec<String>)> =
+        if extra_items.is_empty() {
+            prepare_send_exchange(
+                app_state,
+                existing_id.as_deref(),
+                &target_id,
+                is_temp,
+                &content,
+                &attachments,
+            )
+            .map(|(cid, user, assistant)| {
+                let first_id = user.id.clone();
+                (cid, first_id, assistant, vec![user.id])
+            })
+        } else {
+            match existing_id.as_deref() {
+                Some(existing) => {
+                    let mut batch_items = Vec::with_capacity(1 + extra_items.len());
+                    batch_items.push((content, attachments));
+                    batch_items.extend(extra_items);
+                    with_conversation_repo(app_state, existing, |repo| {
+                        let (ids, assistant) = conversation_tree::append_exchange_batch_nodes(
+                            repo,
+                            existing,
+                            batch_items,
+                        )?;
+                        let first_id = ids
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| AppError::Internal("批量用户节点为空".into()))?;
+                        Ok((existing.to_string(), first_id, assistant, ids))
+                    })
+                }
+                None => Err(AppError::InvalidInput(
+                    "批量合并发送必须指定已有会话".into(),
+                )),
+            }
+        };
+    let (conversation_id, user_node_id, assistant_node, user_node_ids) = match prepared {
         Ok(value) => value,
         Err(err) => {
             app_state.generation.remove(&request_id);
             return Err(err);
         }
     };
-    if existing_id.is_some()
-        && let Err(err) = rename_default_conversation_title(app_state, &conversation_id, &content)
+    if existing_needs_title
+        && !title_seed.is_empty()
+        && let Err(err) = rename_default_conversation_title(app_state, &conversation_id, &title_seed)
     {
         tracing::warn!(conversation_id = %conversation_id, error = %err, "更新会话标题失败");
     }
@@ -293,8 +371,9 @@ pub async fn send_message(
     let _ = on_event.send(ChatStreamEvent::Started {
         request_id: request_id.clone(),
         conversation_id: conversation_id.clone(),
-        user_node_id: user_node.id.clone(),
+        user_node_id,
         assistant_node_id: assistant_node.id.clone(),
+        user_node_ids,
     });
 
     let assistant_node_id = assistant_node.id.clone();
@@ -330,6 +409,14 @@ const MAX_ATTACHMENT_TOTAL_CHARS: usize = 400_000;
 /// 取 32MB：比 ZCode 的 40MiB 保守，给正文和工具结果留出余量；
 /// 超出后 base64 体积会翻到 43MB 以上，很多网关会直接拒收。
 const MAX_ATTACHMENT_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
+
+fn sum_attachment_media_bytes(attachments: &[ConversationAttachment]) -> u64 {
+    attachments
+        .iter()
+        .flat_map(|attachment| attachment.images.iter())
+        .map(|image| image.size_bytes)
+        .fold(0_u64, u64::saturating_add)
+}
 
 fn normalize_attachments(
     attachments: Option<Vec<ConversationAttachment>>,
@@ -369,11 +456,7 @@ fn normalize_attachments(
     }
     // 图片没有字符数概念，只能按字节兜住：10 张 20MB 的内嵌图会拼出 200MB 请求体。
     // 独立图片/视频附件的体积由单文件 20MB 上限约束，这里只统计内嵌图片。
-    let total_media_bytes: u64 = normalized
-        .iter()
-        .flat_map(|attachment| attachment.images.iter())
-        .map(|image| image.size_bytes)
-        .sum();
+    let total_media_bytes = sum_attachment_media_bytes(&normalized);
     if total_media_bytes > MAX_ATTACHMENT_MEDIA_BYTES {
         return Err(AppError::InvalidInput(format!(
             "附件图片合计超过 {} MB 上限，请减少附件或压缩图片后重试",
@@ -483,6 +566,7 @@ pub async fn regenerate_message(
         conversation_id: conversation_id.clone(),
         user_node_id: assistant_node.parent_id.clone().unwrap_or_default(),
         assistant_node_id: assistant_node.id.clone(),
+        user_node_ids: assistant_node.parent_id.clone().into_iter().collect(),
     });
 
     let assistant_node_id = assistant_node.id.clone();
@@ -571,6 +655,15 @@ pub fn stop_generation(state: State<'_, AppState>, request_id: String) -> AppRes
     }
     // 审批等待与工具执行都以取消令牌为准；这里同步解除待审批的 oneshot。
     state.approvals.cancel_request(&request_id);
+    Ok(())
+}
+
+/// 「待发送」让位：只打标记，当前 step 的工具全部执行并在结果落库后结束本轮，由排队消息接管下一轮。
+#[tauri::command]
+pub fn steer_generation(state: State<'_, AppState>, request_id: String) -> AppResult<()> {
+    if !state.generation.request_steer(&request_id) {
+        tracing::debug!(request_id = %request_id, "让位请求对应的生成任务已结束或不存在");
+    }
     Ok(())
 }
 
@@ -722,5 +815,39 @@ mod tests {
         )
         .expect_err("不支持思考的模型应拒绝强度覆盖");
         assert!(matches!(unsupported, AppError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn validate_attachments_uses_active_model_input_types_without_db() {
+        let model = ActiveModel {
+            id: "missing-in-db".into(),
+            base_url: "https://api.example.com/v1".into(),
+            api_format: "chat".into(),
+            model: "model-a".into(),
+            api_key: "sk-test".into(),
+            temperature: 0.7,
+            max_tokens: None,
+            context_window: 128_000,
+            reasoning: None,
+            extra_params: serde_json::Map::new(),
+            custom_headers: vec![],
+            input_types: vec!["text".into(), "image".into()],
+            allows_image: true,
+        };
+        let image = ConversationAttachment {
+            name: "photo.png".into(),
+            kind: "image".into(),
+            ..Default::default()
+        };
+        let pdf = ConversationAttachment {
+            name: "spec.pdf".into(),
+            kind: "text".into(),
+            ..Default::default()
+        };
+        assert!(validate_attachments_against_model(&model, &[image]).is_ok());
+        assert!(matches!(
+            validate_attachments_against_model(&model, &[pdf]),
+            Err(AppError::InvalidInput(_))
+        ));
     }
 }

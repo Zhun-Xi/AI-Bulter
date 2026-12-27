@@ -35,6 +35,7 @@ import {
   registerTempSession,
   removeMockApproval,
   removeMockGeneration,
+  requestSteerMockGeneration,
   requestStopMockGeneration,
   resolveMockApproval,
   saveMockDatabaseNow,
@@ -111,6 +112,7 @@ function patchNode(
     toolCalls?: ToolCallView[];
     blocks?: MessageBlock[];
     processItems?: SummaryItem[];
+    steered?: boolean;
   },
 ): void {
   record.nodes = record.nodes.map((node) =>
@@ -473,6 +475,35 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
     generation,
     channel,
   );
+
+  function finishSteeredTurn(): void {
+    const content = blocks
+      .filter((block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text")
+      .map((block) => block.content.trim())
+      .filter(Boolean)
+      .join("\n\n");
+    patchNode(record, assistant_node_id, {
+      content,
+      status: "interrupted",
+      updatedAt: Date.now(),
+      toolCalls: tool_calls,
+      blocks: [...blocks],
+      processItems: process_items,
+      steered: true,
+    });
+    refreshConversationSummary(record);
+    finishGeneration(
+      record,
+      "interrupted",
+      content,
+      reasoning,
+      channel,
+      tool_calls,
+      blocks,
+      process_items,
+    );
+  }
+
   if (reasoning.trim()) {
     const thinking_item: SummaryItem = {
       id: generateId(),
@@ -529,6 +560,11 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
       emitEvent(channel, { type: "summaryItemAdded", item: query_summary });
       await delay(1400);
 
+      if (generation.steerRequested && !generation.isStopped) {
+        finishSteeredTurn();
+        return;
+      }
+
       if (schedule_ids.length > 0 && !generation.isStopped) {
         const card_block: MessageBlock = {
           kind: "feature_card",
@@ -570,6 +606,77 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
         final_intent = "正在向你说明今日日程情况";
       }
     }
+  } else if (/多步|排查|multi-step/i.test(prompt) && !generation.isStopped) {
+    // 多步工具轮演示：每步 = 一段过程文本 + 一个工具摘要，step 结束后检查「待发送」让位标记。
+    for (let step = 1; step <= 3 && !generation.isStopped; step += 1) {
+      const step_text = `第 ${step} 步：正在核对相关线索与工具结果。`;
+      await streamTextBubble(
+        record,
+        assistant_node_id,
+        step_text,
+        generation,
+        channel,
+        blocks,
+        process_items,
+        `正在执行第 ${step} 步排查`,
+      );
+      if (generation.isStopped) {
+        break;
+      }
+      patchNode(record, assistant_node_id, { status: "streaming" });
+      const step_summary: SummaryItem = {
+        id: generateId(),
+        roundId: assistant_node_id,
+        text: `正在执行第 ${step} 步工具检查`,
+        behavior: "用其他工具",
+        intent: `正在执行第 ${step} 步工具检查`,
+        icon: "wrench",
+        source: "toolCalling",
+        detail: {
+          toolCalling: {
+            name: ECHO_TOOL_NAME,
+            serverId: BUILTIN_ECHO_SERVER_ID,
+            intent: `第 ${step} 步检查`,
+            args: { step },
+            result: `step-${step}-ok`,
+            status: "success",
+          },
+        },
+        createdAt: Date.now(),
+      };
+      process_items.push(step_summary);
+      emitEvent(channel, { type: "summaryItemAdded", item: step_summary });
+      await delay(2400);
+      if (generation.steerRequested) {
+        finishSteeredTurn();
+        return;
+      }
+    }
+    if (generation.isStopped) {
+      patchNode(record, assistant_node_id, {
+        status: "interrupted",
+        updatedAt: Date.now(),
+      });
+      refreshConversationSummary(record);
+      finishGeneration(
+        record,
+        "interrupted",
+        blocks
+          .filter(
+            (block): block is Extract<MessageBlock, { kind: "text" }> =>
+              block.kind === "text",
+          )
+          .map((block) => block.content)
+          .join("\n\n"),
+        reasoning,
+        channel,
+        tool_calls,
+        blocks,
+        process_items,
+      );
+      return;
+    }
+    reply = "多步排查已经跑完，以上是每一步的中间结论。";
   } else if (shouldRunEchoTool(prompt) && !generation.isStopped) {
     const echo_summary_id = generateId();
     const echo_summary: SummaryItem = {
@@ -643,6 +750,10 @@ async function runAssistantTurn(params: AssistantTurnParams): Promise<void> {
         blocks,
         processItems: process_items,
       });
+      return;
+    }
+    if (generation.steerRequested) {
+      finishSteeredTurn();
       return;
     }
     reply = outcome.status === "success" ? buildEchoReply(outcome.text) : buildDeniedReply();
@@ -738,6 +849,17 @@ function createEmptyRecord(conversation_id: string, is_temp: boolean): MockConve
   };
 }
 
+function normalizeMockAttachments(input: unknown): ConversationAttachment[] {
+  const raw = Array.isArray(input) ? (input as ConversationAttachment[]) : [];
+  return raw.map(({ name, text, sourcePath, kind, mimeType }) => ({
+    name,
+    text,
+    sourcePath: sourcePath ?? null,
+    kind: kind ?? "text",
+    mimeType: mimeType ?? null,
+  }));
+}
+
 async function handleSendMessage(args: MockArgs): Promise<void> {
   const existing_id = readOptionalString(args, "conversationId");
   const request_id = readString(args, "requestId");
@@ -753,6 +875,26 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
   if (!content) {
     content = "请阅读以下附件内容。";
   }
+  const batch_items: Array<{ content: string; attachments: ConversationAttachment[] }> = [
+    { content, attachments },
+  ];
+  if (Array.isArray(args.extraUserMessages)) {
+    for (const entry of args.extraUserMessages) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+      const extra = entry as { content?: unknown; attachments?: unknown };
+      const extra_text = typeof extra.content === "string" ? extra.content.trim() : "";
+      const extra_attachments = normalizeMockAttachments(extra.attachments);
+      if (!extra_text && extra_attachments.length === 0) {
+        continue;
+      }
+      batch_items.push({
+        content: extra_text || "请阅读以下附件内容。",
+        attachments: extra_attachments,
+      });
+    }
+  }
 
   // 校验顺序与桌面端一致：内容 → 会话存在 → 模型可用 → 非生成中。
   const target_id = existing_id ?? (is_temp ? generateTempId() : generateId());
@@ -764,14 +906,20 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
   const generation = registerMockGeneration(request_id, target_id);
   try {
     ensureNotStreaming(record);
-    const user_node = appendMessageRecord(record, "user", content, "complete");
-    user_node.attachments = attachments.map(({ name, text, sourcePath, kind, mimeType }) => ({
-      name,
-      text,
-      sourcePath: sourcePath ?? null,
-      kind: kind ?? "text",
-      mimeType: mimeType ?? null,
-    }));
+    const user_nodes = batch_items.map((item) => {
+      const user_node = appendMessageRecord(record, "user", item.content, "complete");
+      user_node.attachments = item.attachments.map(
+        ({ name, text, sourcePath, kind, mimeType }) => ({
+          name,
+          text,
+          sourcePath: sourcePath ?? null,
+          kind: kind ?? "text",
+          mimeType: mimeType ?? null,
+        }),
+      );
+      return user_node;
+    });
+    const first_user = user_nodes[0];
     const assistant_node = appendMessageRecord(record, "assistant", "", "streaming");
     renameDefaultTitle(record, content);
     refreshConversationSummary(record);
@@ -788,14 +936,15 @@ async function handleSendMessage(args: MockArgs): Promise<void> {
       type: "started",
       requestId: request_id,
       conversationId: target_id,
-      userNodeId: user_node.id,
+      userNodeId: first_user.id,
       assistantNodeId: assistant_node.id,
+      userNodeIds: user_nodes.map((node) => node.id),
     });
 
     await runAssistantTurn({
       record,
       assistant_node_id: assistant_node.id,
-      prompt: content,
+      prompt: batch_items.map((item) => item.content).join("\n"),
       request_id,
       generation,
       channel,
@@ -836,6 +985,7 @@ async function handleRegenerateMessage(args: MockArgs): Promise<void> {
       conversationId: conversation_id,
       userNodeId: original.parentId ?? "",
       assistantNodeId: sibling.id,
+      userNodeIds: original.parentId ? [original.parentId] : [],
     });
 
     await runAssistantTurn({
@@ -881,6 +1031,10 @@ export const chat_command_handlers: Record<string, MockHandler> = {
   regenerate_message: (args) => handleRegenerateMessage(args),
   stop_generation: (args) => {
     handleStopGeneration(args);
+    return undefined;
+  },
+  steer_generation: (args) => {
+    requestSteerMockGeneration(readString(args, "requestId"));
     return undefined;
   },
   resolve_tool_approval: (args) => {

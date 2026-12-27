@@ -1,13 +1,24 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
 import type { ConversationNode, SummaryItem } from "@/types/domain";
-import { useChatStore, selectActivePath } from "@/stores/chat_store";
+import {
+  useChatStore,
+  selectActivePath,
+  type QueuedChatMessage,
+} from "@/stores/chat_store";
+import { cn } from "@/shared/lib/cn";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
 import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { ChatColumnWidthProvider, type ChatColumnWidthStore } from "./animated_bubble";
 import { get_message_flight_snapshot } from "./message_flight";
 import { MessageItem } from "./message_item";
-import { animate_scroll_to_bottom, type SmoothScrollHandle } from "./smooth_scroll";
+import { PendingQueueList } from "./pending_queue_list";
+import {
+  animate_scroll_to_bottom,
+  create_bottom_scroll_follower,
+  type BottomScrollFollowerHandle,
+  type SmoothScrollHandle,
+} from "./smooth_scroll";
 import type { ChatModelSelection } from "./model_selector";
 import { ProcessDrawer, type ProcessRoundArchive } from "./process_drawer";
 import { ScrollToBottomButton, useScrollToBottom } from "./scroll_to_bottom_button";
@@ -22,6 +33,7 @@ export interface MessageListProps {
 }
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
+const EMPTY_QUEUE: readonly QueuedChatMessage[] = [];
 
 function resolveFinalSummaryItem(node: ConversationNode): SummaryItem | null {
   const items = resolveNodeProcessItems(node);
@@ -40,6 +52,24 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
   const conversation_id = useChatStore((state) => state.conversation_id);
   const active_node_id = useChatStore((state) => state.active_node_id);
   const assistant_node_id = useChatStore((state) => state.assistant_node_id);
+  const queue_items = useChatStore(
+    (state) => state.queued_messages[state.conversation_id ?? ""] ?? EMPTY_QUEUE,
+  );
+  // 仅当存在已映射到正式节点 id 且节点已落入快照的排队项时返回掩码串；
+  // 平时（包括流式每个 token）恒为 ""，避免因 node_index 每 token 变化重建队列数组。
+  const hidden_promoted_mask = useChatStore((state) => {
+    const items = state.queued_messages[state.conversation_id ?? ""] ?? EMPTY_QUEUE;
+    if (items.length === 0) {
+      return "";
+    }
+    let mask = "";
+    for (const item of items) {
+      if (item.promoted_node_id && state.node_index[item.promoted_node_id]) {
+        mask += `${item.id},`;
+      }
+    }
+    return mask;
+  });
   const is_loading = useChatStore((state) => state.is_loading);
   const is_generating = useChatStore((state) => state.is_generating);
   const pending_approval = useChatStore((state) => state.pending_approval);
@@ -56,6 +86,20 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     () => selectActivePath({ nodes, active_node_id }),
     [nodes, active_node_id],
   );
+
+  const visible_queue = useMemo(() => {
+    if (queue_items.length === 0 || !hidden_promoted_mask) {
+      return queue_items;
+    }
+    const hidden = new Set(hidden_promoted_mask.split(","));
+    return queue_items.filter((item) => !hidden.has(item.id));
+  }, [queue_items, hidden_promoted_mask]);
+  const queue_tail_fingerprint =
+    visible_queue.length === 0
+      ? ""
+      : `${visible_queue.length}:${visible_queue[visible_queue.length - 1].id}:${
+          visible_queue.every((item) => item.promoting) ? 1 : 0
+        }`;
 
   // 按轮次归档当前分支上的所有助手过程，供“查看过程”抽屉切换查看。
   const process_rounds = useMemo<ProcessRoundArchive[]>(() => {
@@ -197,10 +241,14 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
   const container_ref = useRef<HTMLDivElement | null>(null);
   const content_ref = useRef<HTMLDivElement | null>(null);
   const smooth_scroll_ref = useRef<SmoothScrollHandle | null>(null);
+  const follower_ref = useRef<BottomScrollFollowerHandle | null>(null);
   const is_smooth_scrolling_ref = useRef(false);
   const is_near_bottom_ref = useRef(true);
   const previous_active_id_ref = useRef<string | null>(null);
+  const previous_conversation_id_ref = useRef<string | null>(null);
+  const has_positioned_initial_ref = useRef(false);
   const previous_pending_approval_id_ref = useRef<string | null>(null);
+  const pending_approval_id = pending_approval?.toolCallId ?? null;
 
   const is_initial_loading = is_loading && active_path.length === 0;
   const scroll_bottom = useScrollToBottom({
@@ -212,73 +260,152 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
       is_near_bottom_ref.current = true;
     },
   });
+  const scroll_bottom_sync_ref = useRef(scroll_bottom.sync);
+  scroll_bottom_sync_ref.current = scroll_bottom.sync;
+
+  const sync_smooth_flag = useCallback((): void => {
+    is_smooth_scrolling_ref.current =
+      smooth_scroll_ref.current !== null ||
+      (follower_ref.current?.is_running() ?? false);
+    scroll_bottom_sync_ref.current();
+  }, []);
+
+  const ensure_follower = useCallback((): BottomScrollFollowerHandle | null => {
+    const container = container_ref.current;
+    if (!container) {
+      return null;
+    }
+    if (!follower_ref.current) {
+      follower_ref.current = create_bottom_scroll_follower(container, {
+        on_active_change: () => {
+          sync_smooth_flag();
+        },
+      });
+    }
+    return follower_ref.current;
+  }, [sync_smooth_flag]);
 
   useLayoutEffect(() => {
     const container = container_ref.current;
     if (!container) {
       return;
     }
+    const is_conversation_changed =
+      has_positioned_initial_ref.current &&
+      previous_conversation_id_ref.current !== conversation_id;
+    previous_conversation_id_ref.current = conversation_id;
+
+    if (active_path.length === 0 && visible_queue.length === 0 && is_loading) {
+      scroll_bottom.sync();
+      return;
+    }
+
     const is_active_changed = previous_active_id_ref.current !== active_node_id;
     previous_active_id_ref.current = active_node_id;
-    if (is_active_changed) {
+
+    const flight = !is_conversation_changed ? get_message_flight_snapshot() : null;
+    let is_send_scroll = false;
+    if (flight && flight.variant === "sent" && flight.target_node_id) {
+      for (let i = active_path.length - 1; i >= 0; i -= 1) {
+        if (active_path[i].role === "user") {
+          is_send_scroll = flight.target_node_id === active_path[i].id;
+          break;
+        }
+      }
+    }
+
+    if (!has_positioned_initial_ref.current || is_conversation_changed) {
+      has_positioned_initial_ref.current = true;
+      follower_ref.current?.cancel();
       smooth_scroll_ref.current?.cancel();
       smooth_scroll_ref.current = null;
       is_smooth_scrolling_ref.current = false;
-      // 发送消息后的贴底：与消息飞行同步平滑滚动 1s，而不是瞬间跳到底部；
-      // 切换会话/分支等其它 active 变化仍直接落底。
-      const flight = get_message_flight_snapshot();
-      const last_user = [...active_path].reverse().find((node) => node.role === "user");
-      const is_send_scroll = Boolean(
-        flight && last_user && flight.target_node_id === last_user.id,
-      );
-      if (is_send_scroll) {
-        is_smooth_scrolling_ref.current = true;
-        smooth_scroll_ref.current = animate_scroll_to_bottom(container, {
-          on_finish: () => {
-            smooth_scroll_ref.current = null;
-            is_smooth_scrolling_ref.current = false;
-            scroll_bottom.sync();
-          },
-          on_cancel: () => {
-            smooth_scroll_ref.current = null;
-            is_smooth_scrolling_ref.current = false;
-            scroll_bottom.sync();
-          },
-        });
-      } else {
-        container.scrollTop = container.scrollHeight;
-      }
+      container.scrollTop = container.scrollHeight;
       is_near_bottom_ref.current = true;
       scroll_bottom.sync();
       return;
     }
+
+    if (is_active_changed || is_send_scroll) {
+      follower_ref.current?.cancel();
+      smooth_scroll_ref.current?.cancel();
+      smooth_scroll_ref.current = null;
+      is_smooth_scrolling_ref.current = false;
+      // 发送消息后的贴底：与消息飞行同步平滑滚动；其它在本会话内的 active 变化平滑跟随；
+      // 切换会话/分支（无发送飞行）直接落底。
+      if (is_send_scroll) {
+        is_smooth_scrolling_ref.current = true;
+        const release_flight_scroll = (): void => {
+          if (smooth_scroll_ref.current === flight_scroll_handle) {
+            smooth_scroll_ref.current = null;
+          }
+          sync_smooth_flag();
+        };
+        const flight_scroll_handle = animate_scroll_to_bottom(container, {
+          on_finish: release_flight_scroll,
+          on_cancel: release_flight_scroll,
+        });
+        smooth_scroll_ref.current = flight_scroll_handle;
+        is_near_bottom_ref.current = true;
+      } else if (!is_conversation_changed && is_near_bottom_ref.current && !pending_approval_id) {
+        is_near_bottom_ref.current = true;
+        ensure_follower()?.kick();
+      } else {
+        container.scrollTop = container.scrollHeight;
+        is_near_bottom_ref.current = true;
+      }
+      scroll_bottom.sync();
+      return;
+    }
+
     if (
       is_near_bottom_ref.current &&
+      !pending_approval_id &&
       !scroll_bottom.is_auto_scrolling_ref.current &&
-      !is_smooth_scrolling_ref.current
+      !smooth_scroll_ref.current
     ) {
-      container.scrollTop = container.scrollHeight;
-      is_near_bottom_ref.current = true;
+      ensure_follower()?.kick();
     }
     scroll_bottom.sync();
-  }, [active_node_id, active_path.length, last_blocks_fingerprint, scroll_bottom.sync]);
+  }, [
+    active_node_id,
+    active_path.length,
+    last_blocks_fingerprint,
+    queue_tail_fingerprint,
+    conversation_id,
+    is_loading,
+    pending_approval_id,
+    visible_queue.length,
+    ensure_follower,
+    sync_smooth_flag,
+    scroll_bottom.sync,
+  ]);
 
-  // 用户滚轮/触摸打断平滑贴底：立即交还滚动控制。
+  // 用户滚轮/触摸/拖动滚动条打断平滑贴底：立即交还滚动控制。
   useEffect(() => {
     const container = container_ref.current;
     if (!container) {
       return;
     }
     const interrupt = (): void => {
-      if (smooth_scroll_ref.current) {
-        smooth_scroll_ref.current.cancel();
+      follower_ref.current?.cancel();
+      smooth_scroll_ref.current?.cancel();
+      smooth_scroll_ref.current = null;
+      is_smooth_scrolling_ref.current = false;
+      scroll_bottom_sync_ref.current();
+    };
+    const handle_pointer_down = (event: PointerEvent): void => {
+      if (event.target === container) {
+        interrupt();
       }
     };
     container.addEventListener("wheel", interrupt, { passive: true });
     container.addEventListener("touchstart", interrupt, { passive: true });
+    container.addEventListener("pointerdown", handle_pointer_down, { passive: true });
     return () => {
       container.removeEventListener("wheel", interrupt);
       container.removeEventListener("touchstart", interrupt);
+      container.removeEventListener("pointerdown", handle_pointer_down);
     };
   }, []);
 
@@ -286,12 +413,12 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     () => () => {
       smooth_scroll_ref.current?.cancel();
       smooth_scroll_ref.current = null;
+      follower_ref.current?.cancel();
+      follower_ref.current = null;
       is_smooth_scrolling_ref.current = false;
     },
     [],
   );
-
-  const pending_approval_id = pending_approval?.toolCallId ?? null;
 
   // 单例列宽广播存储：整个消息列表只挂 1 个 ResizeObserver，缩放窗口不触发 React 重渲染。
   const column_width_ref = useRef(0);
@@ -316,8 +443,8 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     if (!container || !content || typeof ResizeObserver === "undefined") {
       return;
     }
-    let last_scroll_height = container.scrollHeight;
-    let scroll_raf: number | null = null;
+    let last_inline_size = -1;
+    let last_block_size = -1;
 
     function resolveColumnWidth(inline_size: number): number {
       const clamped = Math.max(0, Math.floor(inline_size));
@@ -329,44 +456,44 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     }
 
     const observer = new ResizeObserver((entries) => {
-      const inline_size = entries[0]?.contentBoxSize?.[0]?.inlineSize;
-      if (typeof inline_size === "number") {
+      const entry = entries[0];
+      const inline_size = entry?.contentBoxSize?.[0]?.inlineSize;
+      if (
+        typeof inline_size === "number" &&
+        (last_inline_size < 0 || Math.abs(inline_size - last_inline_size) >= 0.5)
+      ) {
+        last_inline_size = inline_size;
         const next_col_width = resolveColumnWidth(inline_size);
         if (next_col_width > 0 && Math.abs(next_col_width - column_width_ref.current) >= 0.5) {
           column_width_ref.current = next_col_width;
           column_listeners_ref.current.forEach((listener) => listener(next_col_width));
         }
       }
+      const next_block_size =
+        entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
+      const block_changed =
+        typeof next_block_size === "number"
+          ? last_block_size >= 0 && Math.abs(next_block_size - last_block_size) >= 0.5
+          : true;
+      if (typeof next_block_size === "number") {
+        last_block_size = next_block_size;
+      }
       if (
+        block_changed &&
         !pending_approval_id &&
         is_near_bottom_ref.current &&
         !scroll_bottom.is_auto_scrolling_ref.current &&
-        !is_smooth_scrolling_ref.current &&
-        scroll_raf === null
+        !smooth_scroll_ref.current &&
+        !(follower_ref.current?.is_running() ?? false)
       ) {
-        scroll_raf = window.requestAnimationFrame(() => {
-          scroll_raf = null;
-          const next_scroll_height = container.scrollHeight;
-          if (
-            is_near_bottom_ref.current &&
-            !scroll_bottom.is_auto_scrolling_ref.current &&
-            !is_smooth_scrolling_ref.current &&
-            next_scroll_height > last_scroll_height
-          ) {
-            container.scrollTop = next_scroll_height;
-          }
-          last_scroll_height = next_scroll_height;
-        });
+        ensure_follower()?.kick();
       }
     });
     observer.observe(content);
     return () => {
-      if (scroll_raf !== null) {
-        window.cancelAnimationFrame(scroll_raf);
-      }
       observer.disconnect();
     };
-  }, [pending_approval_id]);
+  }, [pending_approval_id, ensure_follower]);
 
   useLayoutEffect(() => {
     const container = container_ref.current;
@@ -448,7 +575,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
         >
         {is_initial_loading ? (
           <MessageSkeleton />
-        ) : active_path.length === 0 ? (
+        ) : active_path.length === 0 && visible_queue.length === 0 ? (
           <EmptyState
             className="py-20"
             icon={<MessageSquare size={22} />}
@@ -457,7 +584,7 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
           />
         ) : (
           <>
-            {active_path.map((node) => {
+            {active_path.map((node, index) => {
               const active_summary_for_node =
                 rendered_summary && rendered_summary.roundId === node.id
                   ? rendered_summary
@@ -467,6 +594,10 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
                 (node.status === "streaming" ||
                   (is_generating && node.id === active_round_id) ||
                   active_summary_for_node !== null);
+              const is_compact_user_top =
+                node.role === "user" &&
+                index > 0 &&
+                active_path[index - 1].role === "user";
               const summary_bar_slot = active_summary_for_node ? (
                 <SummaryBar
                   key={active_summary_for_node.roundId}
@@ -510,6 +641,8 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
                   node={node}
                   is_generating={is_generating}
                   is_round_pending={is_round_pending}
+                  compact_top={is_compact_user_top}
+                  steered={Boolean(node.steered)}
                   summary_bar_slot={summary_bar_slot}
                   persistent_summary_bar={persistent_summary_bar}
                   model_selection={model_selection}
@@ -536,6 +669,11 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
             })}
           </>
         )}
+        {visible_queue.length > 0 ? (
+          <div className={cn(active_path.length > 0 && "-mt-2.5")}>
+            <PendingQueueList items={visible_queue} conversation_id={conversation_id} />
+          </div>
+        ) : null}
       </div>
       </ChatColumnWidthProvider>
 

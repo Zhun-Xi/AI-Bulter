@@ -397,7 +397,8 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<AgentRunResult> {
         &outcome.protocol_messages,
         outcome.status,
         outcome.failure.as_deref(),
-        &outcome.content,
+        if outcome.steer_interrupted { "" } else { &outcome.content },
+        outcome.steer_interrupted,
     );
 
     with_conversation_repo(state, &conversation_id, |repo| {
@@ -459,6 +460,7 @@ struct RunOutcome {
     blocks: Vec<MessageBlock>,
     process_items: Vec<SummaryItem>,
     protocol_messages: Vec<ChatMessage>,
+    steer_interrupted: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -484,6 +486,7 @@ async fn drive_agent_with_process(
         blocks: Vec::new(),
         process_items: Vec::new(),
         protocol_messages: Vec::new(),
+        steer_interrupted: false,
     };
 
     let (mut summarizer, mut summary_rx) = ThinkingSummarizer::spawn(
@@ -731,6 +734,14 @@ async fn drive_agent_with_process(
                 let has_user_text = round_content_non_empty || produced_text_block;
                 if stop_turn_only && has_user_text && !has_unsettled_call {
                     outcome.status = NodeStatus::Complete;
+                    break;
+                }
+
+                // 「待发送」让位点：只在工具结果全部落进 protocol_messages 之后停步，
+                // 既不切断工具协议对，也避开 MAX_TOOL_ROUNDS 误报 Error。
+                if state.generation.is_steer_requested(request_id) {
+                    outcome.status = NodeStatus::Interrupted;
+                    outcome.steer_interrupted = true;
                     break;
                 }
 
@@ -1778,6 +1789,7 @@ fn build_generation_meta(
     status: NodeStatus,
     failure: Option<&str>,
     final_content: &str,
+    steered: bool,
 ) -> serde_json::Value {
     let mut meta = serde_json::Map::new();
     match status {
@@ -1788,6 +1800,9 @@ fn build_generation_meta(
             meta.insert("interrupted".into(), json!(true));
         }
         _ => {}
+    }
+    if steered {
+        meta.insert("steered".into(), json!(true));
     }
     meta.insert("final_content".into(), json!(final_content));
     meta.insert(
@@ -2537,6 +2552,65 @@ mod tests {
         assert_eq!(sink.types().last().map(String::as_str), Some("error"));
         assert_eq!(sink.count("done"), 0);
         assert_eq!(provider.remaining_steps(), 0);
+    }
+
+    #[tokio::test]
+    async fn steer_stops_after_step_boundary_with_clean_protocol_replay() {
+        let state = test_state();
+        enable_echo(&state);
+        allow_echo(&state);
+        let (conversation_id, node) = conversation_with_streaming_node_text(&state, "帮我跑个工具");
+        let provider = FakeProvider::new(vec![
+            tool_round("call_1", 0, Some("前半段")),
+            text_round("第二轮不应执行"),
+        ]);
+        let sink = RecordingSink::default();
+        let cancel = state
+            .generation
+            .register("req-1", &conversation_id)
+            .expect("注册失败");
+        assert!(state.generation.request_steer("req-1"));
+
+        run_agent(agent_run(
+            &state,
+            &provider,
+            &conversation_id,
+            "req-1",
+            node,
+            cancel.clone(),
+            &sink,
+        ))
+        .await
+        .expect("主循环应返回结果");
+
+        assert!(!cancel.is_cancelled(), "steer 不应触发取消令牌");
+        assert_eq!(provider.remaining_steps(), 1, "下一轮请求不应再发出");
+        assert_eq!(sink.count("done"), 1);
+        assert_eq!(sink.count("error"), 0);
+
+        let stored = load_assistant_node(&state, &conversation_id);
+        assert_eq!(stored.status, NodeStatus::Interrupted);
+        assert!(stored.error_message.is_none());
+        assert_eq!(stored.content, "前半段");
+        assert_eq!(stored.generation_meta["steered"], serde_json::json!(true));
+        assert_eq!(stored.generation_meta["final_content"], serde_json::json!(""));
+
+        let node_json = serde_json::to_value(&stored).expect("节点序列化失败");
+        assert_eq!(node_json["steered"], serde_json::json!(true));
+        assert!(node_json.get("generationMeta").is_none());
+
+        let path = with_conversation_repo(&state, &conversation_id, |repo| {
+            conversation_tree::load_context_path(repo, &conversation_id)
+        })
+        .expect("读取上下文路径失败");
+        let messages = crate::llm::prompt_builder::build_chat_messages(&path);
+        // system + user + assistant(tool_calls) + tool，末尾不能追加重复的 assistant 文本。
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1].role, ChatRole::User);
+        assert_eq!(messages[2].role, ChatRole::Assistant);
+        assert!(messages[2].tool_calls.is_some());
+        assert_eq!(messages[3].role, ChatRole::Tool);
+        assert_eq!(messages[3].tool_call_id.as_deref(), Some("call_1"));
     }
 
     #[tokio::test]

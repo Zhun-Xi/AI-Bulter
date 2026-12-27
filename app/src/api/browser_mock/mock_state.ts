@@ -1037,11 +1037,12 @@ export function refreshConversationSummary(record: MockConversationRecord): void
 /** mock 侧的生成任务登记：与后端 registry 一样按会话互斥。 */
 const active_generations = new Map<
   string,
-  { conversationId: string; isStopped: boolean }
+  { conversationId: string; isStopped: boolean; steerRequested: boolean }
 >();
 
 export interface MockGenerationHandle {
   isStopped: boolean;
+  steerRequested: boolean;
 }
 
 export function registerMockGeneration(
@@ -1056,7 +1057,11 @@ export function registerMockGeneration(
       throw createMockError("generationInProgress", "当前会话正在生成回复，无法执行该操作");
     }
   }
-  const task = { conversationId: conversation_id, isStopped: false };
+  const task = {
+    conversationId: conversation_id,
+    isStopped: false,
+    steerRequested: false,
+  };
   active_generations.set(request_id, task);
   return task;
 }
@@ -1071,6 +1076,15 @@ export function requestStopMockGeneration(request_id: string): boolean {
     return false;
   }
   task.isStopped = true;
+  return true;
+}
+
+export function requestSteerMockGeneration(request_id: string): boolean {
+  const task = active_generations.get(request_id);
+  if (!task) {
+    return false;
+  }
+  task.steerRequested = true;
   return true;
 }
 

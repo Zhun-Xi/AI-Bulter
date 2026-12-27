@@ -214,6 +214,8 @@ export interface ConversationNode {
   status: NodeStatus;
   /** 生成失败时的可读错误原因；其余状态为 null。 */
   errorMessage: string | null;
+  /** 是否因「待发送」队列在 step 边界让位而中断（区别于用户手动停止）。 */
+  steered?: boolean;
   origin: NodeOrigin;
   copiedFromNodeId: string | null;
   toolCalls: ToolCallView[];
@@ -457,6 +459,8 @@ export type ChatStreamEvent =
       conversationId: string;
       userNodeId: string;
       assistantNodeId: string;
+      /** 本批插入的全部用户节点 id（按顺序）；旧事件源缺省时回退为 [userNodeId]。 */
+      userNodeIds?: string[];
     }
   | { type: "delta"; text: string }
   | { type: "reasoningDelta"; text: string }

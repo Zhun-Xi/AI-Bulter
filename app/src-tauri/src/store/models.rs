@@ -455,12 +455,24 @@ pub struct ConversationNode {
     pub attachments: Vec<ConversationAttachment>,
     /// 生成失败时的可读错误，持久化后重启仍可展示（由 `generation_meta.error` 派生）。
     pub error_message: Option<String>,
-    /// 仅内部使用（记录失败原因等），不随 IPC 暴露给前端。
-    #[serde(skip)]
+    /// 内部生成元数据；IPC 只暴露 `steered` 布尔标记，不外泄完整 meta。
+    #[serde(
+        rename = "steered",
+        default,
+        skip_deserializing,
+        serialize_with = "serialize_steered_meta"
+    )]
     pub generation_meta: serde_json::Value,
     pub created_at: i64,
     pub updated_at: i64,
     pub seq: i64,
+}
+
+fn serialize_steered_meta<S: serde::Serializer>(
+    value: &serde_json::Value,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(value.get("steered").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

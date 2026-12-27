@@ -173,6 +173,13 @@ export interface ChatComposerProps {
   on_manage_configs: () => void;
   /** 发送时所在会话 id；首页新会话为 null（首条消息创建会话后由目标节点认领）。 */
   conversation_id?: string | null;
+  /** 生成中允许把草稿加入「待发送」队列（step 结束后让位插入）。 */
+  queue_enabled?: boolean;
+  /** 同步加入队列并返回队列项 id；用于入队飞行定位目标气泡。 */
+  on_queue_send?: (
+    content: string,
+    attachments: ConversationAttachment[],
+  ) => string | null;
   /** 受控草稿；不传时使用组件内部状态。 */
   draft_text?: string;
   on_draft_change?: (text: string) => void;
@@ -195,6 +202,8 @@ export function ChatComposer({
   on_selection_change,
   on_manage_configs,
   conversation_id = null,
+  queue_enabled = false,
+  on_queue_send,
   draft_text,
   on_draft_change,
 }: ChatComposerProps) {
@@ -216,6 +225,7 @@ export function ChatComposer({
   const configs_ref = useRef(configs);
   const selection_ref = useRef(selection);
   const is_generating_ref = useRef(is_generating);
+  const queue_enabled_ref = useRef(queue_enabled);
   const draft_counter_ref = useRef(1);
   const paste_image_counter_ref = useRef(0);
   const last_editor_text_ref = useRef("");
@@ -237,6 +247,7 @@ export function ChatComposer({
   configs_ref.current = configs;
   selection_ref.current = selection;
   is_generating_ref.current = is_generating;
+  queue_enabled_ref.current = queue_enabled;
 
   /**
    * 桌面与移动端统一采用单行胶囊 ↔ 两行输入态切换：
@@ -261,10 +272,16 @@ export function ChatComposer({
   const has_model_config = configs.length > 0;
   const needs_model_config =
     !has_model_config && (Boolean(trimmed) || attachments.length > 0);
+  const is_queue_mode = queue_enabled && is_generating && Boolean(on_queue_send);
+  const can_queue =
+    (Boolean(trimmed) || ready_drafts.length > 0) &&
+    !is_extracting &&
+    !needs_model_config;
   const can_send =
     (Boolean(trimmed) || ready_drafts.length > 0) &&
     !is_extracting &&
-    !is_generating;
+    (!is_generating || is_queue_mode);
+  const attachments_blocked = is_extracting || (is_generating && !queue_enabled);
   // 根容器始终给出明确高度，展开/收起、附件增减与多行输入都通过 height 过渡平滑改变胶囊高度。
   const composer_height = is_composer_expanded
     ? COMPOSER_COLLAPSED_HEIGHT + STACKED_ROW_GAP + editor_layer_height
@@ -415,7 +432,7 @@ export function ChatComposer({
   }
 
   async function handlePick(source: AttachmentSource): Promise<void> {
-    if (is_picking_ref.current || is_extracting || is_generating) {
+    if (is_picking_ref.current || is_extracting || attachments_blocked) {
       return;
     }
     is_picking_ref.current = true;
@@ -588,7 +605,7 @@ export function ChatComposer({
     if (files.length === 0) {
       return false;
     }
-    if (is_generating_ref.current) {
+    if (is_generating_ref.current && !queue_enabled_ref.current) {
       pushToast("生成中无法添加附件", "info");
       return true;
     }
@@ -606,7 +623,7 @@ export function ChatComposer({
     if (files.length === 0) {
       return;
     }
-    if (is_generating_ref.current) {
+    if (is_generating_ref.current && !queue_enabled_ref.current) {
       pushToast("生成中无法添加附件", "info");
       return;
     }
@@ -620,7 +637,7 @@ export function ChatComposer({
     if (paths.length === 0) {
       return;
     }
-    if (is_generating_ref.current) {
+    if (is_generating_ref.current && !queue_enabled_ref.current) {
       pushToast("生成中无法添加附件", "info");
       return;
     }
@@ -908,7 +925,7 @@ export function ChatComposer({
   }
 
   async function handleSend(): Promise<void> {
-    if (!can_send || is_submitting_ref.current) {
+    if (!can_send) {
       return;
     }
     const editor_document =
@@ -919,6 +936,42 @@ export function ChatComposer({
     }
     const submitted = ready_drafts;
     const payload = submitted.map(to_payload);
+    if (is_queue_mode && on_queue_send) {
+      // 入队会立即触发队列渲染与平滑滚动：先量好飞行起点、同步入队拿到 item id，再清空草稿并启动 pending 飞行。
+      // 队列分支是同步入队，不能受上一轮 sendMessage Promise 尚未返回（is_submitting_ref）阻塞。
+      const source = capture_flight_source();
+      const queue_item_id = on_queue_send(content, payload);
+      if (!queue_item_id) {
+        return;
+      }
+      last_editor_text_ref.current = "";
+      updateDraft("");
+      editor_ref.current?.reset_document(empty_editor_document(), false);
+      set_draft_attachments([]);
+      editor_ref.current?.focus_end();
+      if (!needs_model_config) {
+        start_message_flight({
+          conversation_id,
+          content,
+          attachments: payload.map((attachment, index) => ({
+            name: attachment.name,
+            kind: flight_attachment_kind(attachment),
+            image_count: attachment.images?.length ?? 0,
+            preview_url: preview_url_of_draft(submitted[index]),
+          })),
+          source,
+          baseline_ids: [],
+          variant: "pending",
+          target_pending_id: queue_item_id,
+        });
+      } else {
+        cancel_message_flight();
+      }
+      return;
+    }
+    if (is_submitting_ref.current) {
+      return;
+    }
     const flight_id = needs_model_config
       ? null
       : start_message_flight({
@@ -999,13 +1052,15 @@ export function ChatComposer({
             type="button"
             aria-label="添加附件"
             title={
-              is_generating
-                ? "生成中无法添加附件"
+              attachments_blocked
+                ? "正在解析附件或生成中无法添加附件"
                 : is_picking
                   ? "正在打开文件选择…"
-                  : "添加附件"
+                  : is_generating
+                    ? "添加附件到待发送消息"
+                    : "添加附件"
             }
-            disabled={is_extracting || is_generating}
+            disabled={attachments_blocked}
             onPointerDown={plus_light.on_pointer_down}
             onClick={(event) => {
               if (event.detail === 0) {
@@ -1017,7 +1072,7 @@ export function ChatComposer({
               "relative inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-[var(--color-tab-pill-bg)] text-fg",
               "transition-colors hover:bg-fg/10 active:bg-fg/15",
               is_stacked ? "col-start-1 row-start-2 z-20" : "z-10",
-              (is_extracting || is_generating) && "cursor-not-allowed opacity-50",
+              attachments_blocked && "cursor-not-allowed opacity-50",
             )}
           >
             {is_extracting || is_picking ? (
@@ -1120,7 +1175,13 @@ export function ChatComposer({
 
             <ComposerEditor
               ref={editor_ref}
-              placeholder={active_flight ? "" : "发送消息…"}
+              placeholder={
+                active_flight
+                  ? ""
+                  : is_queue_mode
+                    ? "添加后续消息…"
+                    : "发送消息…"
+              }
               aria_label="消息内容"
               on_change={handleEditorChange}
               on_send={() => void handleSend()}
@@ -1128,7 +1189,86 @@ export function ChatComposer({
             />
           </div>
 
-          {is_generating ? (
+          {is_queue_mode && !needs_model_config ? (
+            <>
+              <div
+                aria-hidden="true"
+                data-queue-hint=""
+                className={cn(
+                  "pointer-events-none hidden items-center gap-2 whitespace-nowrap select-none min-[460px]:flex",
+                  "transition-[opacity,transform] duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none",
+                  is_stacked ? "absolute right-[60px] bottom-1.5 z-20 h-11" : "mr-2",
+                )}
+                style={{
+                  opacity: can_queue ? 1 : 0,
+                  transform: can_queue
+                    ? "translate3d(0, 0, 0)"
+                    : "translate3d(4px, 0, 0)",
+                }}
+              >
+                <span className="text-[12px] text-muted">加入队列</span>
+                <kbd className="rounded-md bg-[var(--color-hover)] px-1.5 py-1 font-sans text-[11px] leading-none text-fg-soft">
+                  Ctrl ↵
+                </kbd>
+              </div>
+              <div
+                className={cn(
+                  "relative size-11 shrink-0",
+                  is_stacked ? "col-start-3 row-start-2 z-20" : "z-10",
+                )}
+              >
+                <button
+                  type="button"
+                  aria-label="停止生成"
+                  title="停止生成并清空待发送队列，已生成内容会保留"
+                  aria-hidden={can_queue}
+                  tabIndex={can_queue ? -1 : 0}
+                  onClick={on_stop}
+                  style={{
+                    opacity: can_queue ? 0 : 1,
+                    transform: can_queue ? "scale(0.86)" : "scale(1)",
+                    pointerEvents: can_queue ? "none" : "auto",
+                  }}
+                  className="absolute inset-0 inline-flex items-center justify-center rounded-full bg-white/75 text-fg shadow-[inset_0_0_0_0.5px_rgba(27,29,34,0.10)] transition-[opacity,transform,background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-white/90 motion-reduce:transition-none"
+                >
+                  <Square size={13} fill="currentColor" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="加入队列"
+                  title={
+                    can_queue
+                      ? "加入队列（Enter 或 Ctrl+Enter），本轮 step 结束后插入"
+                      : "请输入消息或添加附件后再加入队列"
+                  }
+                  disabled={!can_queue}
+                  aria-hidden={!can_queue}
+                  tabIndex={can_queue ? 0 : -1}
+                  onPointerDown={send_light.on_pointer_down}
+                  onClick={(event) => {
+                    if (event.detail === 0) {
+                      send_light.pulse_from_keyboard_click(event.currentTarget);
+                    }
+                    void handleSend();
+                  }}
+                  style={{
+                    opacity: can_queue ? 1 : 0,
+                    transform: can_queue ? "scale(1)" : "scale(0.86)",
+                    pointerEvents: can_queue ? "auto" : "none",
+                  }}
+                  className={cn(
+                    "absolute inset-0 inline-flex items-center justify-center rounded-full",
+                    "transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
+                    can_queue
+                      ? "bg-bubble-user text-bubble-user-fg shadow-[0_1px_3px_rgba(16,24,40,0.22),0_0_0_0.5px_rgba(255,255,255,0.28)]"
+                      : "bg-[var(--color-tab-pill-bg)] text-fg/45",
+                  )}
+                >
+                  <ArrowUp size={17} strokeWidth={2.2} />
+                </button>
+              </div>
+            </>
+          ) : is_generating ? (
             <button
               type="button"
               aria-label="停止生成"
@@ -1185,7 +1325,7 @@ export function ChatComposer({
         open={is_sheet_open}
         on_open_change={setSheetOpen}
         on_pick={(source) => void handlePick(source)}
-        disabled={is_extracting || is_generating}
+        disabled={attachments_blocked}
       />
 
       <AttachmentFullscreenPreview preview={preview} on_close={() => setPreview(null)} />

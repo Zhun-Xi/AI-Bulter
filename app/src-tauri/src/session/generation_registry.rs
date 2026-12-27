@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio_util::sync::CancellationToken;
 
@@ -18,6 +19,7 @@ pub struct GenerationRegistry {
 struct GenerationTask {
     cancel: CancellationToken,
     conversation_id: String,
+    steer_after_step: AtomicBool,
 }
 
 impl Default for GenerationRegistry {
@@ -60,6 +62,7 @@ impl GenerationRegistry {
             GenerationTask {
                 cancel: cancel.clone(),
                 conversation_id: conversation_id.to_string(),
+                steer_after_step: AtomicBool::new(false),
             },
         );
         Ok(cancel)
@@ -76,6 +79,33 @@ impl GenerationRegistry {
             },
             Err(_) => false,
         }
+    }
+
+    /// 请求在当前 step 完成（全部工具结果补齐）后让位给后续用户消息。
+    /// 与 `request_stop` 的区别是不碰取消令牌，也不取消待审批项。
+    pub fn request_steer(&self, request_id: &str) -> bool {
+        match self.tasks.lock() {
+            Ok(tasks) => match tasks.get(request_id) {
+                Some(task) => {
+                    task.steer_after_step.store(true, Ordering::Release);
+                    true
+                }
+                None => false,
+            },
+            Err(_) => false,
+        }
+    }
+
+    pub fn is_steer_requested(&self, request_id: &str) -> bool {
+        self.tasks
+            .lock()
+            .ok()
+            .and_then(|tasks| {
+                tasks
+                    .get(request_id)
+                    .map(|task| task.steer_after_step.load(Ordering::Acquire))
+            })
+            .unwrap_or(false)
     }
 
     pub fn remove(&self, request_id: &str) {
@@ -153,6 +183,27 @@ mod tests {
         assert!(!registry.is_conversation_running("conv-1"));
         assert!(registry.list_active_generations().is_empty());
         assert!(registry.register("req-1", "conv-1").is_ok());
+    }
+
+    #[test]
+    fn steer_flag_does_not_cancel_token_or_other_tasks() {
+        let registry = GenerationRegistry::new();
+        let cancel_a = registry.register("req-a", "conv-a").expect("注册失败");
+        let cancel_b = registry.register("req-b", "conv-b").expect("注册失败");
+
+        assert!(!registry.is_steer_requested("req-a"));
+        assert!(!registry.request_steer("missing"));
+        assert!(registry.request_steer("req-a"));
+        assert!(registry.is_steer_requested("req-a"));
+        assert!(!registry.is_steer_requested("req-b"));
+        assert!(!cancel_a.is_cancelled());
+        assert!(!cancel_b.is_cancelled());
+        assert!(registry.request_steer("req-b"));
+        assert!(registry.is_steer_requested("req-b"));
+
+        registry.remove("req-a");
+        assert!(!registry.is_steer_requested("req-a"));
+        assert!(registry.is_steer_requested("req-b"));
     }
 
     #[test]

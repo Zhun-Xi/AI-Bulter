@@ -75,6 +75,7 @@ export function ChatPage() {
   const loadConversation = useChatStore((state) => state.loadConversation);
   const clearConversation = useChatStore((state) => state.clear);
   const sendMessage = useChatStore((state) => state.sendMessage);
+  const enqueueMessage = useChatStore((state) => state.enqueueMessage);
   const stopGeneration = useChatStore((state) => state.stopGeneration);
   const syncActiveGenerations = useChatStore((state) => state.syncActiveGenerations);
   const refreshProcessSettings = useChatStore((state) => state.refreshProcessSettings);
@@ -369,6 +370,20 @@ export function ChatPage() {
     });
   }
 
+  function handleQueueSend(
+    content: string,
+    attachments: ConversationAttachment[],
+  ): string | null {
+    const selection = resolveSendSelection();
+    return enqueueMessage(content, {
+      modelConfigId: selection.config_id,
+      model: selection.model,
+      reasoningEffort: selection.reasoning_effort,
+      attachments,
+      conversationId: chat_conversation_id,
+    });
+  }
+
   /** 新建会话：回到主动服务首页并清掉临时模式（显式新建，不受话题防抖复用影响）。 */
   function handleNewSession(): void {
     resetDraftMode();
@@ -591,7 +606,12 @@ export function ChatPage() {
           >
             <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-3">
               <div className="pointer-events-auto">
-                <ChatComposer {...composer_binding} on_send={handleSend} />
+                <ChatComposer
+                  {...composer_binding}
+                  on_send={handleSend}
+                  queue_enabled={Boolean(conversationId)}
+                  on_queue_send={handleQueueSend}
+                />
               </div>
             </div>
           </div>

@@ -26,6 +26,8 @@ pub enum ChatStreamEvent {
         conversation_id: String,
         user_node_id: String,
         assistant_node_id: String,
+        /// 本次批量插入的全部用户节点 id（按顺序），首项等于 `user_node_id`。
+        user_node_ids: Vec<String>,
     },
     Delta {
         text: String,
@@ -124,6 +126,7 @@ mod tests {
             conversation_id: "c1".into(),
             user_node_id: "u1".into(),
             assistant_node_id: "a1".into(),
+            user_node_ids: vec!["u1".into(), "u2".into()],
         })
         .unwrap();
         assert_eq!(started["type"], "started");
@@ -131,6 +134,7 @@ mod tests {
         assert_eq!(started["conversationId"], "c1");
         assert_eq!(started["userNodeId"], "u1");
         assert_eq!(started["assistantNodeId"], "a1");
+        assert_eq!(started["userNodeIds"], serde_json::json!(["u1", "u2"]));
 
         let done = serde_json::to_value(ChatStreamEvent::Done {
             status: NodeStatus::Interrupted,
