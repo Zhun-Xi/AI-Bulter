@@ -1,21 +1,19 @@
 import { useState } from "react";
+import { Archive, ArchiveRestore, FileText, Pencil, Trash2 } from "lucide-react";
 import type { MemoryCategory, MemoryRecord } from "@/types/domain";
 import type { CreateMemoryResult } from "@/api/memory_api";
 import { cn } from "@/shared/lib/cn";
+import { formatDateTime, formatMonthDay } from "@/shared/lib/format_datetime";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
-import { Button } from "@/ui/primitives/button";
+import { Badge } from "@/ui/primitives/badge";
+import { Button, IconButton } from "@/ui/primitives/button";
 import { Field, TextArea } from "@/ui/primitives/input";
 import { SelectDropdown } from "@/ui/primitives/select";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-} from "@/ui/primitives/dialog";
-import { CATEGORY_LABELS } from "./memory_filters";
+import { Sheet } from "@/ui/primitives/sheet";
+import { CATEGORY_LABELS, SOURCE_LABELS } from "./memory_filters";
 
 const CONTENT_MAX_CHARS = 2000;
+const DAY_MS = 86_400_000;
 
 export interface MemoryEditorDialogProps {
   /** 编辑模式传既有记录；新建模式不传。 */
@@ -32,7 +30,7 @@ export interface MemoryEditorDialogProps {
   on_open_existing: (memory_id: string) => void;
 }
 
-/** 新建 / 编辑记忆：内容 + 分类；新建时处理「已存在相同内容」的分支。 */
+/** 新建 / 编辑记忆（Sheet）：内容 + 分类；新建时处理「已存在相同内容」的分支。 */
 export function MemoryEditorDialog({
   initial,
   on_close,
@@ -89,75 +87,74 @@ export function MemoryEditorDialog({
   }
 
   return (
-    <Dialog
+    <Sheet
       open
       onOpenChange={(open) => {
-        // 保存过程中关掉会丢状态，拦住。
         if (!open && !is_saving) {
           on_close();
         }
       }}
+      close_on_mask_click={!is_saving}
+      title={is_edit ? "编辑记忆" : "新建记忆"}
+      desktop_width_class="max-w-[500px]"
     >
-      <DialogContent size="md">
-        <DialogHeader
-          title={is_edit ? "编辑记忆" : "新建记忆"}
-          description={
-            is_edit
-              ? "修改内容或分类后保存，变更历史会记录本次更新。"
-              : "手动创建的记忆不会保存原始依据（用户提示词）。"
-          }
-        />
-        <DialogBody>
-          {duplicate ? (
-            <div role="status" className="flex flex-col gap-2 rounded-control bg-hover px-3 py-3">
-              <p className="text-[14px] font-medium text-fg">
-                {duplicate.restored ? "相同内容原本已归档，已恢复为活跃" : "已存在相同内容"}
-              </p>
-              <p className="text-[13px] leading-relaxed text-fg-soft">
-                内容与既有记忆完全一致，本次<strong>没有新建记录</strong>。
-              </p>
-              <p className="text-[12.5px] leading-relaxed text-muted">
-                分类仍为「{CATEGORY_LABELS[duplicate.memory.category]}」，你选择的「
-                {CATEGORY_LABELS[category]}」
-                {duplicate.categoryApplied
-                  ? "与之相同。"
-                  : "未生效——为避免覆盖已有归类，需要打开原记录后手动修改。"}
-              </p>
-            </div>
-          ) : (
-            <>
-              <Field
-                label="内容"
-                error={error}
-                hint={`${content_length}/${CONTENT_MAX_CHARS}`}
-              >
-                <TextArea
-                  value={content}
-                  rows={6}
-                  autoFocus={!is_narrow}
-                  aria-label="记忆内容"
-                  placeholder="例如：我每周三晚上打羽毛球"
-                  onChange={(event) => handleContentChange(event.target.value)}
-                />
-              </Field>
-              <Field label="分类">
-                <SelectDropdown
-                  aria_label="记忆分类"
-                  value={category}
-                  options={(Object.keys(CATEGORY_LABELS) as MemoryCategory[]).map((value) => ({
-                    value,
-                    label: CATEGORY_LABELS[value],
-                  }))}
-                  onChange={(value) => setCategory(value as MemoryCategory)}
-                />
-              </Field>
-              {is_over_limit ? (
-                <p className="text-[12px] text-danger">已截断到 {CONTENT_MAX_CHARS} 字符上限</p>
-              ) : null}
-            </>
-          )}
-        </DialogBody>
-        <DialogFooter>
+      <div className="flex flex-col gap-4 px-5 pb-5 pt-1">
+        <p className="text-[12.5px] leading-relaxed text-muted">
+          {is_edit
+            ? "修改内容或分类后保存，变更历史会记录本次更新。"
+            : "手动创建的记忆不会保存原始依据（用户提示词）。"}
+        </p>
+
+        {duplicate ? (
+          <div role="status" className="flex flex-col gap-2 rounded-control bg-fg/[0.045] px-3.5 py-3">
+            <p className="text-[14px] font-medium text-fg">
+              {duplicate.restored ? "相同内容原本已归档，已恢复为活跃" : "已存在相同内容"}
+            </p>
+            <p className="text-[13px] leading-relaxed text-fg-soft">
+              内容与既有记忆完全一致，本次<strong>没有新建记录</strong>。
+            </p>
+            <p className="text-[12.5px] leading-relaxed text-muted">
+              分类仍为「{CATEGORY_LABELS[duplicate.memory.category]}」，你选择的「
+              {CATEGORY_LABELS[category]}」
+              {duplicate.categoryApplied
+                ? "与之相同。"
+                : "未生效——为避免覆盖已有归类，需要打开原记录后手动修改。"}
+            </p>
+          </div>
+        ) : (
+          <>
+            <Field
+              label="内容"
+              error={error}
+              hint={`${content_length}/${CONTENT_MAX_CHARS}`}
+            >
+              <TextArea
+                value={content}
+                rows={6}
+                autoFocus={!is_narrow}
+                aria-label="记忆内容"
+                placeholder="例如：我每周三晚上打羽毛球"
+                onChange={(event) => handleContentChange(event.target.value)}
+              />
+            </Field>
+            <Field label="分类">
+              <SelectDropdown
+                aria_label="记忆分类"
+                value={category}
+                options={(Object.keys(CATEGORY_LABELS) as MemoryCategory[]).map((value) => ({
+                  value,
+                  label: CATEGORY_LABELS[value],
+                }))}
+                onChange={(value) => setCategory(value as MemoryCategory)}
+              />
+            </Field>
+            {is_over_limit ? (
+              <p className="text-[12px] text-danger">已截断到 {CONTENT_MAX_CHARS} 字符上限</p>
+            ) : null}
+          </>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-1">
           {duplicate ? (
             <>
               <Button variant="ghost" onClick={on_close}>
@@ -175,7 +172,7 @@ export function MemoryEditorDialog({
             </>
           ) : (
             <>
-              <Button variant="ghost" onClick={on_close}>
+              <Button variant="ghost" disabled={is_saving} onClick={on_close}>
                 取消
               </Button>
               <Button
@@ -187,51 +184,148 @@ export function MemoryEditorDialog({
               </Button>
             </>
           )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </div>
+      </div>
+    </Sheet>
   );
 }
 
-/** 记忆列表里的一行。 */
+export interface MemoryRowProps {
+  memory: MemoryRecord;
+  on_open: () => void;
+  on_edit?: () => void;
+  on_toggle_status?: () => void;
+  on_delete?: () => void;
+  is_status_saving?: boolean;
+}
+
+/**
+ * 记忆列表行：
+ * - 正文优先，常态隐藏「活跃」冗余标签，仅对「归档」态打灰标并柔化正文色；
+ * - 右侧显示相对更新时间，桌面端 hover / focus-within 时平滑浮现快捷操作。
+ */
 export function MemoryRow({
   memory,
   on_open,
-}: {
-  memory: MemoryRecord;
-  on_open: () => void;
-}) {
+  on_edit,
+  on_toggle_status,
+  on_delete,
+  is_status_saving = false,
+}: MemoryRowProps) {
+  const is_archived = memory.status === "archived";
+  const has_quick_actions = Boolean(on_edit || on_toggle_status || on_delete);
+
   return (
-    <button
-      type="button"
-      onClick={on_open}
+    <div
       className={cn(
-        "flex w-full touch:min-h-12 flex-col gap-1 px-4 py-3 text-left",
+        "group relative flex w-full items-start gap-3 px-4 py-3.5",
         "transition-colors duration-[var(--duration-instant)] hover:bg-hover",
       )}
     >
-      <span className="line-clamp-2 whitespace-pre-wrap break-words text-[14.5px] leading-relaxed text-fg">
-        {memory.content}
-      </span>
-      <span className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
+      <button
+        type="button"
+        onClick={on_open}
+        className="flex min-w-0 flex-1 flex-col gap-1.5 rounded-[6px] text-left touch:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
         <span
           className={cn(
-            "rounded-pill px-2 py-0.5",
-            memory.status === "active"
-              ? "bg-accent-soft text-accent"
-              : "bg-hover text-fg-soft",
+            "line-clamp-2 whitespace-pre-wrap break-words text-[14.5px] leading-relaxed",
+            is_archived ? "text-fg-soft" : "text-fg",
           )}
         >
-          {memory.status === "active" ? "活跃" : "归档"}
+          {memory.content}
         </span>
-        <span className="rounded-pill bg-hover px-2 py-0.5">
-          {CATEGORY_LABELS[memory.category]}
+
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
+          {is_archived ? <Badge tone="neutral">已归档</Badge> : null}
+          <Badge tone="neutral">{CATEGORY_LABELS[memory.category]}</Badge>
+          <span>{SOURCE_LABELS[memory.source]}</span>
+          {memory.evidence.length > 0 ? (
+            <span className="inline-flex items-center gap-1 text-accent">
+              <FileText size={11} aria-hidden="true" />
+              <span className="tabular-nums">原始依据 {memory.evidence.length}</span>
+            </span>
+          ) : null}
         </span>
-        <span>{memory.source === "manual" ? "手动" : memory.source === "dialog" ? "对话" : memory.source === "document" ? "文档" : "AI"}</span>
-        {memory.evidence.length > 0 ? (
-          <span className="text-accent">原始依据 {memory.evidence.length}</span>
+      </button>
+
+      {/* 右侧时间与桌面悬停快捷操作 */}
+      <div className="relative flex shrink-0 items-center justify-end self-start pt-0.5">
+        <time
+          dateTime={new Date(memory.updatedAt).toISOString()}
+          title={`更新于 ${formatDateTime(memory.updatedAt)}`}
+          className={cn(
+            "tabular-nums text-[12px] text-muted transition-opacity duration-[var(--duration-instant)]",
+            has_quick_actions && "fine:group-hover:opacity-0 fine:group-focus-within:opacity-0",
+          )}
+        >
+          {formatRelativeMemoryTime(memory.updatedAt)}
+        </time>
+
+        {has_quick_actions ? (
+          <div
+            className={cn(
+              "pointer-events-none absolute right-0 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 opacity-0",
+              "transition-opacity duration-[var(--duration-instant)]",
+              "fine:flex fine:group-hover:pointer-events-auto fine:group-hover:opacity-100 fine:group-focus-within:pointer-events-auto fine:group-focus-within:opacity-100",
+            )}
+          >
+            {on_edit ? (
+              <IconButton label="编辑" size="xs" onClick={on_edit}>
+                <Pencil size={13} />
+              </IconButton>
+            ) : null}
+            {on_toggle_status ? (
+              <IconButton
+                label={is_archived ? "恢复为活跃" : "归档"}
+                size="xs"
+                disabled={is_status_saving}
+                onClick={on_toggle_status}
+              >
+                {is_archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+              </IconButton>
+            ) : null}
+            {on_delete ? (
+              <IconButton
+                label="删除"
+                size="xs"
+                className="text-fg-soft hover:bg-danger-soft hover:text-danger"
+                onClick={on_delete}
+              >
+                <Trash2 size={13} />
+              </IconButton>
+            ) : null}
+          </div>
         ) : null}
-      </span>
-    </button>
+      </div>
+    </div>
   );
+}
+
+function formatRelativeMemoryTime(timestamp: number): string {
+  const now = new Date();
+  const today_start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diff_ms = now.getTime() - timestamp;
+
+  if (diff_ms < 60_000) {
+    return "刚刚";
+  }
+  if (diff_ms < 3_600_000) {
+    return `${Math.max(1, Math.floor(diff_ms / 60_000))} 分钟前`;
+  }
+  if (timestamp >= today_start) {
+    return `${Math.max(1, Math.floor(diff_ms / 3_600_000))} 小时前`;
+  }
+  if (timestamp >= today_start - DAY_MS) {
+    return "昨天";
+  }
+  if (timestamp >= today_start - 6 * DAY_MS) {
+    const days = Math.max(2, Math.floor((today_start - timestamp) / DAY_MS) + 1);
+    return `${days} 天前`;
+  }
+  const date = new Date(timestamp);
+  if (date.getFullYear() === now.getFullYear()) {
+    return formatMonthDay(timestamp);
+  }
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }

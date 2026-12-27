@@ -1,6 +1,7 @@
 import {
   Brain,
   Calendar,
+  Clock,
   Database,
   FilePenLine,
   LayoutGrid,
@@ -27,6 +28,7 @@ const CUSTOM_ICON_MAP: Record<string, LucideIcon> = {
   "message-circle": MessageCircle,
   bubble: MessageCircle,
   calendar: Calendar,
+  clock: Clock,
   search: Search,
   database: Database,
   sparkles: Sparkles,

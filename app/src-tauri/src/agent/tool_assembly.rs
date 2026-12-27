@@ -171,12 +171,13 @@ mod tests {
     async fn default_registry_has_memory_schedule_and_ui_but_not_echo() {
         let state = test_state();
         let registry = build_tool_registry(&state).await;
-        // 记忆 6 + 日程 6 + UI 2 可见；echo 默认停用；tool_search 注册但无按需工具时隐藏。
-        assert_eq!(registry.visible().len(), 14);
-        assert_eq!(registry.len(), 15);
+        // 记忆 6 + 日程 6 + UI 2 + 时间 1 可见；echo 默认停用；tool_search 注册但无按需工具时隐藏。
+        assert_eq!(registry.visible().len(), 15);
+        assert_eq!(registry.len(), 16);
         assert!(registry.resolve("builtin-memory__search_memory").is_some());
         assert!(registry.resolve("builtin-schedule__add_schedule").is_some());
         assert!(registry.resolve("builtin-ui__send_message_to_user").is_some());
+        assert!(registry.resolve("builtin-time__get_current_time").is_some());
         assert!(registry.resolve("builtin-echo__echo").is_none());
         assert!(
             registry

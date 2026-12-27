@@ -101,7 +101,7 @@ async fn toggling_builtin_plugins_changes_views_immediately_and_bumps_revision()
 
     // 工具注册表由远端工具层每轮重新组装，停用后对应内置工具不再出现。
     let registry = crate::agent::tool_assembly::build_tool_registry(&state).await;
-    assert_eq!(registry.all_definitions().len(), 9);
+    assert_eq!(registry.all_definitions().len(), 10);
     assert!(registry
         .resolve("builtin-schedule__search_schedules")
         .is_none());
@@ -285,7 +285,7 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
         .expect("列表失败");
     assert_eq!(views.len(), 5);
     let registry = crate::agent::tool_assembly::build_tool_registry(&state).await;
-    assert_eq!(registry.all_definitions().len(), 15);
+    assert_eq!(registry.all_definitions().len(), 16);
     assert!(registry
         .all_definitions()
         .iter()

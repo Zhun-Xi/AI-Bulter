@@ -31,6 +31,9 @@ pub fn classify_tool_behavior(definition: &ToolDefinition) -> (BehaviorType, Opt
         ToolOrigin::Builtin(BuiltinProvider::Schedule) => {
             (BehaviorType::ReadWrite, Some("calendar".to_string()))
         }
+        ToolOrigin::Builtin(BuiltinProvider::Time) => {
+            (BehaviorType::OtherTool, Some("clock".to_string()))
+        }
         ToolOrigin::Builtin(BuiltinProvider::ToolSearch) => {
             (BehaviorType::Connector, Some("search".to_string()))
         }
@@ -69,6 +72,7 @@ pub fn fallback_tool_intent(definition: Option<&ToolDefinition>, tool_name: &str
         "set_schedule_status" => "正在更新待办完成状态".to_string(),
         "delete_schedule" => "正在准备删除日程".to_string(),
         "echo" => "正在执行回显测试工具".to_string(),
+        "get_current_time" => "正在查询当前时间".to_string(),
         "tool_search" => "正在检索可用的工具".to_string(),
         other if !other.trim().is_empty() => format!("正在使用工具 {}", other.replace('_', " ")),
         _ => "正在调用工具".to_string(),
@@ -110,6 +114,21 @@ mod tests {
             .expect("应存在");
         assert_eq!(classify_tool_behavior(schedule).0, BehaviorType::ReadWrite);
         assert_eq!(classify_tool_behavior(schedule).1.as_deref(), Some("calendar"));
+    }
+
+    #[test]
+    fn time_tool_maps_to_clock_icon() {
+        let registry = ToolRegistry::new(builtin::time::tool_definitions());
+        let time = registry
+            .resolve("builtin-time__get_current_time")
+            .expect("应存在");
+        let (behavior, icon) = classify_tool_behavior(time);
+        assert_eq!(behavior, BehaviorType::OtherTool);
+        assert_eq!(icon.as_deref(), Some("clock"));
+        assert_eq!(
+            fallback_tool_intent(Some(time), "get_current_time"),
+            "正在查询当前时间"
+        );
     }
 
     #[test]

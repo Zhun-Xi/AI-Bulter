@@ -30,12 +30,13 @@ import {
   ChatColumnWidthProvider,
   type ChatColumnWidthStore,
 } from "@/features/chat/animated_bubble";
-import { useChatStore } from "@/stores/chat_store";
+import { useChatStore, type QueuedChatMessage } from "@/stores/chat_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
 import { useAppStore, readErrorMessage } from "@/stores/app_store";
 import { resolveNewSessionModelSelection } from "@/shared/lib/new_session_model_preference";
 import { TOPIC_CONTINUITY_GAP_MS } from "@/shared/lib/topic_continuity";
+import { PendingQueueList } from "@/features/chat/pending_queue_list";
 import {
   ProcessDrawer,
   type ProcessRoundArchive,
@@ -63,15 +64,17 @@ const EMPTY_MODEL_SELECTION: ChatModelSelection = {
   model: null,
   reasoning_effort: null,
 };
+const EMPTY_QUEUE: readonly QueuedChatMessage[] = [];
 
 /** 相邻用户 prompt 间隔达到 20 分钟即视为非连续对话，插入时间 + 话题分段标签。 */
 /** 分段标签自身高度估算（mt-3 + 两行 20px 文本 + mb-5），仅用于虚拟列表未测量前占位。 */
 const HISTORY_SEGMENT_LABEL_HEIGHT = 72;
 
-/** 未测量项的估算高度（含行间距 20px）。 */
+/** 未测量项的估算高度（含行间距）。 */
 function estimate_history_item_height(item: HistoryItemDescriptor): number {
   if (item.node.role === "user") {
-    return item.segment_label ? 96 + HISTORY_SEGMENT_LABEL_HEIGHT : 96;
+    const base = item.compact_bottom ? 52 : 96;
+    return item.segment_label ? base + HISTORY_SEGMENT_LABEL_HEIGHT : base;
   }
   return 196;
 }
@@ -180,6 +183,40 @@ export function HistoryPage() {
   const chat_is_generating = useChatStore((state) => state.is_generating);
   const chat_pending_approval = useChatStore((state) => state.pending_approval);
   const active_generation_ids = useChatStore((state) => state.active_generation_ids);
+  const queue_items = useChatStore((state) =>
+    bound_conversation_id
+      ? (state.queued_messages[bound_conversation_id] ?? EMPTY_QUEUE)
+      : EMPTY_QUEUE,
+  );
+  const hidden_promoted_mask = useChatStore((state) => {
+    if (!bound_conversation_id) {
+      return "";
+    }
+    const items = state.queued_messages[bound_conversation_id] ?? EMPTY_QUEUE;
+    if (items.length === 0) {
+      return "";
+    }
+    let mask = "";
+    for (const item of items) {
+      if (item.promoted_node_id && state.node_index[item.promoted_node_id]) {
+        mask += `${item.id},`;
+      }
+    }
+    return mask;
+  });
+  const visible_queue = useMemo(() => {
+    if (queue_items.length === 0 || !hidden_promoted_mask) {
+      return queue_items;
+    }
+    const hidden = new Set(hidden_promoted_mask.split(","));
+    return queue_items.filter((item) => !hidden.has(item.id));
+  }, [queue_items, hidden_promoted_mask]);
+  const queue_tail_fingerprint =
+    visible_queue.length === 0
+      ? ""
+      : `${visible_queue.length}:${visible_queue[visible_queue.length - 1].id}:${
+          visible_queue.every((item) => item.promoting) ? 1 : 0
+        }`;
 
   const configs = useModelConfigStore((state) => state.configs);
   const effective_config_id = useModelConfigStore((state) => state.effective_config_id);
@@ -607,6 +644,18 @@ export function HistoryPage() {
         ? `${date.getFullYear()}年${month}月${day}日`
         : `${month}月${day}日`;
     }
+    for (let i = 0; i + 1 < flat.length; i += 1) {
+      const current = flat[i];
+      const next = flat[i + 1];
+      if (
+        current.node.role === "user" &&
+        next.node.role === "user" &&
+        current.conversation_id === next.conversation_id &&
+        !next.segment_label
+      ) {
+        current.compact_bottom = true;
+      }
+    }
     return flat;
   }, [
     merged_rounds,
@@ -675,9 +724,11 @@ export function HistoryPage() {
     [navigate],
   );
 
+  const is_smooth_scrolling_ref = useRef(false);
   const scroll_bottom = useScrollToBottom({
     scroll_ref,
-    enabled: !is_loading_initial && !error && items.length > 0,
+    enabled: !is_loading_initial && !error && (items.length > 0 || visible_queue.length > 0),
+    is_suppressed_ref: is_smooth_scrolling_ref,
     on_reach_bottom: () => {
       useHistoryStore.getState().request_scroll_to_bottom();
     },
@@ -685,7 +736,7 @@ export function HistoryPage() {
 
   useEffect(() => {
     scroll_bottom.sync();
-  }, [items.length, scroll_to_bottom_nonce, scroll_bottom.sync]);
+  }, [items.length, visible_queue.length, scroll_to_bottom_nonce, scroll_bottom.sync]);
 
   const content_top_padding = "pt-[calc(16px+var(--page-header-offset))]";
   const content_bottom_padding =
@@ -723,7 +774,7 @@ export function HistoryPage() {
               }
             />
           </div>
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && visible_queue.length === 0 ? (
           <div
             className={`flex min-h-full flex-1 flex-col items-center justify-center px-3 ${content_top_padding} ${content_bottom_padding}`}
           >
@@ -737,6 +788,20 @@ export function HistoryPage() {
           <ChatColumnWidthProvider store={column_store}>
             <HistoryVirtualList
               items={items}
+              is_compact_bottom={(item) => Boolean(item.compact_bottom)}
+              footer={
+                visible_queue.length > 0 ? (
+                  <div className={items.length > 0 ? "-mt-2.5" : undefined}>
+                    <PendingQueueList
+                      items={visible_queue}
+                      conversation_id={bound_conversation_id}
+                    />
+                  </div>
+                ) : null
+              }
+              footer_fingerprint={queue_tail_fingerprint}
+              is_smooth_scrolling_ref={is_smooth_scrolling_ref}
+              on_smooth_scroll_change={scroll_bottom.sync}
               render_item={(item) => (
                 <HistoryRoundItem
                   node={item.node}

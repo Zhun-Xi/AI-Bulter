@@ -20,6 +20,7 @@ pub enum BuiltinProvider {
     Schedule,
     Ui,
     Echo,
+    Time,
     ToolSearch,
 }
 
@@ -47,6 +48,7 @@ impl BuiltinProvider {
         BuiltinProvider::Schedule,
         BuiltinProvider::Ui,
         BuiltinProvider::Echo,
+        BuiltinProvider::Time,
         BuiltinProvider::ToolSearch,
     ];
 
@@ -276,11 +278,16 @@ mod tests {
         assert_eq!(BuiltinProvider::Schedule.server_id(), "builtin-schedule");
         assert_eq!(BuiltinProvider::Ui.server_id(), "builtin-ui");
         assert_eq!(BuiltinProvider::Echo.server_id(), "builtin-echo");
+        assert_eq!(BuiltinProvider::Time.server_id(), "builtin-time");
         assert_eq!(BuiltinProvider::ToolSearch.server_id(), "builtin-tool_search");
         assert_eq!(BuiltinProvider::Memory.provider_str(), "memory");
         assert_eq!(
             BuiltinProvider::from_provider("memory"),
             Some(BuiltinProvider::Memory)
+        );
+        assert_eq!(
+            BuiltinProvider::from_provider("time"),
+            Some(BuiltinProvider::Time)
         );
         assert_eq!(BuiltinProvider::from_provider("nope"), None);
     }
@@ -291,6 +298,7 @@ mod tests {
         assert!(BuiltinProvider::Schedule.is_toggleable());
         assert!(BuiltinProvider::Echo.is_toggleable());
         assert!(!BuiltinProvider::Ui.is_toggleable());
+        assert!(!BuiltinProvider::Time.is_toggleable());
         assert!(!BuiltinProvider::ToolSearch.is_toggleable());
     }
 

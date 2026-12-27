@@ -12,6 +12,7 @@
 pub mod echo;
 pub mod memory;
 pub mod schedule;
+pub mod time;
 pub mod tool_search;
 pub mod ui;
 
@@ -105,6 +106,14 @@ pub const BUILTIN_CAPABILITIES: &[BuiltinCapability] = &[
         execute: echo::execute_tool,
     },
     BuiltinCapability {
+        provider: BuiltinProvider::Time,
+        provider_str: "time",
+        toggle_mode: ToggleMode::AlwaysOn,
+        tool_definitions: time::tool_definitions,
+        prompt_sections: time::prompt_sections,
+        execute: time::execute_tool,
+    },
+    BuiltinCapability {
         provider: BuiltinProvider::ToolSearch,
         provider_str: "tool_search",
         toggle_mode: ToggleMode::AlwaysOn,
@@ -141,12 +150,13 @@ mod tests {
             .iter()
             .map(|capability| capability.provider)
             .collect();
-        assert_eq!(providers.len(), 5);
+        assert_eq!(providers.len(), 6);
         for provider in [
             BuiltinProvider::Memory,
             BuiltinProvider::Schedule,
             BuiltinProvider::Ui,
             BuiltinProvider::Echo,
+            BuiltinProvider::Time,
             BuiltinProvider::ToolSearch,
         ] {
             assert_eq!(
@@ -178,6 +188,7 @@ mod tests {
             BuiltinProvider::Schedule,
             BuiltinProvider::Ui,
             BuiltinProvider::Echo,
+            BuiltinProvider::Time,
             BuiltinProvider::ToolSearch,
         ] {
             let capability = capability_of(provider);

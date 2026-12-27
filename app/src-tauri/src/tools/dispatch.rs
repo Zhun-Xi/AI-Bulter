@@ -250,6 +250,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn time_tool_executes_in_process() {
+        let state = test_state();
+        let mut registry = ToolRegistry::new(builtin::time::tool_definitions());
+        let context = DispatchContext {
+            state: &state,
+            memory_context: &memory_context(),
+        };
+        let definition = registry
+            .resolve("builtin-time__get_current_time")
+            .expect("应存在")
+            .clone();
+        let result = dispatch(&context, &mut registry, &definition, serde_json::json!({})).await;
+        assert!(result.ok, "{}", result.content);
+        let parsed: Value = serde_json::from_str(&result.content).expect("应为 JSON");
+        assert!(
+            parsed["datetime"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+        );
+        assert!(parsed["timestampMs"].as_i64().is_some());
+    }
+
+    #[tokio::test]
     async fn tool_search_promotes_through_dispatch() {
         let state = test_state();
         let mut definitions = builtin::tool_search::tool_definitions();

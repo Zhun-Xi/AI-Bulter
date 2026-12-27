@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Brain, Plus, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Brain, Plus, Search, Settings2 } from "lucide-react";
 import type {
   MemoryCategory,
   MemoryEvidencePolicy,
@@ -28,7 +28,8 @@ import { Button } from "@/ui/primitives/button";
 import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import { Alert } from "@/ui/primitives/alert";
 import { EmptyState } from "@/ui/primitives/feedback";
-import { usePageChrome } from "@/app/shell/page_chrome";
+import { GroupLabel, Surface } from "@/ui/primitives/surface";
+import { usePageChrome, type PageHeaderAction } from "@/app/shell/page_chrome";
 import { FLIP_ITEM_ATTRIBUTE, useFlipList } from "@/ui/motion/use_flip_list";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import {
@@ -42,43 +43,51 @@ import {
   MemoryFilterBar,
   type MemoryFilters,
 } from "./memory_filters";
-import { MemorySettingsPanel } from "./memory_settings_panel";
+import { MemorySettingsSheet, MemoryStatusBanner } from "./memory_settings_panel";
 import { MemoryDetailDialog } from "./memory_detail_dialog";
 import { MemoryEditorDialog, MemoryRow } from "./memory_editor_dialog";
 import { readMemoryServerEnabled } from "./import_memory_model";
 
 const SEARCH_LIMIT = 50;
 const LIST_PAGE_SIZE = 50;
-const SETTINGS_EXPANDED_STORAGE_KEY = "ai-bulter:memory-settings-expanded";
+const DAY_MS = 86_400_000;
 
-function readSettingsExpandedPreference(): boolean {
-  try {
-    const stored = window.localStorage.getItem(SETTINGS_EXPANDED_STORAGE_KEY);
-    if (stored === "expanded") {
-      return true;
-    }
-    if (stored === "collapsed") {
-      return false;
-    }
-  } catch {
-    // localStorage 不可用时退回默认值。
-  }
-  return false;
+interface MemoryTimeGroup {
+  key: string;
+  label: string;
+  items: MemoryRecord[];
 }
 
-function writeSettingsExpandedPreference(expanded: boolean): void {
-  try {
-    window.localStorage.setItem(
-      SETTINGS_EXPANDED_STORAGE_KEY,
-      expanded ? "expanded" : "collapsed",
-    );
-  } catch {
-    // 忽略隐私模式下的写入失败。
+function groupMemoriesByTime(records: MemoryRecord[]): MemoryTimeGroup[] {
+  const now = new Date();
+  const today_start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const week_start = today_start - 6 * DAY_MS;
+  const month_start = today_start - 29 * DAY_MS;
+
+  const buckets: MemoryTimeGroup[] = [
+    { key: "today", label: "今天", items: [] },
+    { key: "week", label: "近 7 天", items: [] },
+    { key: "month", label: "近 30 天", items: [] },
+    { key: "older", label: "更早", items: [] },
+  ];
+
+  for (const record of records) {
+    if (record.updatedAt >= today_start) {
+      buckets[0].items.push(record);
+    } else if (record.updatedAt >= week_start) {
+      buckets[1].items.push(record);
+    } else if (record.updatedAt >= month_start) {
+      buckets[2].items.push(record);
+    } else {
+      buckets[3].items.push(record);
+    }
   }
+
+  return buckets.filter((group) => group.items.length > 0);
 }
 
 /**
- * 记忆页：筛选、列表、设置面板与四个弹窗。
+ * 记忆页：筛选、列表、状态提示与三个 Sheet（设置 / 详情 / 编辑）。
  *
  * 拆成 `memory_filters` / `memory_settings_panel` / `memory_detail_dialog` /
  * `memory_editor_dialog` 四个文件；本页只负责数据编排。
@@ -102,10 +111,7 @@ export function MemoryPage() {
   const [evidence_usage, setEvidenceUsage] = useState<MemoryEvidenceUsage | null>(null);
   const [pending_count, setPendingCount] = useState(0);
   const [is_memory_enabled, setMemoryEnabled] = useState(false);
-  const [is_settings_expanded, setSettingsExpanded] = useState(readSettingsExpandedPreference);
-  /** 自动展开前的用户偏好：下载完成或失败后要还原。 */
-  const auto_expanded_ref = useRef(false);
-  const restore_expanded_ref = useRef<boolean | null>(null);
+  const [is_settings_open, setSettingsOpen] = useState(false);
 
   const [detail_id, setDetailId] = useState<string | null>(null);
   const [editing, setEditing] = useState<MemoryRecord | null>(null);
@@ -117,6 +123,12 @@ export function MemoryPage() {
 
   const is_searching = filters.query.trim().length > 0;
   const list_ref = useFlipList<HTMLDivElement>([records]);
+
+  const time_groups = useMemo(
+    () => (is_searching ? [] : groupMemoriesByTime(records)),
+    [is_searching, records],
+  );
+  const should_show_groups = !is_searching && time_groups.length > 1;
 
   const refreshList = useCallback(async (next: MemoryFilters): Promise<void> => {
     setListLoading(true);
@@ -229,51 +241,6 @@ export function MemoryPage() {
     const timer = window.setInterval(() => void refreshEmbedding(), 1200);
     return () => window.clearInterval(timer);
   }, [embedding?.localState, embedding?.phase, refreshEmbedding]);
-
-  // 下载中自动展开一次设置区；结束后还原用户偏好（自动展开不写 localStorage）。
-  useEffect(() => {
-    if (!embedding) {
-      return;
-    }
-    // 只有真在下载文件才自动展开：启动预热也在 loading 态，
-    // 那是后台读盘，不该把用户的设置区强行拉出来。
-    if (
-      embedding.state === "loading" &&
-      embedding.phase === "downloading" &&
-      !is_settings_expanded
-    ) {
-      auto_expanded_ref.current = true;
-      restore_expanded_ref.current = is_settings_expanded;
-      setSettingsExpanded(true);
-      return;
-    }
-    if (embedding.state === "failed" && !is_settings_expanded && !auto_expanded_ref.current) {
-      auto_expanded_ref.current = true;
-      restore_expanded_ref.current = is_settings_expanded;
-      setSettingsExpanded(true);
-      return;
-    }
-    if (
-      (embedding.state === "ready" || embedding.state === "notLoaded") &&
-      auto_expanded_ref.current
-    ) {
-      auto_expanded_ref.current = false;
-      if (restore_expanded_ref.current !== null) {
-        setSettingsExpanded(restore_expanded_ref.current);
-        restore_expanded_ref.current = null;
-      }
-    }
-  }, [embedding, is_settings_expanded]);
-
-  function toggleSettings(): void {
-    setSettingsExpanded((previous) => {
-      const next = !previous;
-      writeSettingsExpandedPreference(next);
-      auto_expanded_ref.current = false;
-      restore_expanded_ref.current = null;
-      return next;
-    });
-  }
 
   async function handleToggleAutoRecall(enabled: boolean): Promise<void> {
     const previous = settings;
@@ -403,32 +370,78 @@ export function MemoryPage() {
     ? "加载中…"
     : is_searching
       ? total > records.length
-        ? `命中 ${total} 条，当前显示 ${records.length} 条`
+        ? `命中 ${total} 条，显示 ${records.length} 条`
         : `命中 ${total} 条`
       : total > records.length
-        ? `共 ${total} 条，当前显示 ${records.length} 条`
+        ? `共 ${total} 条，显示 ${records.length} 条`
         : `共 ${total} 条`;
+
+  const has_settings_alert =
+    embedding?.state === "failed" ||
+    (embedding?.state === "loading" && embedding.phase === "downloading");
+
+  const settings_action: PageHeaderAction = {
+    id: "memory-settings",
+    label: "记忆设置",
+    title: "记忆设置",
+    variant: is_narrow ? "circle" : "icon",
+    icon: (
+      <span className="relative inline-flex items-center justify-center">
+        <Settings2 size={is_narrow ? 18 : 16} />
+        {has_settings_alert ? (
+          <span
+            aria-hidden="true"
+            className={
+              embedding?.state === "failed"
+                ? "absolute -right-0.5 -top-0.5 size-2 rounded-pill bg-danger"
+                : "absolute -right-0.5 -top-0.5 size-2 rounded-pill bg-accent"
+            }
+          />
+        ) : null}
+      </span>
+    ),
+    onClick: () => setSettingsOpen(true),
+  };
+
+  const new_memory_action: PageHeaderAction = {
+    id: "new-memory",
+    label: "新建记忆",
+    icon: <Plus size={is_narrow ? 19 : 14} />,
+    variant: is_narrow ? "circle" : "primary",
+    onClick: () => {
+      setEditing(null);
+      setEditorOpen(true);
+    },
+  };
 
   usePageChrome({
     header: {
       title: "记忆",
       subtitle: is_narrow ? undefined : "AI 长期记住的关于你的事实与偏好",
       titleAlign: is_narrow ? "center" : "left",
-      rightActions: [
-        {
-          id: "new-memory",
-          label: "新建记忆",
-          icon: <Plus size={is_narrow ? 19 : 14} />,
-          variant: is_narrow ? "circle" : "primary",
-          onClick: () => {
-            setEditing(null);
-            setEditorOpen(true);
-          },
-        },
-      ],
+      leftActions: is_narrow ? [settings_action] : undefined,
+      rightActions: is_narrow ? [new_memory_action] : [settings_action, new_memory_action],
     },
     tabBar: { visible: true, scrim: records.length > 0 },
   });
+
+  function renderMemoryRow(memory: MemoryRecord) {
+    return (
+      <div key={memory.id} {...{ [FLIP_ITEM_ATTRIBUTE]: memory.id }}>
+        <MemoryRow
+          memory={memory}
+          on_open={() => setDetailId(memory.id)}
+          on_edit={() => {
+            setEditing(memory);
+            setEditorOpen(true);
+          }}
+          on_toggle_status={() => void handleToggleStatus(memory.id, memory.status !== "archived")}
+          on_delete={() => setDeleting(memory)}
+          is_status_saving={is_status_saving}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -436,29 +449,12 @@ export function MemoryPage() {
         data-page-content=""
         className="min-h-0 flex-1 px-3 pb-[calc(16px+var(--mobile-tab-bar-offset))] pt-[calc(8px+var(--page-header-offset))] md:px-6 md:pb-8"
       >
-        <div className="mx-auto flex w-full max-w-[880px] flex-col gap-3">
-          <MemorySettingsPanel
-            is_expanded={is_settings_expanded}
-            on_toggle={toggleSettings}
-            stats={stats}
+        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-3">
+          <MemoryStatusBanner
             embedding={embedding}
-            settings={settings}
-            evidence_usage={evidence_usage}
-            is_memory_enabled={is_memory_enabled}
-            on_toggle_auto_recall={(enabled) => void handleToggleAutoRecall(enabled)}
-            on_change_evidence_policy={(policy) => void handleChangeEvidencePolicy(policy)}
+            pending_count={pending_count}
+            on_open_cleanup={requestEvidenceCleanupRefresh}
           />
-
-          {pending_count > 0 ? (
-            <div className="flex items-center gap-2 rounded-card bg-surface px-4 py-3 shadow-card">
-              <span className="min-w-0 flex-1 text-[13.5px] text-fg">
-                有 {pending_count} 份原始依据待处理
-              </span>
-              <Button size="sm" variant="secondary" onClick={requestEvidenceCleanupRefresh}>
-                处理
-              </Button>
-            </div>
-          ) : null}
 
           <MemoryFilterBar
             filters={filters}
@@ -468,17 +464,17 @@ export function MemoryPage() {
             is_searching={is_search_fallback}
           />
 
-          <div className="overflow-hidden rounded-card bg-surface shadow-card">
-            {is_list_loading && records.length === 0 ? (
-              <p className="py-12 text-center text-[13px] text-muted">加载中…</p>
-            ) : list_error ? (
-              <div className="flex flex-col items-center gap-2 py-12 text-center">
-                <p className="text-[13px] text-danger">{list_error}</p>
-                <Button size="sm" variant="secondary" onClick={() => void refreshList(filters)}>
-                  重试
-                </Button>
-              </div>
-            ) : records.length === 0 ? (
+          {is_list_loading && records.length === 0 ? (
+            <Surface className="py-12 text-center text-[13px] text-muted">加载中…</Surface>
+          ) : list_error ? (
+            <Surface className="flex flex-col items-center gap-2 py-12 text-center">
+              <p className="text-[13px] text-danger">{list_error}</p>
+              <Button size="sm" variant="secondary" onClick={() => void refreshList(filters)}>
+                重试
+              </Button>
+            </Surface>
+          ) : records.length === 0 ? (
+            <Surface>
               <EmptyState
                 icon={is_searching ? <Search size={22} /> : <Brain size={22} />}
                 title={
@@ -507,31 +503,57 @@ export function MemoryPage() {
                   ) : undefined
                 }
               />
-            ) : (
+            </Surface>
+          ) : should_show_groups ? (
+            <div ref={list_ref} className="flex flex-col gap-4">
+              {time_groups.map((group) => (
+                <section key={group.key} className="flex flex-col gap-1.5">
+                  <GroupLabel className="flex items-center justify-between">
+                    <span>{group.label}</span>
+                    <span className="tabular-nums text-[11.5px] font-normal text-muted">
+                      {group.items.length}
+                    </span>
+                  </GroupLabel>
+                  <Surface className="divide-y divide-line overflow-hidden">
+                    {group.items.map(renderMemoryRow)}
+                  </Surface>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <Surface className="overflow-hidden">
               <div ref={list_ref} className="divide-y divide-line">
-                {records.map((memory) => (
-                  <div key={memory.id} {...{ [FLIP_ITEM_ATTRIBUTE]: memory.id }}>
-                    <MemoryRow memory={memory} on_open={() => setDetailId(memory.id)} />
-                  </div>
-                ))}
+                {records.map(renderMemoryRow)}
               </div>
-            )}
+            </Surface>
+          )}
 
-            {!is_searching && records.length < total ? (
-              <div className="border-t border-line p-3 text-center">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={is_loading_more}
-                  onClick={() => void handleLoadMore()}
-                >
-                  {is_loading_more ? "加载中…" : "加载更多"}
-                </Button>
-              </div>
-            ) : null}
-          </div>
+          {!is_searching && records.length < total ? (
+            <div className="pt-1 text-center">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={is_loading_more}
+                onClick={() => void handleLoadMore()}
+              >
+                {is_loading_more ? "加载中…" : "加载更多"}
+              </Button>
+            </div>
+          ) : null}
         </div>
       </ElasticScrollView>
+
+      <MemorySettingsSheet
+        open={is_settings_open}
+        onOpenChange={setSettingsOpen}
+        stats={stats}
+        embedding={embedding}
+        settings={settings}
+        evidence_usage={evidence_usage}
+        is_memory_enabled={is_memory_enabled}
+        on_toggle_auto_recall={(enabled) => void handleToggleAutoRecall(enabled)}
+        on_change_evidence_policy={(policy) => void handleChangeEvidencePolicy(policy)}
+      />
 
       {detail_id ? (
         <MemoryDetailDialog

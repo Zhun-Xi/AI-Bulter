@@ -31,6 +31,7 @@ import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
 import { useHistoryStore } from "@/features/history/history_store";
 import { ChatComposer } from "@/features/chat/chat_composer";
+import { cancel_message_flight } from "@/features/chat/message_flight";
 import type { ChatModelSelection } from "@/features/chat/model_selector";
 import { usePageChrome, type PageHeaderAction } from "@/app/shell/page_chrome";
 import { CircleButton } from "@/ui/primitives/button";
@@ -719,8 +720,14 @@ export function ProactiveChatShell() {
       useChatStore.getState().is_generating ||
       useChatStore.getState().active_generation_ids.includes(conversation_id)
     ) {
-      pushToast("当前会话仍在生成，请稍候或停止后继续发送", "info");
-      return false;
+      // 目标会话仍在生成：不阻断发送，直接转入「待发送」队列并请求当前 step 让位；
+      // 先取消普通发送飞行，避免「sent」幽灵等待尚未落库的节点。
+      cancel_message_flight();
+      const queued_id = useChatStore.getState().enqueueMessage(content, {
+        ...send_options,
+        conversationId: conversation_id,
+      });
+      return Boolean(queued_id);
     }
     return useChatStore.getState().sendMessage(content, send_options);
   }
@@ -823,6 +830,36 @@ export function ProactiveChatShell() {
 
     // 3. 超过防抖窗口、显式新建会话或没有可复用会话：新建非临时会话。
     return sendInNewConversation(content, send_options);
+  }
+
+  function handleQueueSend(
+    content: string,
+    attachments: ConversationAttachment[],
+  ): string | null {
+    const target_id = useHistoryStore.getState().bound_conversation_id;
+    if (!target_id) {
+      return null;
+    }
+    const selection = resolveSendSelection();
+    const has_api_key = selection.config_id
+      ? Boolean(configs.find((config) => config.id === selection.config_id)?.hasApiKey)
+      : is_model_available;
+    if (!has_api_key) {
+      pushToast(NO_MODEL_MESSAGE, "error");
+      return null;
+    }
+    const item_id = useChatStore.getState().enqueueMessage(content, {
+      isTemp: false,
+      modelConfigId: selection.config_id,
+      model: selection.model,
+      reasoningEffort: selection.reasoning_effort,
+      attachments,
+      conversationId: target_id,
+    });
+    if (item_id) {
+      useHistoryStore.getState().request_scroll_to_bottom();
+    }
+    return item_id;
   }
 
   async function handleStop(): Promise<void> {
@@ -947,7 +984,12 @@ export function ProactiveChatShell() {
       >
         <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-3">
           <div className="pointer-events-auto">
-            <ChatComposer {...composer_binding} on_send={handleSend} />
+            <ChatComposer
+              {...composer_binding}
+              on_send={handleSend}
+              queue_enabled={Boolean(is_history && bound_conversation_id)}
+              on_queue_send={handleQueueSend}
+            />
           </div>
         </div>
       </div>

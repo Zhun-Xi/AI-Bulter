@@ -26,6 +26,8 @@ export interface HistoryItemDescriptor {
   round_title: string;
   /** 仅非连续用户消息携带；在气泡上方渲染居中的时间 + 话题名称。 */
   segment_label?: HistorySegmentLabel | null;
+  /** 下一条同会话连续用户消息紧随其后时，使用 6px 紧凑底部间距（对齐批量转正气泡）。 */
+  compact_bottom?: boolean;
   node: ConversationNode;
   round_nodes: ConversationNode[];
   is_generating: boolean;
@@ -165,6 +167,7 @@ export function HistoryRoundItem({
         node={node}
         is_generating={is_generating}
         is_round_pending={is_active}
+        steered={Boolean(node.steered)}
         summary_bar_slot={summary_bar_slot}
         persistent_summary_bar={persistent_summary_bar}
         model_selection={model_selection}
