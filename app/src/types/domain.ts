@@ -838,7 +838,7 @@ export interface DeleteScheduleResult {
 // 插件层：统一插件目录（内置插件 + 外部 MCP 服务器），与后端 plugin DTO 一一对应。
 // ---------------------------------------------------------------------------
 
-export type PluginSource = "builtin" | "mcp";
+export type PluginSource = "builtin" | "mcp" | "script";
 
 export type PluginCapabilityTag =
   | "mcpServer"

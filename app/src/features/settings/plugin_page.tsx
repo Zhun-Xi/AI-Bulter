@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Info, Loader2, Pencil, Plug, Plus, Trash2 } from "lucide-react";
+import { Code2, Info, Loader2, Pencil, Plug, Plus, Trash2 } from "lucide-react";
 import type {
   McpKeyValue,
   McpPluginInput,
@@ -18,6 +18,9 @@ import {
   testPlugin,
 } from "@/api/plugin_api";
 import { listProactiveServices } from "@/api/proactive_api";
+import { pick_file_paths } from "@/api/document_api";
+import { importScriptPlugin } from "@/api/plugin_api";
+import { isMobilePlatform } from "@/shared/lib/platform";
 import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { useAppStore } from "@/stores/app_store";
@@ -36,7 +39,7 @@ import {
 import { GroupLabel } from "@/ui/primitives/surface";
 import { SettingsDetailLayout } from "./settings_page";
 
-const BUILTIN_ORDER = ["builtin-schedule", "builtin-memory", "builtin-echo", "builtin-ui"];
+const BUILTIN_ORDER = ["builtin-schedule", "builtin-memory", "builtin-echo", "builtin-ui", "builtin-time", "builtin-tool_search"];
 
 const CAPABILITY_LABEL: Record<PluginCapabilityTag, string> = {
   mcpServer: "MCP 服务",
@@ -47,6 +50,9 @@ const CAPABILITY_LABEL: Record<PluginCapabilityTag, string> = {
 };
 
 function describeTransport(plugin: PluginView): string {
+  if (plugin.source === "script") {
+    return "脚本插件 · 本地脚本工具集（支持热加载，登录状态在运行时内保持）";
+  }
   if (plugin.source === "builtin") {
     if (plugin.builtinProvider) {
       return `内置提供者 ${plugin.builtinProvider} · 进程内执行，不建立外部连接`;
@@ -162,7 +168,7 @@ export function PluginPage() {
     setIsDeleting(true);
     try {
       await deletePlugin(deleting.id);
-      pushToast(`已删除 MCP 插件「${deleting.name}」`);
+      pushToast(`已删除插件「${deleting.name}」`);
       setDeleting(null);
       await refresh();
     } catch (cause) {
@@ -172,8 +178,29 @@ export function PluginPage() {
     }
   }
 
+  const mobile_platform = isMobilePlatform();
+
+  async function handleImportScript(): Promise<void> {
+    try {
+      const files = await pick_file_paths({
+        extensions: ["js"],
+        multiple: false,
+        filters: [{ name: "JavaScript 脚本", extensions: ["js"] }],
+      });
+      if (files.length === 0) {
+        return;
+      }
+      const imported = await importScriptPlugin(files[0].path);
+      pushToast(`已导入脚本插件「${imported.name}」`);
+      await refresh();
+    } catch (cause) {
+      pushToast(cause instanceof Error ? cause.message : "导入脚本失败", "error");
+    }
+  }
+
   const builtin_plugins = plugins.filter((plugin) => plugin.source === "builtin");
   const external_plugins = plugins.filter((plugin) => plugin.source === "mcp");
+  const script_plugins = plugins.filter((plugin) => plugin.source === "script");
 
   return (
     <SettingsDetailLayout
@@ -255,6 +282,42 @@ export function PluginPage() {
             </div>
           </section>
 
+          {mobile_platform ? (
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <GroupLabel>脚本插件</GroupLabel>
+                <Button size="sm" variant="primary" onClick={() => void handleImportScript()}>
+                  <Plus size={14} />
+                  导入脚本文件
+                </Button>
+              </div>
+              <div className="flex flex-col gap-2">
+                {script_plugins.map((plugin) => (
+                  <PluginCard
+                    key={plugin.id}
+                    plugin={plugin}
+                    is_builtin={false}
+                    kind_label="脚本"
+                    test_result={test_results[plugin.id] ?? null}
+                    is_testing={testing_id === plugin.id}
+                    on_toggle={(enabled) => void handleToggle(plugin, enabled)}
+                    on_test={() => void handleTest(plugin)}
+                    on_edit={() => undefined}
+                    on_delete={() => setDeleting(plugin)}
+                    hide_edit
+                  />
+                ))}
+                {script_plugins.length === 0 ? (
+                  <EmptyState
+                    icon={<Code2 size={22} />}
+                    title="还没有脚本插件"
+                    description="导入一个 .js 脚本即可注册一组工具。脚本内用 ab.tool({...}) 声明工具、ab.prompt(...) 写使用提示词、ab.onInit(fn) 做首次调用前的初始化。"
+                  />
+                ) : null}
+              </div>
+            </section>
+          ) : null}
+
           <section className="flex flex-col gap-2">
             <GroupLabel>主动服务诊断（只读）</GroupLabel>
             <div className="flex flex-col gap-2">
@@ -314,7 +377,7 @@ export function PluginPage() {
       <Alert
         open={deleting !== null}
         onOpenChange={(open) => !open && !is_deleting && setDeleting(null)}
-        title="删除 MCP 插件"
+        title={deleting?.source === "script" ? "删除脚本插件" : "删除 MCP 插件"}
         description={`「${deleting?.name ?? ""}」的配置会被删除，后续发送不再加载它的工具。`}
         actions={[
           {
@@ -338,6 +401,8 @@ export function PluginPage() {
 function PluginCard({
   plugin,
   is_builtin,
+  kind_label,
+  hide_edit,
   test_result,
   is_testing,
   on_toggle,
@@ -347,6 +412,8 @@ function PluginCard({
 }: {
   plugin: PluginView;
   is_builtin: boolean;
+  kind_label?: string;
+  hide_edit?: boolean;
   test_result: PluginTestResult | null;
   is_testing: boolean;
   on_toggle: (enabled: boolean) => void;
@@ -366,7 +433,7 @@ function PluginCard({
           </span>
         ) : null}
         <span className="shrink-0 rounded-pill bg-hover px-2 py-0.5 text-[11px] text-fg-soft">
-          {is_builtin ? "内置" : "MCP"}
+          {kind_label ?? (plugin.source === "script" ? "脚本" : is_builtin ? "内置" : "MCP")}
         </span>
         <label className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-fg-soft">
           {plugin.isSystem ? "始终启用" : plugin.enabled ? "已启用" : "已停用"}
@@ -455,16 +522,20 @@ function PluginCard({
             </>
           ) : is_builtin ? (
             "测试"
+          ) : plugin.source === "script" ? (
+            "测试脚本"
           ) : (
             "测试连接"
           )}
         </Button>
         {is_builtin ? null : (
           <>
+            {hide_edit ? null : (
             <Button size="sm" variant="ghost" onClick={on_edit}>
               <Pencil size={13} />
               编辑
             </Button>
+            )}
             <Button size="sm" variant="danger" onClick={on_delete}>
               <Trash2 size={13} />
               删除
@@ -524,8 +595,13 @@ function McpPluginDialog({
       ? initial.mcpTransport
       : null;
   const [name, setName] = useState(initial?.name ?? "");
+  const mobile_platform = isMobilePlatform();
   const [kind, setKind] = useState<"stdio" | "http">(
-    initial_transport?.kind === "http" ? "http" : "stdio",
+    mobile_platform
+      ? "http"
+      : initial_transport?.kind === "http"
+        ? "http"
+        : "stdio",
   );
   const [command, setCommand] = useState(
     initial_transport?.kind === "stdio" ? initial_transport.command : "",
@@ -626,9 +702,12 @@ function McpPluginDialog({
               />
             </Field>
 
-            <Field label="传输类型">
+            <Field
+              label="传输类型"
+              hint={mobile_platform ? "移动端仅支持 HTTP MCP 服务器（不支持本地 stdio 子进程）。" : undefined}
+            >
               <div role="radiogroup" aria-label="传输类型" className="flex gap-2">
-                {(["stdio", "http"] as const).map((option) => (
+                {(mobile_platform ? (["http"] as const) : (["stdio", "http"] as const)).map((option) => (
                   <button
                     key={option}
                     type="button"

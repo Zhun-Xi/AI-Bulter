@@ -51,10 +51,13 @@ const BUILTIN_TOOLS: Record<string, McpToolInfo[]> = {
 export function toPluginView(record: MockPluginRecord): PluginView {
   const manifest =
     record.source === "builtin" ? findBuiltinPluginManifest(record.id) : undefined;
+  const is_script = record.source === "script";
   const capabilities: PluginCapabilityTag[] = manifest
     ? [...manifest.capabilities]
-    : ["mcpServer", "tools"];
-  const tool_count = record.enabled ? (manifest ? manifest.toolCount : 1) : 0;
+    : is_script
+      ? ["tools"]
+      : ["mcpServer", "tools"];
+  const tool_count = record.enabled ? (manifest ? manifest.toolCount : is_script ? 2 : 1) : 0;
   const proactive_service_count = record.enabled
     ? (manifest?.proactiveServiceCount ?? 0)
     : 0;
@@ -243,11 +246,61 @@ export function saveMcpPlugin(input: McpPluginInput): PluginView {
   return toPluginView(record);
 }
 
+export function deleteScriptPlugin(script_id: string): void {
+  const database = loadMockDatabase();
+  const plugin = database.plugins.find((item) => item.id === script_id);
+  if (!plugin) {
+    throw createMockError("notFound", `脚本插件 ${script_id} 不存在`);
+  }
+  if (plugin.source !== "script") {
+    throw createMockError("invalidInput", "只能删除脚本插件");
+  }
+  database.plugins = database.plugins.filter((item) => item.id !== script_id);
+  saveMockDatabaseNow();
+}
+
+function importScriptPlugin(source_path: string): PluginView {
+  if (!source_path.trim()) {
+    throw createMockError("invalidInput", "缺少脚本文件路径");
+  }
+  const database = loadMockDatabase();
+  const file_name = source_path.split(/[\\/]/).pop() || "script.js";
+  const name = file_name.replace(/\.js$/i, "");
+  if (database.plugins.some((item) => item.name.trim() === name)) {
+    throw createMockError("invalidInput", `插件名称「${name}」已存在`);
+  }
+  const now = Date.now();
+  const id = `script-${generateId()}`;
+  const record: MockPluginRecord = {
+    id,
+    name,
+    description: "脚本插件（浏览器预览模拟）",
+    version: "1.0.0",
+    source: "script",
+    enabled: true,
+    isSystem: false,
+    mcpTransport: null,
+    serverName: deriveServerName(name, id, database.plugins, undefined),
+    toolLoading: "eager",
+    toolTimeoutMs: null,
+    startupTimeoutMs: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  database.plugins.push(record);
+  saveMockDatabaseNow();
+  return toPluginView(record);
+}
+
 export function deletePlugin(plugin_id: string): void {
   const database = loadMockDatabase();
   const plugin = database.plugins.find((item) => item.id === plugin_id);
   if (!plugin) {
     throw createMockError("notFound", `插件 ${plugin_id} 不存在`);
+  }
+  if (plugin.source === "script") {
+    deleteScriptPlugin(plugin_id);
+    return;
   }
   if (plugin.source === "builtin") {
     throw createMockError("invalidInput", "内置插件不允许删除");
@@ -288,6 +341,11 @@ export async function testPlugin(plugin_id: string): Promise<PluginTestResult> {
   const tools: McpToolInfo[] =
     plugin.source === "builtin"
       ? (BUILTIN_TOOLS[plugin.id] ?? [])
+      : plugin.source === "script"
+      ? [
+          { name: "script_demo_a", description: "脚本插件模拟工具 A" },
+          { name: "script_demo_b", description: "脚本插件模拟工具 B" },
+        ]
       : [
           {
             name: "echo",
@@ -317,4 +375,11 @@ export const plugin_command_handlers: Record<string, MockHandler> = {
     return undefined;
   },
   test_plugin: (args) => testPlugin(readString(args, "pluginId")),
+  import_script_plugin: (args) => importScriptPlugin(readString(args, "sourcePath")),
+  delete_script_plugin: (args) => {
+    deleteScriptPlugin(readString(args, "scriptId"));
+    return undefined;
+  },
+  list_script_plugins: () =>
+    listPlugins().filter((plugin) => plugin.source === "script"),
 };

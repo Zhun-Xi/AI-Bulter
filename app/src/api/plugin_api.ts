@@ -28,6 +28,21 @@ export function deletePlugin(plugin_id: string): Promise<void> {
   return invokeCommand<void>("delete_plugin", { pluginId: plugin_id });
 }
 
+/** 导入本地脚本文件为脚本插件（仅移动端开放）。 */
+export function importScriptPlugin(source_path: string): Promise<PluginView> {
+  return invokeCommand<PluginView>("import_script_plugin", { sourcePath: source_path });
+}
+
+/** 列出全部脚本插件（仅移动端返回内容，桌面端恒为空列表）。 */
+export function listScriptPlugins(): Promise<PluginView[]> {
+  return invokeCommand<PluginView[]>("list_script_plugins");
+}
+
+/** 删除脚本插件（同时清理脚本文件与运行时实例）。 */
+export function deleteScriptPlugin(script_id: string): Promise<void> {
+  return invokeCommand<void>("delete_script_plugin", { scriptId: script_id });
+}
+
 /** 测试插件：内置插件返回工具清单，外部 MCP 走连接测试。 */
 export function testPlugin(plugin_id: string): Promise<PluginTestResult> {
   return invokeCommand<PluginTestResult>("test_plugin", { pluginId: plugin_id });

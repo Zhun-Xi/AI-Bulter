@@ -21,7 +21,9 @@ function toMcpServerView(view: PluginView): McpServerView {
   const transport: McpTransport =
     view.source === "builtin"
       ? { kind: "builtin", provider: view.builtinProvider ?? "" }
-      : (view.mcpTransport ?? { kind: "stdio", command: "", args: [], env: [] });
+      : view.source === "script"
+        ? { kind: "http", url: "", headers: [] }
+        : (view.mcpTransport ?? { kind: "stdio", command: "", args: [], env: [] });
   return {
     id: view.id,
     name: view.name,
