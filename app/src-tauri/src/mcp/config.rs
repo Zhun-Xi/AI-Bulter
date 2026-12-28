@@ -243,9 +243,24 @@ pub fn derive_server_name(
 }
 
 /// 校验传输配置本身，不涉及名称与数据库。
+///
+/// 按当前平台能力校验：移动端上 stdio 不可用，直接返回可读错误。
 pub fn validate_transport(transport: &McpTransport) -> AppResult<()> {
+    validate_transport_for(transport, crate::platform::PlatformSupport::current())
+}
+
+/// 按指定平台能力校验传输配置（便于测试模拟移动端/桌面端）。
+pub fn validate_transport_for(
+    transport: &McpTransport,
+    platform: crate::platform::PlatformSupport,
+) -> AppResult<()> {
     match transport {
         McpTransport::Stdio { command, cwd, .. } => {
+            if !crate::mcp::transport::stdio::is_supported(platform) {
+                return Err(AppError::InvalidInput(
+                    crate::mcp::transport::stdio::MOBILE_UNSUPPORTED_MESSAGE.into(),
+                ));
+            }
             if command.trim().is_empty() {
                 return Err(AppError::InvalidInput(
                     "stdio 传输的启动命令不能为空".into(),
@@ -478,6 +493,18 @@ mod tests {
             validate_server_input(&input("有效名称", transport), None, &[]),
             Err(AppError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn stdio_transport_rejected_on_mobile_but_allowed_on_desktop() {
+        let transport = McpTransport::Stdio {
+            command: "node".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: None,
+        };
+        assert!(validate_transport_for(&transport, crate::platform::PlatformSupport::mobile()).is_err());
+        assert!(validate_transport_for(&transport, crate::platform::PlatformSupport::desktop()).is_ok());
     }
 
     #[test]

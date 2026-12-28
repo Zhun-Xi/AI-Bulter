@@ -9,6 +9,7 @@ pub mod llm;
 pub mod mcp;
 pub mod memory;
 pub mod paths;
+pub mod platform;
 pub mod plugin;
 pub mod proactive;
 pub mod prompt;

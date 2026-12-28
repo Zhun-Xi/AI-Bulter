@@ -14,13 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rmcp::RoleClient;
-use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use serde_json::Value;
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
@@ -281,11 +277,7 @@ fn humanize_mcp_error(server: &McpServerRow, raw: &str) -> String {
 
 /// 服务器对人类可读的定位描述：名称 + 地址/命令。
 fn describe_server_target(server: &McpServerRow) -> String {
-    match parse_transport_json(&server.transport_json) {
-        Ok(McpTransport::Http { url, .. }) => format!("「{}」（{url}）", server.name),
-        Ok(McpTransport::Stdio { command, .. }) => format!("「{}」（命令 {command}）", server.name),
-        _ => format!("「{}」", server.name),
-    }
+    crate::mcp::transport::describe_target(&server.name, &server.transport_json)
 }
 
 /// 去掉 `WorkerTransport<...>`、`[rmcp::...]` 这类 Rust 类型与模块路径噪音。
@@ -378,44 +370,7 @@ async fn connect_with_retry(
 }
 
 async fn connect_once(server: &McpServerRow, transport: &McpTransport) -> AppResult<Connection> {
-    let client: RunningService<RoleClient, ()> = match transport {
-        McpTransport::Stdio {
-            command,
-            args,
-            env,
-            cwd,
-        } => {
-            let mut child = Command::new(command);
-            child.args(args);
-            for variable in env {
-                child.env(&variable.name, &variable.value);
-            }
-            if let Some(cwd) = cwd.as_deref().map(str::trim).filter(|dir| !dir.is_empty()) {
-                child.current_dir(cwd);
-            }
-            let transport = TokioChildProcess::new(child).map_err(|err| {
-                AppError::Mcp(format!(
-                    "启动 MCP 服务器「{}」命令 `{command}` 失败: {err}",
-                    server.name
-                ))
-            })?;
-            ().serve(transport).await.map_err(|err| {
-                AppError::Mcp(format!("初始化 MCP 服务器「{}」失败: {err}", server.name))
-            })?
-        }
-        McpTransport::Http { url, headers } => {
-            let config = http_transport_config(server, url, headers)?;
-            let transport = StreamableHttpClientTransport::from_config(config);
-            ().serve(transport).await.map_err(|err| {
-                AppError::Mcp(format!("连接 MCP 服务器「{}」失败: {err}", server.name))
-            })?
-        }
-        McpTransport::Builtin { provider } => {
-            return Err(AppError::Internal(format!(
-                "内置 provider「{provider}」不应建立连接"
-            )));
-        }
-    };
+    let client = crate::mcp::transport::connect(&server.name, transport).await?;
 
     // initialize 结果里的 instructions 转成提示词段落；超长按字节上限截断。
     let instructions = client
@@ -441,34 +396,6 @@ fn clamp_instructions(text: &str) -> String {
         end -= 1;
     }
     text[..end].to_string()
-}
-
-fn http_transport_config(
-    server: &McpServerRow,
-    url: &str,
-    headers: &[crate::mcp::config::McpHeader],
-) -> AppResult<StreamableHttpClientTransportConfig> {
-    let mut custom_headers = HashMap::new();
-    for header in headers {
-        let name =
-            reqwest::header::HeaderName::from_bytes(header.name.as_bytes()).map_err(|err| {
-                AppError::InvalidInput(format!(
-                    "MCP 服务器「{}」的请求头名称 `{}` 非法: {err}",
-                    server.name, header.name
-                ))
-            })?;
-        let value = reqwest::header::HeaderValue::from_str(&header.value).map_err(|err| {
-            AppError::InvalidInput(format!(
-                "MCP 服务器「{}」的请求头 `{}` 取值非法: {err}",
-                server.name, header.name
-            ))
-        })?;
-        custom_headers.insert(name, value);
-    }
-    Ok(
-        StreamableHttpClientTransportConfig::with_uri(url.to_string())
-            .custom_headers(custom_headers),
-    )
 }
 
 /// 把 rmcp 上报的 input schema 转成工具参数定义；缺失或为空对象时回退宽松 Schema。
