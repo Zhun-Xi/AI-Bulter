@@ -34,7 +34,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 &info.name,
                 &info.description,
                 info.parameters,
-                ToolOrigin::Builtin(BuiltinProvider::Memory),
+                ToolOrigin::Builtin,
             );
             let definition = match tool_name.as_str() {
                 "delete_memory" => definition

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::prompt::section::PromptSection;
 use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
+    ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 
 pub const TOOL_NAME: &str = "echo";
@@ -21,7 +21,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             TOOL_NAME,
             "原样返回 text，用于联调工具调用链路",
             parameters(),
-            ToolOrigin::Builtin(BuiltinProvider::Echo),
+            ToolOrigin::Builtin,
         )
         .with_approval(ToolApprovalSpec::ASK)
         .with_search_hint("回显传入的文本"),

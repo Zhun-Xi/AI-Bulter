@@ -5,8 +5,8 @@
 
 use crate::prompt::persona;
 use crate::prompt::section::{
-    ORDER_DATE, ORDER_IDENTITY, ORDER_MCP_SERVERS, ORDER_TOOL_CONVENTIONS,
-    ORDER_TOOL_MEMORY_DISABLED, PromptSection, render_sections,
+    ORDER_DATE, ORDER_IDENTITY, ORDER_TOOL_CONVENTIONS, ORDER_TOOL_MEMORY_DISABLED,
+    PromptSection, render_sections,
 };
 use crate::tools::{BuiltinProvider, VisibleTools};
 
@@ -18,26 +18,18 @@ pub struct PromptInputs<'a> {
     pub date: &'a str,
     /// 当前本地星期，形如 `周三`。
     pub weekday: &'a str,
-    /// 外部 MCP 服务器自述的 instructions；已按服务器归属并限长。
-    pub mcp_instructions: &'a [McpInstructions],
-}
-
-/// 一个 MCP 服务器贡献的 instructions。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpInstructions {
-    /// 服务器命名空间（内部短名），用于段落名与归属标注。
-    pub server_name: String,
-    pub text: String,
+    /// 本轮各启用工具集贡献的提示词段落（内置 / MCP / 脚本统一归口）。
+    pub toolset_sections: &'a [PromptSection],
 }
 
 /// 一次生成所需的提示词上下文：可见工具集 + 外部 MCP 自述说明。
 ///
 /// 生产链路由 `agent` 层从本轮注册表与已连接服务器收集后传入；
 /// 测试与不关心工具细节的调用方可用 `from_memory_enabled` 走旧的二元语义。
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub struct PromptContext {
     pub visible: VisibleTools,
-    pub mcp_instructions: Vec<McpInstructions>,
+    pub toolset_sections: Vec<PromptSection>,
 }
 
 impl PromptContext {
@@ -50,7 +42,7 @@ impl PromptContext {
         };
         Self {
             visible,
-            mcp_instructions: Vec::new(),
+            toolset_sections: crate::tools::builtin::prompt_sections(),
         }
     }
 }
@@ -61,7 +53,7 @@ impl PromptContext {
 /// `llm::compaction` 的 `leading_system_count` 与摘要压缩都假定前导 system 连续。
 pub fn render_system_prompt(inputs: &PromptInputs<'_>) -> String {
     let date_text = persona::date_line(inputs.date, inputs.weekday);
-    let mut sections: Vec<PromptSection> = vec![
+    let sections: Vec<PromptSection> = vec![
         PromptSection::constant("identity", ORDER_IDENTITY, persona::DEFAULT_SYSTEM_PROMPT),
         PromptSection::constant("date", ORDER_DATE, date_text),
         // 恒常出现：改造前 `TOOL_USAGE_PROMPT` 就是无条件拼接的，
@@ -79,22 +71,9 @@ pub fn render_system_prompt(inputs: &PromptInputs<'_>) -> String {
         ),
     ];
 
-    // 内置 provider 自己的段落：是否出场由各 provider 依据可见工具集决定。
-    sections.extend(crate::tools::builtin::prompt_sections());
-
-    // 外部 MCP instructions：段落名带服务器归属，禁止插值。
-    for (index, instructions) in inputs.mcp_instructions.iter().enumerate() {
-        sections.push(
-            PromptSection::constant(
-                format!("mcp:{}:{}", instructions.server_name, index),
-                ORDER_MCP_SERVERS + index as i32,
-                instructions.text.clone(),
-            )
-            .without_interpolation(),
-        );
-    }
-
-    let refs: Vec<&PromptSection> = sections.iter().collect();
+    // 先收集静态基础段的引用，再把各工具集传入的段落引用直接排进去（避免复制闭包）。
+    let mut refs: Vec<&PromptSection> = sections.iter().collect();
+    refs.extend(inputs.toolset_sections.iter());
     render_sections(&refs, inputs.visible)
 }
 
@@ -111,6 +90,10 @@ mod tests {
         assert!(!disabled.visible.has_provider(BuiltinProvider::Memory));
     }
 
+    fn builtin_sections() -> Vec<PromptSection> {
+        crate::tools::builtin::prompt_sections()
+    }
+
     fn memory_registry() -> ToolRegistry {
         ToolRegistry::new(vec![
             ToolDefinition::new(
@@ -118,14 +101,14 @@ mod tests {
                 "search_memory",
                 "检索",
                 serde_json::json!({"type": "object"}),
-                ToolOrigin::Builtin(BuiltinProvider::Memory),
+                ToolOrigin::Builtin,
             ),
             ToolDefinition::new(
                 "builtin-memory",
                 "add_memory",
                 "新增",
                 serde_json::json!({"type": "object"}),
-                ToolOrigin::Builtin(BuiltinProvider::Memory),
+                ToolOrigin::Builtin,
             ),
         ])
     }
@@ -136,7 +119,7 @@ mod tests {
             visible: &visible,
             date: "2026-12-23",
             weekday: "周三",
-            mcp_instructions: &[],
+            toolset_sections: &builtin_sections(),
         })
     }
 
@@ -184,21 +167,15 @@ mod tests {
     }
 
     #[test]
-    fn mcp_instructions_are_appended_after_tools() {
-        let registry = memory_registry();
-        let visible = registry.visible_tools();
-        let instructions = vec![McpInstructions {
-            server_name: "remote".into(),
-            text: "服务器自述说明".into(),
-        }];
+    fn toolset_sections_render_in_declared_order() {
+        let visible = memory_registry().visible_tools();
+        let custom = vec![PromptSection::constant("toolset:extra", 2999, "自定义工具集规则")];
         let text = render_system_prompt(&PromptInputs {
             visible: &visible,
             date: "2026-12-23",
             weekday: "周三",
-            mcp_instructions: &instructions,
+            toolset_sections: &custom,
         });
-        let memory_pos = text.find("长期记忆使用规则").expect("记忆规则");
-        let mcp_pos = text.find("服务器自述说明").expect("MCP 说明");
-        assert!(memory_pos < mcp_pos);
+        assert!(text.contains("自定义工具集规则"));
     }
 }

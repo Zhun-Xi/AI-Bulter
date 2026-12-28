@@ -37,6 +37,8 @@ pub const ORDER_TOOL_MEMORY_DELETE: i32 = 1150;
 pub const ORDER_TOOL_MEMORY_EVIDENCE: i32 = 1160;
 /// 记忆：使用记忆（原【十】）。
 pub const ORDER_TOOL_MEMORY_USAGE: i32 = 1170;
+/// 脚本插件工具集提示词段落。
+pub const ORDER_SCRIPT_SECTIONS: i32 = 2500;
 /// 外部 MCP 服务器自述的 instructions。
 pub const ORDER_MCP_SERVERS: i32 = 3000;
 
@@ -180,7 +182,7 @@ mod tests {
             "search_memory",
             "检索",
             serde_json::json!({"type": "object"}),
-            crate::tools::ToolOrigin::Builtin(crate::tools::BuiltinProvider::Memory),
+            crate::tools::ToolOrigin::Builtin,
         )]);
         assert_eq!(
             section.render(&registry.visible_tools()).as_deref(),

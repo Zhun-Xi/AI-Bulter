@@ -9,7 +9,7 @@ use crate::prompt::section::PromptSection;
 use crate::schedule::builtin_mcp;
 use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
+    ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 
 /// 六个工具的定义。审批与收尾策略来自改造前 `schedule/mod.rs` 的分类函数：
@@ -25,7 +25,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 &info.name,
                 &info.description,
                 info.parameters,
-                ToolOrigin::Builtin(BuiltinProvider::Schedule),
+                ToolOrigin::Builtin,
             );
             let definition = match tool_name.as_str() {
                 "delete_schedule" => definition

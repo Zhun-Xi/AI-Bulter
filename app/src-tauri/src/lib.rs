@@ -14,6 +14,7 @@ pub mod plugin;
 pub mod proactive;
 pub mod prompt;
 pub mod schedule;
+pub mod script;
 pub mod session;
 pub mod store;
 pub mod tools;
@@ -38,6 +39,7 @@ pub struct AppState {
     pub secrets: SecretStore,
     pub approvals: ApprovalRegistry,
     pub mcp: McpManager,
+    pub scripts: crate::script::ScriptManager,
     /// 插件宿主：统一插件目录、上游工具注册与内部工具执行。
     pub plugins: PluginHost,
     /// 摘要压缩缓存：只存内存，进程重启自然丢失。
@@ -118,6 +120,7 @@ pub fn run() {
                 secrets: SecretStore::new(&data_dir),
                 approvals: ApprovalRegistry::new(),
                 mcp: McpManager::new(),
+                scripts: crate::script::ScriptManager::new(&data_dir),
                 plugins,
                 compaction_cache: CompactionCache::new(),
                 memory,
@@ -173,6 +176,9 @@ pub fn run() {
             commands::plugin::save_mcp_plugin,
             commands::plugin::delete_plugin,
             commands::plugin::test_plugin,
+            commands::plugin::import_script_plugin,
+            commands::plugin::delete_script_plugin,
+            commands::plugin::list_script_plugins,
             commands::proactive::resolve_proactive_home,
             commands::proactive::list_proactive_services,
             // 旧 MCP 命令保留为薄兼容包装，底层仅操作 plugins 单一权威。

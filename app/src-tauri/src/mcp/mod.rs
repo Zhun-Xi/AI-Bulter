@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod manager;
+pub mod store;
 pub mod transport;
 
 pub use manager::McpManager;

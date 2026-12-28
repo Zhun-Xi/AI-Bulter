@@ -62,11 +62,15 @@ impl BuiltinProvider {
     }
 }
 
-/// 工具来源：内置 provider 或外部 MCP 服务器。
+/// 工具来源：内置能力、外部 MCP 服务器或脚本插件。
+///
+/// 具体属于哪一个工具集由 `ToolDefinition.server_id`（工具集条目 id）区分；
+/// `origin` 只决定组装/执行时委托给哪一类管理器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolOrigin {
-    Builtin(BuiltinProvider),
+    Builtin,
     Mcp,
+    Script,
 }
 
 /// 本轮是否把工具声明给模型。抄 Codex `ToolExposure` 的三档子集。
@@ -206,7 +210,7 @@ impl ToolDefinition {
     }
 
     pub fn is_builtin(&self) -> bool {
-        matches!(self.origin, ToolOrigin::Builtin(_))
+        matches!(self.origin, ToolOrigin::Builtin)
     }
 }
 
@@ -309,7 +313,7 @@ mod tests {
             "echo",
             "回显",
             serde_json::json!({"type": "object"}),
-            ToolOrigin::Builtin(BuiltinProvider::Echo),
+            ToolOrigin::Builtin,
         );
         assert_eq!(definition.model_name, "builtin-echo__echo");
         assert_eq!(definition.exposure, ToolExposure::Direct);

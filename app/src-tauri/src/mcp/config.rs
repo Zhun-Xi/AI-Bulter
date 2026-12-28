@@ -9,7 +9,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::store::mcp_store::McpServerRow;
 use crate::tools::BuiltinProvider;
 
 /// 工具加载策略。抄 deepseek-harness 的 `toolLoading`。
@@ -151,6 +150,24 @@ pub struct McpServerTestResult {
     pub tools: Vec<McpToolInfo>,
 }
 
+
+/// MCP 服务器的连接配置视图（供 `McpManager` 内部使用）：
+/// 通用启停/命名空间/超时来自 `plugins` 抽象工具集表，连接参数来自 MCP 自有配置表。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerRow {
+    pub id: String,
+    pub name: String,
+    pub transport_json: String,
+    pub enabled: bool,
+    pub is_builtin: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub server_name: Option<String>,
+    pub tool_loading: String,
+    pub tool_timeout_ms: Option<i64>,
+    pub startup_timeout_ms: Option<i64>,
+}
+
 /// 把持久化的 `transport_json` 还原为传输配置；非法 JSON 返回可读错误。
 pub fn parse_transport_json(transport_json: &str) -> AppResult<McpTransport> {
     serde_json::from_str(transport_json)
@@ -208,6 +225,20 @@ pub fn derive_server_name(
     all_rows: &[McpServerRow],
     existing_id: Option<&str>,
 ) -> String {
+    let taken: std::collections::HashSet<String> = all_rows
+        .iter()
+        .filter(|row| Some(row.id.as_str()) != existing_id)
+        .map(|row| row.name_namespace().to_string())
+        .collect();
+    derive_server_name_from_taken(display_name, server_id, &taken)
+}
+
+/// 在一组已占用的命名空间上派生唯一内部短名（供所有工具集类型共用查重）。
+pub fn derive_server_name_from_taken(
+    display_name: &str,
+    server_id: &str,
+    taken: &std::collections::HashSet<String>,
+) -> String {
     let lowered = display_name.trim().to_lowercase();
     let sanitized = crate::tools::naming::sanitize_tool_name(&lowered);
     let base = if sanitized.chars().all(|character| character == '_' || character == '-') {
@@ -221,12 +252,7 @@ pub fn derive_server_name(
         sanitized
     };
     let base: String = base.chars().take(MAX_SERVER_NAME_LENGTH).collect();
-    let taken: std::collections::HashSet<&str> = all_rows
-        .iter()
-        .filter(|row| Some(row.id.as_str()) != existing_id)
-        .map(|row| row.name_namespace())
-        .collect();
-    if !taken.contains(base.as_str()) {
+    if !taken.contains(&base) {
         return base;
     }
     let mut index = 2;
@@ -235,7 +261,7 @@ pub fn derive_server_name(
         let max_prefix = MAX_SERVER_NAME_LENGTH.saturating_sub(suffix.len());
         let prefix: String = base.chars().take(max_prefix).collect();
         let candidate = format!("{prefix}{suffix}");
-        if !taken.contains(candidate.as_str()) {
+        if !taken.contains(&candidate) {
             return candidate;
         }
         index += 1;
@@ -292,121 +318,24 @@ pub fn validate_transport_for(
     Ok(())
 }
 
-/// 校验超时设置：给定时必须为正。
-fn validate_timeouts(input: &McpServerInput) -> AppResult<()> {
-    for (label, value) in [
-        ("工具调用超时", input.tool_timeout_ms),
-        ("启动超时", input.startup_timeout_ms),
-    ] {
-        if let Some(ms) = value
-            && ms <= 0
-        {
-            return Err(AppError::InvalidInput(format!("{label}必须是正整数毫秒")));
-        }
-    }
-    Ok(())
-}
-
-/// 校验保存请求：名称非空且唯一、传输合法；内置条目只允许启停。
-///
-/// `existing` 是同 id 的已有行，`all_rows` 用于名称去重（会排除自身）。
-/// 内部短名不需要校验：它由后端从显示名派生，长度与字符集天然合法。
-pub fn validate_server_input(
-    input: &McpServerInput,
-    existing: Option<&McpServerRow>,
-    all_rows: &[McpServerRow],
-) -> AppResult<()> {
-    let name = input.name.trim();
-    if name.is_empty() {
-        return Err(AppError::InvalidInput("MCP 服务器名称不能为空".into()));
-    }
-    validate_transport(&input.transport)?;
-    validate_timeouts(input)?;
-
-    let duplicated = all_rows.iter().any(|row| {
-        Some(row.id.as_str()) != existing.map(|existing| existing.id.as_str())
-            && row.name.trim() == name
-    });
-    if duplicated {
-        return Err(AppError::InvalidInput(format!(
-            "MCP 服务器名称「{name}」已存在"
-        )));
-    }
-
-    if let Some(existing) = existing
-        && existing.is_builtin
-    {
-        let stored_name = existing.name.trim();
-        if stored_name != name {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 服务器不允许修改名称".into(),
-            ));
-        }
-        let stored_transport = parse_transport_json(&existing.transport_json)?;
-        if stored_transport != input.transport {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 服务器不允许修改传输方式".into(),
-            ));
-        }
-        if input
-            .tool_loading
-            .is_some_and(|loading| loading != ToolLoading::Eager)
-        {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 服务器不支持按需加载".into(),
-            ));
-        }
-        if input.tool_timeout_ms.is_some() || input.startup_timeout_ms.is_some() {
-            return Err(AppError::InvalidInput(
-                "内置 MCP 服务器不支持自定义超时".into(),
-            ));
-        }
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_row(id: &str, name: &str, is_builtin: bool) -> McpServerRow {
-        // 内置条目的传输在库里就是 builtin；只有外部条目才带真实 transport。
-        let transport_json = if is_builtin {
-            "{\"kind\":\"builtin\",\"provider\":\"echo\"}"
-        } else {
-            "{\"kind\":\"http\",\"url\":\"https://example.com/mcp\"}"
-        };
+    fn sample_row(id: &str, name: &str, _is_builtin: bool) -> McpServerRow {
         McpServerRow {
             id: id.to_string(),
             name: name.to_string(),
-            transport_json: transport_json.into(),
+            transport_json: "{\"kind\":\"http\",\"url\":\"https://example.com/mcp\"}".into(),
             enabled: false,
-            is_builtin,
+            is_builtin: false,
             created_at: 1,
             updated_at: 1,
             server_name: None,
             tool_loading: "eager".into(),
             tool_timeout_ms: None,
             startup_timeout_ms: None,
-        }
-    }
-
-    fn input(name: &str, transport: McpTransport) -> McpServerInput {
-        McpServerInput {
-            id: None,
-            name: name.to_string(),
-            transport,
-            enabled: None,
-            tool_loading: None,
-            tool_timeout_ms: None,
-            startup_timeout_ms: None,
-        }
-    }
-
-    fn http_transport() -> McpTransport {
-        McpTransport::Http {
-            url: "https://example.com/mcp".into(),
-            headers: vec![],
         }
     }
 
@@ -472,27 +401,16 @@ mod tests {
     }
 
     #[test]
-    fn empty_name_and_command_are_rejected() {
+    fn empty_command_and_invalid_http_url_are_rejected() {
         let transport = McpTransport::Stdio {
             command: "   ".into(),
             args: vec![],
             env: vec![],
             cwd: None,
         };
-        assert!(matches!(
-            validate_server_input(&input("   ", transport), None, &[]),
-            Err(AppError::InvalidInput(_))
-        ));
-        let transport = McpTransport::Stdio {
-            command: "   ".into(),
-            args: vec![],
-            env: vec![],
-            cwd: None,
-        };
-        assert!(matches!(
-            validate_server_input(&input("有效名称", transport), None, &[]),
-            Err(AppError::InvalidInput(_))
-        ));
+        assert!(validate_transport(&transport).is_err());
+        let bad_http = McpTransport::Http { url: "ftp://example.com".into(), headers: vec![] };
+        assert!(validate_transport(&bad_http).is_err());
     }
 
     #[test]
@@ -505,17 +423,6 @@ mod tests {
         };
         assert!(validate_transport_for(&transport, crate::platform::PlatformSupport::mobile()).is_err());
         assert!(validate_transport_for(&transport, crate::platform::PlatformSupport::desktop()).is_ok());
-    }
-
-    #[test]
-    fn invalid_http_url_is_rejected() {
-        let transport = McpTransport::Http {
-            url: "ftp://example.com/mcp".into(),
-            headers: vec![],
-        };
-        let request = input("远程服务器", transport);
-        let err = validate_server_input(&request, None, &[]).expect_err("非法 url 应被拒绝");
-        assert!(err.to_string().contains("http://"));
     }
 
     #[test]
@@ -552,76 +459,6 @@ mod tests {
             derive_server_name("github", "srv-1", &rows, Some("srv-1")),
             "github"
         );
-    }
-
-    #[test]
-    fn non_positive_timeouts_are_rejected() {
-        let mut request = input("服务器", http_transport());
-        request.tool_timeout_ms = Some(0);
-        assert!(validate_server_input(&request, None, &[]).is_err());
-    }
-
-    #[test]
-    fn duplicated_name_is_rejected_but_self_is_excluded() {
-        let rows = vec![sample_row("srv-1", "同名服务器", false)];
-        let request = input("同名服务器", http_transport());
-        assert!(matches!(
-            validate_server_input(&request, None, &rows),
-            Err(AppError::InvalidInput(_))
-        ));
-
-        let mut update = input("同名服务器", http_transport());
-        update.id = Some("srv-1".into());
-        assert!(validate_server_input(&update, Some(&rows[0]), &rows).is_ok());
-    }
-
-    #[test]
-    fn builtin_server_cannot_change_name_or_transport() {
-        let existing = sample_row("builtin-echo", "内置 Echo", true);
-        let rows = vec![existing.clone()];
-
-        let same_transport = parse_transport_json(&existing.transport_json).expect("解析失败");
-        let mut rename = input("改名", same_transport.clone());
-        rename.id = Some(existing.id.clone());
-        assert!(matches!(
-            validate_server_input(&rename, Some(&existing), &rows),
-            Err(AppError::InvalidInput(_))
-        ));
-
-        // 换一个 provider 才是「改传输方式」；同名 provider 属于合法保存。
-        let mut change_transport = input(
-            "内置 Echo",
-            McpTransport::Builtin {
-                provider: "memory".into(),
-            },
-        );
-        change_transport.id = Some(existing.id.clone());
-        assert!(matches!(
-            validate_server_input(&change_transport, Some(&existing), &rows),
-            Err(AppError::InvalidInput(_))
-        ));
-
-        let mut toggle_only = input("内置 Echo", same_transport);
-        toggle_only.id = Some(existing.id.clone());
-        toggle_only.enabled = Some(true);
-        assert!(validate_server_input(&toggle_only, Some(&existing), &rows).is_ok());
-    }
-
-    #[test]
-    fn builtin_server_rejects_external_only_fields() {
-        let existing = sample_row("builtin-echo", "内置 Echo", true);
-        let rows = vec![existing.clone()];
-        let transport = parse_transport_json(&existing.transport_json).expect("解析失败");
-
-        let mut with_timeout = input("内置 Echo", transport.clone());
-        with_timeout.id = Some(existing.id.clone());
-        with_timeout.tool_timeout_ms = Some(1000);
-        assert!(validate_server_input(&with_timeout, Some(&existing), &rows).is_err());
-
-        let mut on_demand = input("内置 Echo", transport);
-        on_demand.id = Some(existing.id.clone());
-        on_demand.tool_loading = Some(ToolLoading::OnDemand);
-        assert!(validate_server_input(&on_demand, Some(&existing), &rows).is_err());
     }
 
     #[test]

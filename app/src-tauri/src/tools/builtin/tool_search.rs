@@ -15,7 +15,7 @@ use crate::prompt::section::{
 };
 use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
+    ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 use crate::tools::registry::ToolRegistry;
 use crate::tools::VisibleTools;
@@ -52,7 +52,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["query"],
                 "additionalProperties": false
             }),
-            ToolOrigin::Builtin(BuiltinProvider::ToolSearch),
+            ToolOrigin::Builtin,
         )
         .with_approval(ToolApprovalSpec::SKIP)
         .with_search_hint("检索并加载按需工具的完整参数定义"),
@@ -428,7 +428,7 @@ mod tests {
             "echo",
             "回显",
             json!({"type": "object"}),
-            ToolOrigin::Builtin(BuiltinProvider::Echo),
+            ToolOrigin::Builtin,
         )]);
         let visible = registry.visible_tools();
         assert!(!visible.has_deferred());

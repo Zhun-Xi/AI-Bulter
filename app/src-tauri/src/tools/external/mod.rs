@@ -9,7 +9,7 @@
 //! 由 `tool_search` 按需提升（抄 DSH 的 `McpToolLoader`）。
 
 use crate::mcp::config::{McpToolInfo, ToolLoading, loose_tool_parameters_schema};
-use crate::store::mcp_store::McpServerRow;
+use crate::mcp::config::McpServerRow;
 use crate::tools::definition::{
     AllowAlways, ToolApprovalSpec, ToolDefinition, ToolExposure, ToolOrigin,
 };

@@ -24,6 +24,7 @@ fn test_state() -> crate::AppState {
         secrets: SecretStore::new(&std::env::temp_dir()),
         approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
         mcp: crate::mcp::McpManager::new(),
+        scripts: crate::script::ScriptManager::new(std::env::temp_dir()),
         plugins,
         compaction_cache: crate::llm::compaction::CompactionCache::new(),
         memory: crate::memory::MemoryService::new(std::env::temp_dir()),
@@ -174,7 +175,7 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
             .await
             .expect("列表失败")
             .len(),
-        4
+        6
     );
 
     let builtin_transport = McpTransport::Builtin {
@@ -283,7 +284,7 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
         .list_plugin_views(&state)
         .await
         .expect("列表失败");
-    assert_eq!(views.len(), 5);
+    assert_eq!(views.len(), 7);
     let registry = crate::agent::tool_assembly::build_tool_registry(&state).await;
     assert_eq!(registry.all_definitions().len(), 16);
     assert!(registry
@@ -387,7 +388,7 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
             .await
             .expect("列表失败")
             .len(),
-        4
+        6
     );
     assert!(matches!(
         state.plugins.delete_plugin(&state, &external_id),
@@ -659,9 +660,9 @@ async fn builtin_manifest_metadata_is_authoritative_and_unknown_builtin_is_diagn
             conn.execute(
                 "INSERT INTO plugins \
                  (id, name, description, version, source, enabled, is_system, \
-                  mcp_transport_json, created_at, updated_at) \
+                  created_at, updated_at) \
                  VALUES ('builtin-removed', '已移除插件', '', '1.0.0', 'builtin', 1, 0, \
-                         NULL, 1, 1)",
+                         1, 1)",
                 [],
             )?;
             Ok(())

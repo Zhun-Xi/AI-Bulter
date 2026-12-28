@@ -115,6 +115,18 @@ impl ToolRegistry {
     }
 
     /// 转成发给模型的工具声明：`Direct` 工具、白名单字段、可选注入 `intent`。
+    /// 按工具集条目 id（如内置 `builtin-tool_search`）设置暴露策略。
+    pub fn set_exposure_by_server_id(&mut self, server_id: &str, exposure: ToolExposure) -> usize {
+        let mut changed = 0;
+        for definition in self.tools.values_mut() {
+            if definition.server_id == server_id {
+                definition.exposure = exposure;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.visible()
             .into_iter()
@@ -228,10 +240,14 @@ fn prompt_visible_tools<'a>(
             continue;
         }
         visible.model_names.push(definition.model_name.clone());
-        if let ToolOrigin::Builtin(provider) = definition.origin
-            && !visible.providers.contains(&provider)
-        {
-            visible.providers.push(provider);
+        if definition.origin == ToolOrigin::Builtin {
+            for provider in BuiltinProvider::ALL {
+                if definition.server_id == provider.server_id()
+                    && !visible.providers.contains(provider)
+                {
+                    visible.providers.push(*provider);
+                }
+            }
         }
     }
     visible
@@ -250,8 +266,9 @@ fn compare_for_tools_segment(left: &ToolDefinition, right: &ToolDefinition) -> O
 
 fn origin_rank(origin: ToolOrigin) -> u8 {
     match origin {
-        ToolOrigin::Builtin(_) => 0,
+        ToolOrigin::Builtin => 0,
         ToolOrigin::Mcp => 1,
+        ToolOrigin::Script => 2,
     }
 }
 
@@ -278,7 +295,7 @@ mod tests {
             tool_name,
             "描述",
             serde_json::json!({"type": "object"}),
-            ToolOrigin::Builtin(provider),
+            ToolOrigin::Builtin,
         )
     }
 
@@ -383,10 +400,7 @@ mod tests {
     #[test]
     fn hidden_tools_are_registered_but_not_exposed() {
         let mut registry = ToolRegistry::new(vec![builtin("echo", BuiltinProvider::Echo)]);
-        registry.set_exposure_of_origin(
-            ToolOrigin::Builtin(BuiltinProvider::Echo),
-            ToolExposure::Hidden,
-        );
+        registry.set_exposure_by_server_id("builtin-echo", ToolExposure::Hidden);
         assert!(registry.visible().is_empty());
         assert!(registry.specs().is_empty());
         assert!(registry.resolve("builtin-echo__echo").is_some());
@@ -413,10 +427,7 @@ mod tests {
             "search_memory",
             BuiltinProvider::Memory,
         )]);
-        registry.set_exposure_of_origin(
-            ToolOrigin::Builtin(BuiltinProvider::Memory),
-            ToolExposure::Deferred,
-        );
+        registry.set_exposure_by_server_id("builtin-memory", ToolExposure::Deferred);
         let visible = registry.visible_tools();
         assert!(!visible.has_provider(BuiltinProvider::Memory));
         assert!(!visible.has_memory_writes());

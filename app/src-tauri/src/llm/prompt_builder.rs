@@ -33,7 +33,7 @@ pub fn render_system_prompt_for(prompt_context: &PromptContext) -> String {
         visible: &prompt_context.visible,
         date: &date,
         weekday,
-        mcp_instructions: &prompt_context.mcp_instructions,
+        toolset_sections: &prompt_context.toolset_sections,
     })
 }
 
@@ -650,10 +650,12 @@ mod tests {
     fn prompt_context_with_mcp_instructions_appends_them() {
         let context = PromptContext {
             visible: crate::tools::VisibleTools::default().with_memory_tools(),
-            mcp_instructions: vec![crate::prompt::assembly::McpInstructions {
-                server_name: "remote".into(),
-                text: "服务器自述说明".into(),
-            }],
+            toolset_sections: vec![crate::prompt::section::PromptSection::constant(
+                "mcp:remote:instructions",
+                crate::prompt::section::ORDER_MCP_SERVERS,
+                "服务器自述说明",
+            )
+            .without_interpolation()],
         };
         let system = render_system_prompt_for(&context);
         assert!(system.contains("服务器自述说明"));
@@ -677,7 +679,7 @@ mod tests {
         ]);
         let context = PromptContext {
             visible: registry.visible_tools(),
-            mcp_instructions: Vec::new(),
+            toolset_sections: crate::tools::builtin::tool_search::prompt_sections(),
         };
         let system = render_system_prompt_for(&context);
         assert!(system.contains("按需工具"), "应出现按需工具目录段");

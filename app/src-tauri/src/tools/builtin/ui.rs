@@ -10,7 +10,7 @@ use crate::prompt::section::PromptSection;
 use crate::store::models::MessageBlock;
 use crate::tools::builtin::{BuiltinExecuteContext, BuiltinExecuteFuture};
 use crate::tools::definition::{
-    BuiltinProvider, ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
+    ToolApprovalSpec, ToolCallResult, ToolDefinition, ToolOrigin,
 };
 
 pub const TOOL_SHOW_CARDS: &str = "show_cards";
@@ -52,7 +52,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["cardType", "itemIds"],
                 "additionalProperties": false
             }),
-            ToolOrigin::Builtin(BuiltinProvider::Ui),
+            ToolOrigin::Builtin,
         )
         .with_approval(ToolApprovalSpec::SKIP)
         .with_search_hint("在对话流里插入待办、日程或记忆卡片"),
@@ -75,7 +75,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["content", "intent"],
                 "additionalProperties": false
             }),
-            ToolOrigin::Builtin(BuiltinProvider::Ui),
+            ToolOrigin::Builtin,
         )
         .with_approval(ToolApprovalSpec::SKIP)
         // 消息即最终答复：本轮只调用了它且成功送达时直接收尾，

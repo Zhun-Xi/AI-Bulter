@@ -14,6 +14,7 @@ use crate::store::plugin_store;
 fn plugin_view_to_mcp_view(view: PluginView) -> Option<McpServerView> {
     let transport = match view.source {
         PluginSource::Mcp => view.mcp_transport?,
+        PluginSource::Script => return None,
         PluginSource::Builtin => {
             let provider = view.builtin_provider?;
             view.mcp_transport

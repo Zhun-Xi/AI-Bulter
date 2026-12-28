@@ -12,15 +12,17 @@ use crate::tools::definition::{BuiltinProvider, ToolDefinition, ToolOrigin};
 
 /// 按工具定义映射行为类型与自定义图标。
 pub fn classify_tool_behavior(definition: &ToolDefinition) -> (BehaviorType, Option<String>) {
+    let server_id = definition.server_id.as_str();
+    let is_ui = server_id == BuiltinProvider::Ui.server_id();
+    if is_ui {
+        return if definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER {
+            (BehaviorType::OutputText, Some("message-circle".to_string()))
+        } else {
+            (BehaviorType::OtherTool, Some("layout-grid".to_string()))
+        };
+    }
     match definition.origin {
-        ToolOrigin::Builtin(BuiltinProvider::Ui) => {
-            if definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER {
-                (BehaviorType::OutputText, Some("message-circle".to_string()))
-            } else {
-                (BehaviorType::OtherTool, Some("layout-grid".to_string()))
-            }
-        }
-        ToolOrigin::Builtin(BuiltinProvider::Memory) => {
+        ToolOrigin::Builtin if server_id == BuiltinProvider::Memory.server_id() => {
             let icon = match definition.tool_name.as_str() {
                 "search_memory" | "search_evidence" => "search",
                 "list_memories" => "database",
@@ -28,17 +30,18 @@ pub fn classify_tool_behavior(definition: &ToolDefinition) -> (BehaviorType, Opt
             };
             (BehaviorType::ReadWrite, Some(icon.to_string()))
         }
-        ToolOrigin::Builtin(BuiltinProvider::Schedule) => {
+        ToolOrigin::Builtin if server_id == BuiltinProvider::Schedule.server_id() => {
             (BehaviorType::ReadWrite, Some("calendar".to_string()))
         }
-        ToolOrigin::Builtin(BuiltinProvider::Time) => {
+        ToolOrigin::Builtin if server_id == BuiltinProvider::Time.server_id() => {
             (BehaviorType::OtherTool, Some("clock".to_string()))
         }
-        ToolOrigin::Builtin(BuiltinProvider::ToolSearch) => {
+        ToolOrigin::Builtin if server_id == BuiltinProvider::ToolSearch.server_id() => {
             (BehaviorType::Connector, Some("search".to_string()))
         }
-        ToolOrigin::Builtin(_) => (BehaviorType::OtherTool, Some("wrench".to_string())),
+        ToolOrigin::Builtin => (BehaviorType::OtherTool, Some("wrench".to_string())),
         ToolOrigin::Mcp => (BehaviorType::Connector, Some("plug".to_string())),
+        ToolOrigin::Script => (BehaviorType::OtherTool, Some("code".to_string())),
     }
 }
 
@@ -48,7 +51,7 @@ pub fn fallback_tool_intent(definition: Option<&ToolDefinition>, tool_name: &str
         .map(|definition| definition.tool_name.as_str())
         .unwrap_or(tool_name);
     if let Some(definition) = definition
-        && definition.origin == ToolOrigin::Builtin(BuiltinProvider::Ui)
+        && definition.server_id == crate::tools::BuiltinProvider::Ui.server_id()
     {
         return match name {
             crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER => {

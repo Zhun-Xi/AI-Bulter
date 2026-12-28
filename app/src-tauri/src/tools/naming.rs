@@ -49,6 +49,21 @@ pub fn build_mcp_model_name(server_name: &str, tool_name: &str) -> String {
     join_and_fit(&format!("{MCP_TOOL_PREFIX}{server_name}"), tool_name)
 }
 
+/// 拼接脚本插件工具的模型可见名：`script__<命名空间>__<工具>`。
+pub fn build_script_model_name(namespace: &str, tool_name: &str) -> String {
+    let base = format!(
+        "{}__{}__{}",
+        "script",
+        sanitize_tool_name(namespace),
+        sanitize_tool_name(tool_name)
+    );
+    if base.chars().count() <= MAX_MODEL_NAME_LENGTH {
+        base
+    } else {
+        fit_model_name_with_suffix(&base, &format!("_{}", fnv1a_hash_hex(&base)))
+    }
+}
+
 fn join_and_fit(server_part: &str, tool_name: &str) -> String {
     let base_name = format!(
         "{}{}{}",

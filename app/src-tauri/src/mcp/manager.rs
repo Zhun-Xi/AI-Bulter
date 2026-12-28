@@ -24,7 +24,7 @@ use crate::mcp::config::{
     McpServerTestResult, McpToolInfo, McpTransport, loose_tool_parameters_schema,
     parse_transport_json,
 };
-use crate::store::mcp_store::McpServerRow;
+use crate::mcp::config::McpServerRow;
 
 /// 建立连接（含初始化握手）的默认超时；服务器可单独覆盖。
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -174,6 +174,106 @@ impl McpManager {
                 Err(failure.error)
             }
         }
+    }
+
+    /// 自管连接配置的读写：按工具集 id 保存/删除 `transport_json`。
+    pub fn save_transport_config(
+        &self,
+        db: &crate::store::db::Database,
+        toolset_id: &str,
+        transport: &McpTransport,
+    ) -> AppResult<()> {
+        let transport_json = crate::mcp::config::transport_to_json(transport)?;
+        db.with_conn(|conn| crate::mcp::store::upsert_transport_json(conn, toolset_id, &transport_json))?;
+        self.invalidate(toolset_id);
+        Ok(())
+    }
+
+    pub fn transport_config(
+        &self,
+        db: &crate::store::db::Database,
+        toolset_id: &str,
+    ) -> AppResult<Option<McpTransport>> {
+        let json = db.with_conn(|conn| crate::mcp::store::find_transport_json(conn, toolset_id))?;
+        json.map(|text| parse_transport_json(&text)).transpose()
+    }
+
+    fn server_row(&self, db: &crate::store::db::Database, toolset_id: &str) -> AppResult<McpServerRow> {
+        db.with_conn(|conn| crate::mcp::store::find_mcp_server_row(conn, toolset_id))?
+            .ok_or_else(|| AppError::NotFound(format!("MCP 服务器 {} 不存在", toolset_id)))
+    }
+
+    /// 统一工具集接口：拉取该 MCP 服务器的工具列表与提示词（服务器自述 instructions）。
+    ///
+    /// 拉不到（停用/连接失败）只记日志并返回空工具集，不阻断本轮聊天组装。
+    pub async fn tool_set(
+        &self,
+        db: &crate::store::db::Database,
+        entry: &crate::store::plugin_store::PluginRow,
+    ) -> crate::tools::ToolSet {
+        let empty = || crate::tools::ToolSet {
+            id: entry.id.clone(),
+            origin: crate::tools::definition::ToolOrigin::Mcp,
+            tools: Vec::new(),
+            prompt_sections: Vec::new(),
+        };
+        let server = match self.server_row(db, &entry.id) {
+            Ok(row) => row,
+            Err(_) => return empty(),
+        };
+        if !server.enabled {
+            return empty();
+        }
+        let tools = match self.list_tools(&server).await {
+            Ok(tools) => tools,
+            Err(err) => {
+                tracing::warn!(server_id = %server.id, error = %err, "MCP 服务器不可用，跳过其工具集");
+                return empty();
+            }
+        };
+        let mut prompt_sections = Vec::new();
+        if let Some(instructions) = self.instructions(&server.id).await
+            && !instructions.trim().is_empty()
+        {
+            prompt_sections.push(
+                crate::prompt::section::PromptSection::constant(
+                    format!("mcp:{}:instructions", server.name_namespace()),
+                    crate::prompt::section::ORDER_MCP_SERVERS,
+                    instructions,
+                )
+                .without_interpolation(),
+            );
+        }
+        crate::tools::ToolSet {
+            id: entry.id.clone(),
+            origin: crate::tools::definition::ToolOrigin::Mcp,
+            tools: crate::tools::external::definitions_for_server(&server, &tools),
+            prompt_sections,
+        }
+    }
+
+    /// 按工具集 id 执行工具：内部读自有配置并检查启用状态，走原有超时/连接管理。
+    pub async fn call_tool_by_id(
+        &self,
+        db: &crate::store::db::Database,
+        toolset_id: &str,
+        tool_name: &str,
+        arguments: Value,
+    ) -> AppResult<String> {
+        let server = self.server_row(db, toolset_id)?;
+        if !server.enabled {
+            return Err(AppError::InvalidInput(format!("MCP 服务器 {} 已停用", toolset_id)));
+        }
+        let timeout_ms = server
+            .tool_timeout_ms
+            .filter(|ms| *ms > 0)
+            .unwrap_or(crate::tools::dispatch::DEFAULT_MCP_TOOL_TIMEOUT_MS);
+        tokio::time::timeout(
+            Duration::from_millis(timeout_ms as u64),
+            self.call_tool(&server, tool_name, arguments),
+        )
+        .await
+        .map_err(|_| AppError::Mcp(format!("工具调用超时（{} 秒）", timeout_ms / 1000)))?
     }
 
     /// 连通性测试：连接并列出工具，失败返回可读原因而不是抛错。

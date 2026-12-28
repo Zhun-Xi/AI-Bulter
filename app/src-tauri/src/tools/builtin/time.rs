@@ -3,8 +3,8 @@
 //! 系统提示词只带精确到天的日期（逐分钟变化会击穿厂商 prompt 前缀缓存），
 //! 模型需要「现在几点」「今天星期几」或做相对时间换算时，用本工具现查。
 //!
-//! 本工具只读系统时钟、无任何外部副作用，属于产品形态本身：不进 `plugins`
-//! 表、不可关闭，恒 `Direct`、恒 `Skip` 审批。
+//! 本工具只读系统时钟、无任何外部副作用，属于产品形态本身：在 `plugins`
+//! 总表中为系统常开条目（不可关闭），恒 `Direct`、恒 `Skip` 审批。
 
 use chrono::{Local, SecondsFormat, TimeZone};
 use serde_json::{Value, json};
@@ -27,7 +27,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             "查询当前的本地日期与时间（精确到秒，含星期与时区偏移）。\
 需要知道现在几点、今天/明天是哪天或做相对时间换算时调用，不要凭猜测给出当前时间。",
             parameters(),
-            ToolOrigin::Builtin(BuiltinProvider::Time),
+            ToolOrigin::Builtin,
         )
         .with_approval(ToolApprovalSpec::SKIP)
         .with_search_hint("查询当前日期和时间"),

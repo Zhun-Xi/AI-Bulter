@@ -12,8 +12,10 @@ pub mod intent;
 pub mod naming;
 pub mod projection;
 pub mod registry;
+pub mod toolset;
 
 pub use definition::{
     AllowAlways, BuiltinProvider, ToolApprovalSpec, ToolDefinition, ToolExposure, ToolOrigin,
 };
 pub use registry::{ToolRegistry, VisibleTools};
+pub use toolset::ToolSet;

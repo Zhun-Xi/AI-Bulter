@@ -16,7 +16,6 @@ use serde_json::Value;
 use crate::AppState;
 use crate::error::{AppError, AppResult};
 use crate::memory::models::MemoryTurnContext;
-use crate::store::mcp_store;
 use crate::tools::builtin;
 use crate::tools::definition::{ToolCallResult, ToolDefinition, ToolOrigin};
 use crate::tools::registry::ToolRegistry;
@@ -33,7 +32,20 @@ const TRUNCATION_SUFFIX: &str = "…（已截断）";
 pub struct DispatchContext<'a> {
     pub state: &'a AppState,
     pub memory_context: &'a MemoryTurnContext,
+    /// 工具调用嵌套深度：模型直接发起为 0，脚本内 callTool 每次 +1。
+    pub call_depth: u32,
+    /// 当前调用链上经过的脚本工具集 id（防自/互递归排队死锁）。
+    pub script_stack: Vec<String>,
 }
+
+impl<'a> DispatchContext<'a> {
+    pub fn new(state: &'a AppState, memory_context: &'a MemoryTurnContext) -> Self {
+        Self { state, memory_context, call_depth: 0, script_stack: Vec::new() }
+    }
+}
+
+/// 脚本内 `callTool` 允许的最大嵌套层数。
+pub const MAX_SCRIPT_CALL_DEPTH: u32 = 3;
 
 /// 执行一次工具调用。所有错误都转成 `ToolCallResult`，不向上抛。
 pub async fn dispatch(
@@ -43,10 +55,10 @@ pub async fn dispatch(
     arguments: Value,
 ) -> ToolCallResult {
     match definition.origin {
-        ToolOrigin::Builtin(provider) => {
+        ToolOrigin::Builtin => {
             let outcome = tokio::time::timeout(
                 BUILTIN_TOOL_TIMEOUT,
-                execute_builtin(context, registry, provider, definition, arguments, now_millis()),
+                execute_builtin(context, registry, definition, arguments, now_millis()),
             )
             .await;
             match outcome {
@@ -59,51 +71,27 @@ pub async fn dispatch(
             }
         }
         ToolOrigin::Mcp => {
-            let row = match context
+            match context
                 .state
-                .db
-                .with_conn(|conn| mcp_store::find_mcp_server_row(conn, &definition.server_id))
+                .mcp
+                .call_tool_by_id(
+                    &context.state.db,
+                    &definition.server_id,
+                    &definition.tool_name,
+                    arguments,
+                )
+                .await
             {
-                Ok(Some(row)) => row,
-                Ok(None) => {
-                    return ToolCallResult::failure(format!(
-                        "MCP 服务器 {} 不存在",
-                        definition.server_id
-                    ));
-                }
-                Err(err) => {
-                    return ToolCallResult::failure(format!("读取 MCP 配置失败: {err}"));
-                }
-            };
-            if !row.enabled {
-                return ToolCallResult::failure(format!(
-                    "MCP 服务器 {} 已停用",
-                    definition.server_id
-                ));
+                Ok(text) => ToolCallResult::success(truncate_tool_result(text)),
+                Err(err) => ToolCallResult::failure(format!("工具执行失败: {err}")),
             }
-            let timeout = row
-                .tool_timeout_ms
-                .filter(|ms| *ms > 0)
-                .map(|ms| Duration::from_millis(ms as u64))
-                .unwrap_or_else(|| {
-                    Duration::from_millis(DEFAULT_MCP_TOOL_TIMEOUT_MS as u64)
-                });
-            let outcome = tokio::time::timeout(
-                timeout,
-                context
-                    .state
-                    .mcp
-                    .call_tool(&row, &definition.tool_name, arguments),
-            )
-            .await;
-            match outcome {
-                Ok(Ok(text)) => ToolCallResult::success(truncate_tool_result(text)),
-                Ok(Err(err)) => ToolCallResult::failure(format!("工具执行失败: {err}")),
-                Err(_) => ToolCallResult::failure(format!(
-                    "工具执行超时（{} 秒）",
-                    timeout.as_secs()
-                )),
-            }
+        }
+        ToolOrigin::Script => {
+            context
+                .state
+                .scripts
+                .call_tool(context, &definition.server_id, &definition.tool_name, arguments)
+                .await
         }
     }
 }
@@ -112,12 +100,14 @@ pub async fn dispatch(
 async fn execute_builtin(
     context: &DispatchContext<'_>,
     registry: &mut ToolRegistry,
-    provider: crate::tools::BuiltinProvider,
     definition: &ToolDefinition,
     arguments: Value,
     now_ms: i64,
 ) -> Result<ToolCallResult, String> {
-    let capability = builtin::capability_of(provider);
+    let capability = builtin::BUILTIN_CAPABILITIES
+        .iter()
+        .find(|cap| builtin::server_id_of(cap.provider_str) == definition.server_id)
+        .ok_or_else(|| format!("未知内置工具集: {}", definition.server_id))?;
     let mut execute_context = builtin::BuiltinExecuteContext {
         state: context.state,
         memory_context: context.memory_context,
@@ -155,6 +145,52 @@ pub fn resolve<'a>(
         .ok_or_else(|| AppError::InvalidInput(format!("未知工具: {model_name}")))
 }
 
+/// 按模型可见名只读解析工具定义（供脚本内 `callTool` 使用，不要求调用方持有本轮注册表）。
+pub async fn resolve_tool_by_model_name(state: &AppState, model_name: &str) -> Option<ToolDefinition> {
+    // 1) 内置工具
+    for capability in builtin::BUILTIN_CAPABILITIES {
+        if let Some(ts) = builtin::tool_set_by_id(&builtin::server_id_of(capability.provider_str)) {
+            if let Some(def) = ts.tools.into_iter().find(|t| t.model_name == model_name) {
+                return Some(def);
+            }
+        }
+        let _ = capability;
+    }
+    // 2) 已启用的外部 MCP 服务器（优先读连接缓存目录）
+    let mcp_rows = state
+        .db
+        .with_conn(|conn| crate::mcp::store::list_mcp_server_rows(conn))
+        .unwrap_or_default();
+    for row in mcp_rows.into_iter().filter(|row| row.enabled) {
+        if let Ok(tools) = state.mcp.list_tools(&row).await {
+            if let Some(def) = crate::tools::external::definitions_for_server(&row, &tools)
+                .into_iter()
+                .find(|t| t.model_name == model_name)
+            {
+                return Some(def);
+            }
+        }
+    }
+    // 3) 脚本插件（仅平台开放时）
+    let script_rows = state
+        .db
+        .with_conn(|conn| crate::store::plugin_store::list_plugin_rows(conn))
+        .unwrap_or_default();
+    for row in script_rows
+        .into_iter()
+        .filter(|row| row.enabled && row.source == "script")
+    {
+        if let Some(def) = state
+            .scripts
+            .find_tool_definition(&state.db, &row, model_name)
+            .await
+        {
+            return Some(def);
+        }
+    }
+    None
+}
+
 fn now_millis() -> i64 {
     crate::session::now_millis()
 }
@@ -185,6 +221,7 @@ mod tests {
             secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
+            scripts: crate::script::ScriptManager::new(std::env::temp_dir()),
             plugins,
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
             memory: crate::memory::MemoryService::new(std::env::temp_dir()),
@@ -209,10 +246,8 @@ mod tests {
     async fn echo_executes_in_process() {
         let state = test_state();
         let mut registry = ToolRegistry::new(builtin::echo::tool_definitions());
-        let context = DispatchContext {
-            state: &state,
-            memory_context: &memory_context(),
-        };
+        let mc = memory_context();
+        let context = DispatchContext::new(&state, &mc);
         let definition = echo_definition();
         let result = dispatch(
             &context,
@@ -230,10 +265,8 @@ mod tests {
     async fn ui_tool_returns_message_block() {
         let state = test_state();
         let mut registry = ToolRegistry::new(builtin::ui::tool_definitions());
-        let context = DispatchContext {
-            state: &state,
-            memory_context: &memory_context(),
-        };
+        let mc = memory_context();
+        let context = DispatchContext::new(&state, &mc);
         let definition = registry
             .resolve("builtin-ui__send_message_to_user")
             .expect("应存在")
@@ -253,10 +286,8 @@ mod tests {
     async fn time_tool_executes_in_process() {
         let state = test_state();
         let mut registry = ToolRegistry::new(builtin::time::tool_definitions());
-        let context = DispatchContext {
-            state: &state,
-            memory_context: &memory_context(),
-        };
+        let mc = memory_context();
+        let context = DispatchContext::new(&state, &mc);
         let definition = registry
             .resolve("builtin-time__get_current_time")
             .expect("应存在")
@@ -287,10 +318,8 @@ mod tests {
             .with_exposure(crate::tools::ToolExposure::Deferred),
         );
         let mut registry = ToolRegistry::new(definitions);
-        let context = DispatchContext {
-            state: &state,
-            memory_context: &memory_context(),
-        };
+        let mc = memory_context();
+        let context = DispatchContext::new(&state, &mc);
         let definition = registry
             .resolve("builtin-tool_search__tool_search")
             .expect("应存在")
@@ -318,10 +347,8 @@ mod tests {
         let mut registry = ToolRegistry::new(Vec::new());
         let mut definition = echo_definition();
         definition.tool_name = "missing".into();
-        let context = DispatchContext {
-            state: &state,
-            memory_context: &memory_context(),
-        };
+        let mc = memory_context();
+        let context = DispatchContext::new(&state, &mc);
         let result = dispatch(&context, &mut registry, &definition, serde_json::json!({})).await;
         assert!(result.is_error);
         assert!(result.content.contains("不支持") || result.content.contains("失败"));
@@ -338,10 +365,8 @@ mod tests {
             serde_json::json!({"type": "object"}),
             ToolOrigin::Mcp,
         );
-        let context = DispatchContext {
-            state: &state,
-            memory_context: &memory_context(),
-        };
+        let mc = memory_context();
+        let context = DispatchContext::new(&state, &mc);
         let result = dispatch(&context, &mut registry, &definition, serde_json::json!({})).await;
         assert!(result.is_error);
         assert!(result.content.contains("不存在"));

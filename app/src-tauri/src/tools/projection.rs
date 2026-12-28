@@ -67,7 +67,7 @@ pub const INTENT_PROPERTY: &str = "intent";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::definition::{BuiltinProvider, ToolOrigin};
+    use crate::tools::definition::ToolOrigin;
 
     fn definition(parameters: Value) -> ToolDefinition {
         ToolDefinition::new(
@@ -75,7 +75,7 @@ mod tests {
             "echo",
             "回显",
             parameters,
-            ToolOrigin::Builtin(BuiltinProvider::Echo),
+            ToolOrigin::Builtin,
         )
     }
 

@@ -732,13 +732,111 @@ impl BuiltinPlugin for UiPlugin {
     }
 }
 
-/// 启动装配的内置插件全集（顺序与旧 `mcp_servers` 列表保持稳定：内置条目在前）。
+
+pub struct TimePlugin;
+
+impl BuiltinPlugin for TimePlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: "builtin-time".to_string(),
+            name: "当前时间".to_string(),
+            description: "查询当前本地日期与时间，属于聊天流程常开的内置工具。".to_string(),
+            version: "1.0.0".to_string(),
+            source: PluginSource::Builtin,
+            builtin_provider: None,
+        }
+    }
+
+    fn internal_tools(&self) -> Vec<InternalToolSpec> {
+        crate::tools::builtin::time::tool_definitions()
+            .into_iter()
+            .map(|definition| InternalToolSpec {
+                tool_name: definition.tool_name,
+                description: definition.description,
+                parameters: definition.parameters,
+            })
+            .collect()
+    }
+
+    fn call_internal_tool<'a>(
+        &'a self,
+        ctx: &'a PluginInvokeContext<'a>,
+        tool_name: &'a str,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
+        let result = crate::tools::builtin::time::execute(tool_name, arguments, ctx.now_ms);
+        Box::pin(async move {
+            let content = result.map_err(AppError::InvalidInput)?;
+            Ok(InternalToolOutput::text(content))
+        })
+    }
+
+    fn is_system(&self) -> bool {
+        true
+    }
+
+    fn auto_approve_internal_tools(&self, _tool_name: &str) -> bool {
+        true
+    }
+}
+
+pub struct ToolSearchPlugin;
+
+impl BuiltinPlugin for ToolSearchPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: "builtin-tool_search".to_string(),
+            name: "按需工具检索".to_string(),
+            description: "在存在按需工具时检索并加载其完整参数定义。".to_string(),
+            version: "1.0.0".to_string(),
+            source: PluginSource::Builtin,
+            builtin_provider: None,
+        }
+    }
+
+    fn internal_tools(&self) -> Vec<InternalToolSpec> {
+        crate::tools::builtin::tool_search::tool_definitions()
+            .into_iter()
+            .map(|definition| InternalToolSpec {
+                tool_name: definition.tool_name,
+                description: definition.description,
+                parameters: definition.parameters,
+            })
+            .collect()
+    }
+
+    fn call_internal_tool<'a>(
+        &'a self,
+        ctx: &'a PluginInvokeContext<'a>,
+        _tool_name: &'a str,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
+        Box::pin(async move {
+            // 工具检索会修改工具表，常规聊天由 dispatch 负责；宿主接口保留显式报错以避免歧义。
+            let _ = ctx;
+            let _ = arguments;
+            Err(AppError::InvalidInput("工具检索请通过聊天工具分派调用".into()))
+        })
+    }
+
+    fn is_system(&self) -> bool {
+        true
+    }
+
+    fn auto_approve_internal_tools(&self, _tool_name: &str) -> bool {
+        true
+    }
+}
+
+/// 启动装配的内置插件全集（6 个内置工具集，与 `plugins` 总表内置条目一一对应）。
 pub fn builtin_plugins() -> Vec<Box<dyn BuiltinPlugin>> {
     vec![
         Box::new(EchoPlugin),
         Box::new(MemoryPlugin),
         Box::new(SchedulePlugin),
         Box::new(UiPlugin),
+        Box::new(TimePlugin),
+        Box::new(ToolSearchPlugin),
     ]
 }
 
@@ -758,7 +856,9 @@ mod tests {
                 "builtin-echo",
                 "builtin-memory",
                 "builtin-schedule",
-                "builtin-ui"
+                "builtin-ui",
+                "builtin-time",
+                "builtin-tool_search"
             ]
         );
         let providers: Vec<Option<&str>> = manifests
@@ -767,7 +867,7 @@ mod tests {
             .collect();
         assert_eq!(
             providers,
-            [Some("echo"), Some("memory"), Some("schedule"), None]
+            [Some("echo"), Some("memory"), Some("schedule"), None, None, None]
         );
         let echo = &plugins[0];
         assert!(!echo.default_enabled());

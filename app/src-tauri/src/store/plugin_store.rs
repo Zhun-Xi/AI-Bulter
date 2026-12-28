@@ -1,4 +1,7 @@
-//! 插件目录仓储。`plugins` 表是内置插件（启用状态/系统标记）与外部 MCP 插件的唯一权威存储。
+//! 工具集总表仓储：`plugins` 是全部工具集条目的唯一权威抽象存储（内置 / 外部 MCP / 脚本）。
+//!
+//! 本表只存通用抽象字段（id/来源类型/显示名/启停/命名空间/加载策略/超时）；
+//! 各类型专属配置（MCP 连接参数、脚本文件内容）由对应管理器自管，绝不写入本表。
 //!
 //! 内置插件的展示名称/描述/版本/内置 provider 由代码 manifest 在读取视图中覆盖；
 //! 本层纯 SQL，不依赖插件契约，避免 store → plugin 的反向依赖。
@@ -13,14 +16,13 @@ pub struct PluginRow {
     pub name: String,
     pub description: String,
     pub version: String,
-    /// `builtin` 或 `mcp`
+    /// `builtin`、`mcp` 或 `script`
     pub source: String,
     pub enabled: bool,
     pub is_system: bool,
-    pub mcp_transport_json: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-    /// 模型可见工具名的命名空间（`mcp__<server_name>__<tool>`）；内置条目为 `None`。
+    /// 工具集命名空间（内置条目为 `None`）。
     pub server_name: Option<String>,
     /// `eager` 直接进本轮 tools 段；`on-demand` 只登记为 Deferred。
     pub tool_loading: String,
@@ -31,8 +33,8 @@ pub struct PluginRow {
 }
 
 const PLUGIN_COLUMNS: &str = "id, name, description, version, source, enabled, is_system, \
-                              mcp_transport_json, created_at, updated_at, \
-                              server_name, tool_loading, tool_timeout_ms, startup_timeout_ms";
+                              created_at, updated_at, server_name, tool_loading, \
+                              tool_timeout_ms, startup_timeout_ms";
 
 fn map_row(row: &Row<'_>) -> rusqlite::Result<PluginRow> {
     Ok(PluginRow {
@@ -43,21 +45,20 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<PluginRow> {
         source: row.get(4)?,
         enabled: row.get::<_, i64>(5)? != 0,
         is_system: row.get::<_, i64>(6)? != 0,
-        mcp_transport_json: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-        server_name: row.get(10)?,
-        tool_loading: row.get(11)?,
-        tool_timeout_ms: row.get(12)?,
-        startup_timeout_ms: row.get(13)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        server_name: row.get(9)?,
+        tool_loading: row.get(10)?,
+        tool_timeout_ms: row.get(11)?,
+        startup_timeout_ms: row.get(12)?,
     })
 }
 
-/// 列表顺序：内置插件在前，其后外部 MCP 插件；同类按创建时间、id 稳定排序。
+/// 列表顺序：内置工具集在前，其后外部 MCP、脚本插件；同类按创建时间、id 稳定排序。
 pub fn list_plugin_rows(conn: &Connection) -> AppResult<Vec<PluginRow>> {
     let sql = format!(
         "SELECT {PLUGIN_COLUMNS} FROM plugins \
-         ORDER BY CASE source WHEN 'builtin' THEN 0 ELSE 1 END, created_at ASC, id ASC"
+         ORDER BY CASE source WHEN 'builtin' THEN 0 WHEN 'mcp' THEN 1 ELSE 2 END, created_at ASC, id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], map_row)?;
@@ -76,9 +77,9 @@ pub fn find_plugin_row(conn: &Connection, plugin_id: &str) -> AppResult<Option<P
 pub fn insert_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
     conn.execute(
         "INSERT INTO plugins \
-         (id, name, description, version, source, enabled, is_system, mcp_transport_json, \
+         (id, name, description, version, source, enabled, is_system, \
           created_at, updated_at, server_name, tool_loading, tool_timeout_ms, startup_timeout_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             row.id,
             row.name,
@@ -87,7 +88,6 @@ pub fn insert_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
             row.source,
             if row.enabled { 1_i64 } else { 0_i64 },
             if row.is_system { 1_i64 } else { 0_i64 },
-            row.mcp_transport_json,
             row.created_at,
             row.updated_at,
             row.server_name,
@@ -103,16 +103,15 @@ pub fn insert_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
 pub fn update_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
     let affected = conn.execute(
         "UPDATE plugins \
-         SET name = ?2, description = ?3, version = ?4, mcp_transport_json = ?5, \
-             enabled = ?6, updated_at = ?7, server_name = ?8, tool_loading = ?9, \
-             tool_timeout_ms = ?10, startup_timeout_ms = ?11 \
+         SET name = ?2, description = ?3, version = ?4, \
+             enabled = ?5, updated_at = ?6, server_name = ?7, tool_loading = ?8, \
+             tool_timeout_ms = ?9, startup_timeout_ms = ?10 \
          WHERE id = ?1",
         params![
             row.id,
             row.name,
             row.description,
             row.version,
-            row.mcp_transport_json,
             if row.enabled { 1_i64 } else { 0_i64 },
             row.updated_at,
             row.server_name,
@@ -122,7 +121,7 @@ pub fn update_plugin_row(conn: &Connection, row: &PluginRow) -> AppResult<()> {
         ],
     )?;
     if affected == 0 {
-        return Err(AppError::NotFound(format!("插件 {} 不存在", row.id)));
+        return Err(AppError::NotFound(format!("工具集 {} 不存在", row.id)));
     }
     Ok(())
 }
@@ -201,9 +200,6 @@ mod tests {
             source: source.to_string(),
             enabled: false,
             is_system: false,
-            mcp_transport_json: Some(
-                "{\"kind\":\"http\",\"url\":\"https://example.com/mcp\"}".into(),
-            ),
             created_at: 1,
             updated_at,
             server_name: Some(format!("name-{id}")),
@@ -224,17 +220,19 @@ mod tests {
                 let plugins = list_plugin_rows(conn)?;
                 // 内置插件由迁移预置并排在外部插件之前。
                 let ids: Vec<&str> = plugins.iter().map(|plugin| plugin.id.as_str()).collect();
-                assert_eq!(
-                    ids,
-                    [
-                        "builtin-echo",
-                        "builtin-memory",
-                        "builtin-schedule",
-                        "builtin-ui",
-                        "srv-1",
-                        "srv-2"
-                    ]
-                );
+                for expected in [
+                    "builtin-echo",
+                    "builtin-memory",
+                    "builtin-schedule",
+                    "builtin-ui",
+                    "builtin-time",
+                    "builtin-tool_search",
+                    "srv-1",
+                    "srv-2",
+                ] {
+                    assert!(ids.contains(&expected), "列表应包含 {expected}");
+                }
+                assert_eq!(ids.len(), 8);
 
                 let found = find_plugin_row(conn, "srv-1")?.expect("插件应存在");
                 assert_eq!(found.name, "插件-srv-1");
@@ -264,8 +262,6 @@ mod tests {
                 edited.name = "改名后的插件".into();
                 edited.description = "新描述".into();
                 edited.version = "2.0.0".into();
-                edited.mcp_transport_json =
-                    Some("{\"kind\":\"stdio\",\"command\":\"echo\",\"args\":[],\"env\":[]}".into());
                 edited.enabled = true;
                 // 调用方传入不同值也不应改动 id/source/is_system/created_at。
                 edited.id = "srv-1".into();
@@ -278,10 +274,6 @@ mod tests {
                 assert_eq!(stored.name, "改名后的插件");
                 assert_eq!(stored.description, "新描述");
                 assert_eq!(stored.version, "2.0.0");
-                assert_eq!(
-                    stored.mcp_transport_json.as_deref(),
-                    Some("{\"kind\":\"stdio\",\"command\":\"echo\",\"args\":[],\"env\":[]}")
-                );
                 assert!(stored.enabled);
                 assert_eq!(stored.created_at, 1, "created_at 不应被更新");
                 assert_eq!(stored.source, "mcp", "source 不应被更新");

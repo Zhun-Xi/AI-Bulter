@@ -131,6 +131,19 @@ pub fn capability_of(provider: BuiltinProvider) -> &'static BuiltinCapability {
         .expect("内置能力登记表缺少 provider")
 }
 
+/// 按内置工具集条目 id（`builtin-<provider_str>`）取统一工具集（工具 + 提示词段落）。
+pub fn tool_set_by_id(server_id: &str) -> Option<crate::tools::ToolSet> {
+    let capability = BUILTIN_CAPABILITIES
+        .iter()
+        .find(|cap| server_id_of(cap.provider_str) == server_id)?;
+    Some(crate::tools::ToolSet {
+        id: server_id.to_string(),
+        origin: crate::tools::definition::ToolOrigin::Builtin,
+        tools: (capability.tool_definitions)(),
+        prompt_sections: (capability.prompt_sections)(),
+    })
+}
+
 /// 收集所有内置 provider 的提示词段落。
 pub fn prompt_sections() -> Vec<PromptSection> {
     let mut sections = Vec::new();

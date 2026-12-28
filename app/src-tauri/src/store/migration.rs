@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
-pub const LATEST_SCHEMA_VERSION: i32 = 20;
+pub const LATEST_SCHEMA_VERSION: i32 = 21;
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../../migrations/0001_init.sql")),
@@ -72,6 +72,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
         20,
         include_str!("../../migrations/0020_conversation_title_source.sql"),
     ),
+    (
+        21,
+        include_str!("../../migrations/0021_toolset_abstraction.sql"),
+    ),
 ];
 
 /// 幂等迁移：已执行过的版本会跳过。
@@ -131,6 +135,7 @@ mod tests {
                     "model_configs",
                     "app_settings",
                     "plugins",
+                    "mcp_server_configs",
                     "tool_approval_rules",
                     "conversation_folders",
                     "history_round_links",
@@ -148,23 +153,14 @@ mod tests {
                     "旧表 mcp_servers 应在 0017 迁移后删除"
                 );
 
-                // 内置 Echo 随迁移预置且默认停用；传输/provider 语义保留。
-                let (source, mcp_transport_json, enabled, is_system): (
-                    String,
-                    Option<String>,
-                    i64,
-                    i64,
-                ) = conn.query_row(
-                    "SELECT source, mcp_transport_json, enabled, is_system \
+                // 内置 Echo 在总表默认停用（通用抽象字段），专属配置不入总表。
+                let (source, enabled, is_system): (String, i64, i64) = conn.query_row(
+                    "SELECT source, enabled, is_system \
                      FROM plugins WHERE id = 'builtin-echo'",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
                 assert_eq!(source, "builtin");
-                assert_eq!(
-                    mcp_transport_json.as_deref(),
-                    Some("{\"kind\":\"builtin\",\"provider\":\"echo\"}")
-                );
                 assert_eq!(enabled, 0, "内置 Echo 默认应停用");
                 assert_eq!(is_system, 0);
 
@@ -192,39 +188,24 @@ mod tests {
                 }
 
                 // 内置记忆库随迁移预置且默认启用。
-                let (source, mcp_transport_json, enabled, is_system): (
-                    String,
-                    Option<String>,
-                    i64,
-                    i64,
-                ) = conn.query_row(
-                    "SELECT source, mcp_transport_json, enabled, is_system \
+                let (source, enabled, is_system): (String, i64, i64) = conn.query_row(
+                    "SELECT source, enabled, is_system \
                      FROM plugins WHERE id = 'builtin-memory'",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
                 assert_eq!(source, "builtin");
-                assert_eq!(
-                    mcp_transport_json.as_deref(),
-                    Some("{\"kind\":\"builtin\",\"provider\":\"memory\"}")
-                );
                 assert_eq!(enabled, 1, "内置记忆库默认应启用");
                 assert_eq!(is_system, 0);
 
                 // 内置交互工具为系统插件：始终启用、不可禁用。
-                let (source, mcp_transport_json, enabled, is_system): (
-                    String,
-                    Option<String>,
-                    i64,
-                    i64,
-                ) = conn.query_row(
-                    "SELECT source, mcp_transport_json, enabled, is_system \
+                let (source, enabled, is_system): (String, i64, i64) = conn.query_row(
+                    "SELECT source, enabled, is_system \
                      FROM plugins WHERE id = 'builtin-ui'",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
                 assert_eq!(source, "builtin");
-                assert!(mcp_transport_json.is_none());
                 assert_eq!(enabled, 1, "内置交互工具默认应启用");
                 assert_eq!(is_system, 1, "内置交互工具应为系统插件");
 
@@ -254,22 +235,13 @@ mod tests {
                 }
 
                 // 内置日程随迁移预置且默认启用；除 delete_schedule 外 5 条 allow。
-                let (source, mcp_transport_json, enabled, is_system): (
-                    String,
-                    Option<String>,
-                    i64,
-                    i64,
-                ) = conn.query_row(
-                    "SELECT source, mcp_transport_json, enabled, is_system \
+                let (source, enabled, is_system): (String, i64, i64) = conn.query_row(
+                    "SELECT source, enabled, is_system \
                      FROM plugins WHERE id = 'builtin-schedule'",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
                 assert_eq!(source, "builtin");
-                assert_eq!(
-                    mcp_transport_json.as_deref(),
-                    Some("{\"kind\":\"builtin\",\"provider\":\"schedule\"}")
-                );
                 assert_eq!(enabled, 1, "内置日程默认应启用");
                 assert_eq!(is_system, 0);
                 let schedule_allowed: i64 = conn.query_row(
@@ -623,8 +595,10 @@ mod tests {
                     i64,
                 )> {
                     Ok(conn.query_row(
-                        "SELECT source, name, mcp_transport_json, enabled, is_system, \
-                                created_at, updated_at FROM plugins WHERE id = ?1",
+                        "SELECT p.source, p.name, \
+                                (SELECT c.transport_json FROM mcp_server_configs c WHERE c.toolset_id = p.id), \
+                                p.enabled, p.is_system, p.created_at, p.updated_at \
+                         FROM plugins p WHERE p.id = ?1",
                         [id],
                         |row| {
                             Ok((
@@ -640,36 +614,24 @@ mod tests {
                     )?)
                 };
 
-                let (source, name, transport, enabled, is_system, _, _) =
+                let (source, name, _transport, enabled, is_system, _, _) =
                     query_plugin("builtin-echo")?;
                 assert_eq!(source, "builtin");
                 assert_eq!(name, "内置 Echo（联调）");
-                assert_eq!(
-                    transport.as_deref(),
-                    Some("{\"kind\":\"builtin\",\"provider\":\"echo\"}")
-                );
                 assert_eq!(enabled, 1, "Echo 的启用状态应无损迁移");
                 assert_eq!(is_system, 0);
 
-                let (source, _, transport, enabled, _, _, _) = query_plugin("builtin-memory")?;
+                let (source, _, _, enabled, _, _, _) = query_plugin("builtin-memory")?;
                 assert_eq!(source, "builtin");
-                assert_eq!(
-                    transport.as_deref(),
-                    Some("{\"kind\":\"builtin\",\"provider\":\"memory\"}")
-                );
                 assert_eq!(enabled, 1);
 
-                let (source, _, transport, enabled, _, _, _) = query_plugin("builtin-schedule")?;
+                let (source, _, _, enabled, _, _, _) = query_plugin("builtin-schedule")?;
                 assert_eq!(source, "builtin");
-                assert_eq!(
-                    transport.as_deref(),
-                    Some("{\"kind\":\"builtin\",\"provider\":\"schedule\"}")
-                );
                 assert_eq!(enabled, 0, "日程的停用状态应无损迁移");
 
                 let (source, _, transport, enabled, is_system, _, _) = query_plugin("builtin-ui")?;
                 assert_eq!(source, "builtin");
-                assert!(transport.is_none());
+                assert!(transport.is_none(), "内置 UI 不在 MCP 配置表");
                 assert_eq!(enabled, 1);
                 assert_eq!(is_system, 1);
 
@@ -718,9 +680,9 @@ mod tests {
 
                 run_migrations(conn)?;
 
-                let counts: Vec<(String, i64, i64, String)> = {
+                let counts: Vec<(String, i64, i64)> = {
                     let mut stmt = conn.prepare(
-                        "SELECT id, enabled, is_system, COALESCE(mcp_transport_json, '') \
+                        "SELECT id, enabled, is_system \
                          FROM plugins WHERE source = 'builtin' ORDER BY id",
                     )?;
                     let rows = stmt.query_map([], |row| {
@@ -728,7 +690,6 @@ mod tests {
                             row.get::<_, String>(0)?,
                             row.get::<_, i64>(1)?,
                             row.get::<_, i64>(2)?,
-                            row.get::<_, String>(3)?,
                         ))
                     })?;
                     let mut out = Vec::new();
@@ -737,20 +698,13 @@ mod tests {
                     }
                     out
                 };
-                assert_eq!(counts.len(), 4);
-                assert_eq!(counts[0].0, "builtin-echo");
-                assert_eq!(counts[0].1, 0, "补齐的 Echo 默认停用");
-                assert_eq!(
-                    counts[0].3,
-                    "{\"kind\":\"builtin\",\"provider\":\"echo\"}"
-                );
-                assert_eq!(counts[1].0, "builtin-memory");
-                assert_eq!(counts[1].1, 1);
-                assert_eq!(counts[2].0, "builtin-schedule");
-                assert_eq!(counts[2].1, 1);
-                assert_eq!(counts[3].0, "builtin-ui");
-                assert_eq!(counts[3].1, 1);
-                assert_eq!(counts[3].2, 1);
+                assert_eq!(counts.len(), 6);
+                let by_id = |id: &str| counts.iter().find(|c| c.0 == id).unwrap();
+                assert_eq!(by_id("builtin-echo").1, 0, "补齐的 Echo 默认停用");
+                assert_eq!(by_id("builtin-memory").1, 1);
+                assert_eq!(by_id("builtin-schedule").1, 1);
+                assert_eq!(by_id("builtin-ui").1, 1);
+                assert_eq!(by_id("builtin-ui").2, 1);
                 Ok(())
             })
             .expect("极老库补齐失败");

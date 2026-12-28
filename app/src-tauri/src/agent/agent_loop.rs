@@ -22,7 +22,7 @@ use crate::agent::approval_registry::ToolApprovalDecision;
 use crate::agent::thinking_summary::{ThinkingSummarizer, ThinkingSummaryOptions};
 use crate::agent::intent_prefix::IntentPrefixParser;
 use crate::agent::summary_presentation::{classify_tool_behavior, fallback_tool_intent};
-use crate::agent::tool_assembly::build_tool_registry;
+use crate::agent::tool_assembly::build_toolsets_and_prompt;
 use crate::commands::with_conversation_repo;
 use crate::error::{AppError, AppResult};
 use crate::llm::compaction::{self, CompactionEvent};
@@ -40,7 +40,7 @@ use crate::store::models::{
     ProcessToolStatus, SummaryItem, SummaryItemDetail, SummarySource, ToolApprovalRequest,
     ToolCallStatus, ToolCallView,
 };
-use crate::tools::definition::{ToolCallResult, ToolOrigin};
+use crate::tools::definition::ToolCallResult;
 use crate::tools::dispatch::{DispatchContext, dispatch};
 use crate::tools::intent::{extract_and_strip_intent, extract_intent};
 use crate::tools::registry::ToolRegistry;
@@ -319,7 +319,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<AgentRunResult> {
         sink,
     } = run;
 
-    let mut registry = build_tool_registry(state).await;
+    let (mut registry, toolset_sections) = build_toolsets_and_prompt(state).await;
     let process_settings = crate::commands::app::load_chat_process_settings(&state.db);
     let thinking_options = ThinkingSummaryOptions {
         strategy: process_settings.thinking_summary_strategy,
@@ -349,6 +349,7 @@ pub async fn run_agent(run: AgentRun<'_>) -> AppResult<AgentRunResult> {
         &cancel,
         &persisting,
         &mut registry,
+        toolset_sections,
     )
     .await;
 
@@ -476,6 +477,7 @@ async fn drive_agent_with_process(
     cancel: &CancellationToken,
     sink: &dyn AgentEventSink,
     registry: &mut ToolRegistry,
+    toolset_sections: Vec<crate::prompt::section::PromptSection>,
 ) -> RunOutcome {
     let mut outcome = RunOutcome {
         status: NodeStatus::Complete,
@@ -512,11 +514,10 @@ async fn drive_agent_with_process(
         .map(|node| node.id.clone())
         .unwrap_or_default();
     let memory_context = build_memory_turn_context(conversation_id, &context);
-    // 提示词段落门控与工具清单永远一致：传入本轮真实的可见工具集
-    // （记忆启用/停用、按需工具目录都据此决定），并附带已连接 MCP 服务器的自述说明。
+    // 提示词段落与工具清单同源：全部来自本轮各工具集返回的 ToolSet，统一按可见工具集门控。
     let prompt_context = crate::prompt::PromptContext {
         visible: registry.visible_tools(),
-        mcp_instructions: crate::agent::tool_assembly::collect_mcp_instructions(state).await,
+        toolset_sections,
     };
     let recall_block = load_recall_block(state, &memory_context).await;
     // 媒体能力在一次运行内不变：先算好，避免每轮装配都查库。
@@ -1488,7 +1489,7 @@ async fn run_tool_stage(
         };
         // 消息工具的摘要按「助手正文」归类，其余工具按「工具调用」归类。
         let is_message_tool = definition.as_ref().is_some_and(|definition| {
-            definition.origin == ToolOrigin::Builtin(crate::tools::BuiltinProvider::Ui)
+            definition.server_id == crate::tools::BuiltinProvider::Ui.server_id()
                 && definition.tool_name == crate::tools::builtin::ui::TOOL_SEND_MESSAGE_TO_USER
         });
         let summary_source = if is_message_tool {
@@ -1634,6 +1635,8 @@ async fn run_tool_stage(
                         let context = DispatchContext {
                             state,
                             memory_context,
+                            call_depth: 0,
+                            script_stack: Vec::new(),
                         };
                         tokio::select! {
                             result = dispatch(&context, registry, definition, arguments) => Some(result),
@@ -1867,9 +1870,9 @@ mod tests {
     use crate::store::db::Database;
     use crate::store::migration;
     use crate::store::models::NodeOrigin;
-    use crate::store::{conversation_store, mcp_store, node_store};
+    use crate::store::{conversation_store, node_store, plugin_store};
     use crate::store::tool_approval_store;
-    use crate::tools::definition::{BuiltinProvider, ToolDefinition, ToolOrigin};
+    use crate::tools::definition::{ToolDefinition, ToolOrigin};
 
     /// 测试用薄包装：不接思考摘要通道，直接驱动一轮。
     async fn drive_agent(
@@ -1901,6 +1904,7 @@ mod tests {
             cancel,
             sink,
             registry,
+            crate::tools::builtin::prompt_sections(),
         )
         .await
     }
@@ -1924,6 +1928,7 @@ mod tests {
             secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
+            scripts: crate::script::ScriptManager::new(std::env::temp_dir()),
             plugins,
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
             memory: crate::memory::MemoryService::new(std::env::temp_dir()),
@@ -1955,6 +1960,7 @@ mod tests {
                 secrets: SecretStore::new(&std::env::temp_dir()),
                 approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
                 mcp: crate::mcp::McpManager::new(),
+                scripts: crate::script::ScriptManager::new(std::env::temp_dir()),
                 plugins,
                 compaction_cache: crate::llm::compaction::CompactionCache::new(),
                 memory,
@@ -1990,7 +1996,7 @@ mod tests {
             tool_name,
             "",
             json!({ "type": "object" }),
-            ToolOrigin::Builtin(BuiltinProvider::Memory),
+            ToolOrigin::Builtin,
         );
         match tool_name {
             "delete_memory" => definition
@@ -2040,7 +2046,7 @@ mod tests {
     fn enable_echo(state: &AppState) {
         state
             .db
-            .with_conn(|conn| mcp_store::set_mcp_server_enabled(conn, "builtin-echo", true))
+            .with_conn(|conn| plugin_store::set_plugin_enabled(conn, "builtin-echo", true))
             .expect("启用内置 Echo 失败");
     }
 

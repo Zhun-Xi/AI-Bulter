@@ -69,6 +69,7 @@ fastembed = { version = "7.8", default-features = false, features = [
     "ort-download-binaries-rustls-tls",
     "fancy-regex",
 ] }
+rquickjs = { version = "0.15.0", features = ["futures", "macro"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

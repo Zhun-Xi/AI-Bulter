@@ -725,6 +725,7 @@ mod tests {
             secrets: SecretStore::new(&std::env::temp_dir()),
             approvals: crate::agent::approval_registry::ApprovalRegistry::new(),
             mcp: crate::mcp::McpManager::new(),
+            scripts: crate::script::ScriptManager::new(std::env::temp_dir()),
             plugins,
             compaction_cache: crate::llm::compaction::CompactionCache::new(),
             memory: crate::memory::MemoryService::new(std::env::temp_dir()),

@@ -10,4 +10,4 @@ pub mod assembly;
 pub mod persona;
 pub mod section;
 
-pub use assembly::{McpInstructions, PromptContext, PromptInputs, render_system_prompt};
+pub use assembly::{PromptContext, PromptInputs, render_system_prompt};

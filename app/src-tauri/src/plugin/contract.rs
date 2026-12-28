@@ -21,6 +21,7 @@ use crate::store::models::MessageBlock;
 pub enum PluginSource {
     Builtin,
     Mcp,
+    Script,
 }
 
 impl PluginSource {
@@ -28,6 +29,7 @@ impl PluginSource {
         match self {
             PluginSource::Builtin => "builtin",
             PluginSource::Mcp => "mcp",
+            PluginSource::Script => "script",
         }
     }
 
@@ -35,6 +37,7 @@ impl PluginSource {
         match value {
             "builtin" => Some(PluginSource::Builtin),
             "mcp" => Some(PluginSource::Mcp),
+            "script" => Some(PluginSource::Script),
             _ => None,
         }
     }
