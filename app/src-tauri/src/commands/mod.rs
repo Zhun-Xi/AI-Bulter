@@ -10,6 +10,7 @@ pub mod plugin;
 pub mod proactive;
 pub mod schedule;
 pub mod streaming;
+pub mod update;
 
 use crate::AppState;
 use crate::error::AppResult;

@@ -37,6 +37,9 @@ pub enum AppError {
     Secret(String),
     #[error("内部错误: {0}")]
     Internal(String),
+    /// 软件更新（查询、下载、验签或安装）失败。
+    #[error("{0}")]
+    Update(String),
     /// 操作失败后补偿（如回滚钥匙串）也失败。保留原始错误码，消息中追加补偿说明，
     /// 保证前端仍按原错误类型分支，同时不会静默吞掉不一致状态。
     #[error("{message}")]
@@ -61,6 +64,7 @@ impl AppError {
             AppError::Db(_) => "dbError",
             AppError::Secret(_) => "secretError",
             AppError::Internal(_) => "internalError",
+            AppError::Update(_) => "updateError",
             AppError::WithNote { code, .. } => code,
         }
     }
@@ -138,6 +142,7 @@ mod tests {
             (AppError::Db(rusqlite::Error::InvalidQuery), "dbError"),
             (AppError::Secret("x".into()), "secretError"),
             (AppError::Internal("x".into()), "internalError"),
+            (AppError::Update("下载失败".into()), "updateError"),
             (
                 AppError::NotReady("向量模型不可用".into()),
                 "notReady",

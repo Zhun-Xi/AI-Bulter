@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Copy } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Copy, Download } from "lucide-react";
 import { getAppMeta } from "@/api/app_api";
 import type { AppMeta } from "@/types/domain";
 import { useAppStore } from "@/stores/app_store";
@@ -76,6 +77,18 @@ export function AboutPage() {
                 label="平台"
                 trailing={
                   <span className="text-[14px] text-fg-soft">{formatPlatform(app_meta.platform)}</span>
+                }
+              />
+              <SettingRow
+                label="软件更新"
+                icon={<Download size={17} />}
+                trailing={
+                  <Link
+                    to="/settings/update"
+                    className="text-[13.5px] font-medium text-accent hover:underline"
+                  >
+                    检查更新
+                  </Link>
                 }
               />
             </GroupCard>

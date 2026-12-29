@@ -16,6 +16,7 @@ import { AppearancePage } from "@/features/settings/appearance_page";
 import { PersonaPage } from "@/features/settings/persona_page";
 import { SyncPage } from "@/features/settings/sync_page";
 import { AboutPage } from "@/features/settings/about_page";
+import { UpdatePage } from "@/features/settings/update_page";
 
 /**
  * 主页面路由表。
@@ -55,6 +56,7 @@ export const SETTINGS_ROUTE_OBJECTS: RouteObject[] = [
   { path: "/settings/persona", element: <PersonaPage /> },
   { path: "/settings/sync", element: <SyncPage /> },
   { path: "/settings/about", element: <AboutPage /> },
+  { path: "/settings/update", element: <UpdatePage /> },
   { path: "/settings/*", element: <Navigate to="/settings" replace /> },
   { path: "*", element: null },
 ];

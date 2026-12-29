@@ -18,6 +18,7 @@ pub mod script;
 pub mod session;
 pub mod store;
 pub mod tools;
+pub mod update;
 
 use std::path::PathBuf;
 
@@ -60,8 +61,12 @@ fn init_tracing() {
 pub fn run() {
     init_tracing();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let tauri_builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    // 桌面安装（NSIS 参数、退出与重启）复用官方 updater；Android 不注册该插件。
+    #[cfg(desktop)]
+    let tauri_builder = tauri_builder.plugin(tauri_plugin_updater::Builder::new().build());
+
+    tauri_builder
         .setup(|app| {
             // 显式给窗口设置图标：dev 模式直接跑 exe 时，Windows 任务栏按窗口图标显示，
             // 不设置会落到系统默认占位（空白方块）。`default_window_icon` 取自
@@ -110,7 +115,9 @@ pub fn run() {
             let memory = crate::memory::MemoryService::new(data_dir.clone());
             memory.sync_embedding_config_from_db(&db);
             let plugins = PluginHost::new(&db)?;
+            let updates_data_dir = data_dir.clone();
 
+            app.manage(update::UpdateManager::new(updates_data_dir));
             app.manage(AppState {
                 db,
                 temp_sessions: TempSessionStore::new(),
@@ -125,6 +132,23 @@ pub fn run() {
                 compaction_cache: CompactionCache::new(),
                 memory,
                 data_dir,
+            });
+
+            // 启动自动检查更新：只有用户在设置里显式开启 `autoCheck` 才会联网，
+            // 且结果 6 小时内走缓存；发现新版本时广播给前端弹提示。
+            let update_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                let updates = update_handle.state::<update::UpdateManager>();
+                let state = update_handle.state::<AppState>();
+                let current_version = update_handle.package_info().version.to_string();
+                match updates.check(&state.db, &current_version, false).await {
+                    Ok(res) if res.has_update && !res.from_cache => {
+                        use tauri::Emitter as _;
+                        let _ = update_handle.emit("ai-bulter://update-available", &res);
+                    }
+                    _ => {}
+                }
             });
 
             // 启动即预热向量模型：模型文件已在本地时把它读进内存，
@@ -224,6 +248,13 @@ pub fn run() {
             commands::schedule::add_schedule_attachment,
             commands::schedule::remove_schedule_attachment,
             commands::schedule::open_schedule_attachment,
+            commands::update::get_update_settings,
+            commands::update::save_update_settings,
+            commands::update::check_app_update,
+            commands::update::start_app_update_download,
+            commands::update::cancel_app_update_download,
+            commands::update::install_app_update,
+            commands::update::open_app_update_release,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

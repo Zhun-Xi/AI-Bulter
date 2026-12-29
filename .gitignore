@@ -28,6 +28,11 @@ app/src-tauri/gen/android/app/src/main/java/com/aibulter/*
 !app/src-tauri/gen/android/app/src/main/java/com/aibulter/app/
 app/src-tauri/gen/android/app/src/main/java/com/aibulter/app/*
 !app/src-tauri/gen/android/app/src/main/java/com/aibulter/app/MainActivity.kt
+!app/src-tauri/gen/android/app/src/main/res/
+app/src-tauri/gen/android/app/src/main/res/*
+!app/src-tauri/gen/android/app/src/main/res/xml/
+app/src-tauri/gen/android/app/src/main/res/xml/*
+!app/src-tauri/gen/android/app/src/main/res/xml/file_paths.xml
 # 打包产物归档
 dist_build/
 

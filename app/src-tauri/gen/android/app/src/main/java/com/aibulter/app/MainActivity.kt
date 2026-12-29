@@ -3,13 +3,17 @@ package com.aibulter.app
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -18,13 +22,16 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 安全区桥：把「系统栏 + 刘海」换算成 CSS 像素，供网页的 --safe-* 变量取用。
@@ -76,6 +83,8 @@ class MainActivity : TauriActivity() {
     private lateinit var pick_folder_launcher: ActivityResultLauncher<Uri?>
     private lateinit var pick_attachments_launcher: ActivityResultLauncher<Array<String>>
     private lateinit var pick_attachment_launcher: ActivityResultLauncher<Array<String>>
+    private lateinit var pick_gallery_images_launcher: ActivityResultLauncher<PickVisualMediaRequest>
+    private lateinit var pick_gallery_image_launcher: ActivityResultLauncher<PickVisualMediaRequest>
     private lateinit var take_picture_launcher: ActivityResultLauncher<Uri>
     /** 正在等待相机写入的照片路径；相机返回后据此回传。 */
     private var pending_photo_path: String? = null
@@ -99,6 +108,7 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(safe_area_bridge, SAFE_AREA_BRIDGE_NAME)
         webView.addJavascriptInterface(ModelImportBridge(), MODEL_IMPORT_BRIDGE_NAME)
         webView.addJavascriptInterface(AttachmentBridge(), ATTACHMENT_BRIDGE_NAME)
+        webView.addJavascriptInterface(AppInstallerBridge(), APP_INSTALLER_BRIDGE_NAME)
         installOverlayBackBridge(webView)
     }
 
@@ -240,6 +250,16 @@ class MainActivity : TauriActivity() {
             registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 handleAttachmentsPicked(uri?.let { listOf(it) } ?: emptyList())
             }
+        // 相册：系统照片选择器（Android 13+ 原生 Photo Picker，旧版本由 Activity 库回退），
+        // 只筛图片、不需要相册权限；结果与文件选择器走同一条复制/回传链路。
+        pick_gallery_images_launcher =
+            registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+                handleAttachmentsPicked(uris)
+            }
+        pick_gallery_image_launcher =
+            registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+                handleAttachmentsPicked(uri?.let { listOf(it) } ?: emptyList())
+            }
         // 相机：TakePicture 直接把照片写进我们指定的私有文件，成功与否都走同一条回传链路。
         // 用自定义契约而不是 TakePicture 本身：原生的 createIntent 不带 URI 授权标志，
         // 部分机型的相机应用会因 SecurityException 写不进 EXTRA_OUTPUT。
@@ -348,6 +368,10 @@ class MainActivity : TauriActivity() {
         target_dir: File,
     ): Pair<String, String> {
         val display_name = queryDisplayName(context, uri)
+        // 相册常见 HEIC/HEIF，后端只认 png/jpg/webp/gif；这里统一转成 JPEG 再回传。
+        if (isHeicImage(context, uri, display_name)) {
+            return copyHeicAsJpeg(context, uri, display_name, target_dir)
+        }
         val safe_name = sanitizeFileName(display_name)
         val target = File(target_dir, "${java.util.UUID.randomUUID()}-$safe_name")
         var copied_bytes = 0L
@@ -372,6 +396,77 @@ class MainActivity : TauriActivity() {
             error("$display_name 是空文件")
         }
         return Pair(display_name, target.absolutePath)
+    }
+
+    /** 判断所选内容是否为 HEIC/HEIF：优先看 Provider 的 MIME，取不到再看扩展名。 */
+    private fun isHeicImage(context: Context, uri: Uri, display_name: String): Boolean {
+        val mime = runCatching { context.contentResolver.getType(uri) }
+            .getOrNull()
+            ?.lowercase(Locale.US)
+        if (mime == "image/heic" || mime == "image/heif") return true
+        val lower = display_name.lowercase(Locale.US)
+        return lower.endsWith(".heic") || lower.endsWith(".heif")
+    }
+
+    /**
+     * 把 HEIC/HEIF 解码并转存为 JPEG。
+     *
+     * - 用系统 ImageDecoder（API 28+）：顺带按 EXIF 方向转正，避免照片横躺；
+     * - 长边降采样到 [HEIC_MAX_SIDE] 内，防止超大原图 OOM 或转出超限文件；
+     * - 展示名与落盘文件都改成 `.jpg`：Rust 端按路径扩展名判断 MIME 与图片类型。
+     */
+    private fun copyHeicAsJpeg(
+        context: Context,
+        uri: Uri,
+        display_name: String,
+        target_dir: File,
+    ): Pair<String, String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            error("当前系统版本不支持读取 HEIC 照片（$display_name）")
+        }
+        val decoded = runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                val max_side = maxOf(info.size.width, info.size.height)
+                if (max_side > HEIC_MAX_SIDE) {
+                    decoder.setTargetSampleSize((max_side + HEIC_MAX_SIDE - 1) / HEIC_MAX_SIDE)
+                }
+            }
+        }.getOrElse { error ->
+            error("无法读取 HEIC 照片（$display_name）：${error.message ?: "解码失败"}")
+        }
+        val jpeg_name = replace_extension(display_name, "jpg")
+        val safe_name = sanitizeFileName(jpeg_name)
+        val target = File(target_dir, "${java.util.UUID.randomUUID()}-$safe_name")
+        val compressed: Boolean
+        try {
+            compressed = target.outputStream().use { output ->
+                decoded.compress(Bitmap.CompressFormat.JPEG, HEIC_JPEG_QUALITY, output)
+            }
+        } finally {
+            decoded.recycle()
+        }
+        if (!compressed) {
+            target.delete()
+            error("$display_name 转码失败")
+        }
+        val copied_bytes = target.length()
+        if (copied_bytes == 0L) {
+            target.delete()
+            error("$display_name 转码失败")
+        }
+        if (copied_bytes > MAX_ATTACHMENT_BYTES) {
+            target.delete()
+            error("$display_name 超过 ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB 上限")
+        }
+        return Pair(jpeg_name, target.absolutePath)
+    }
+
+    /** 替换扩展名；无扩展名时直接追加。 */
+    private fun replace_extension(name: String, extension: String): String {
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        return "$base.$extension"
     }
 
     /** 从 DocumentsProvider 取展示名；取不到时退回 URI 末段。 */
@@ -472,10 +567,109 @@ class MainActivity : TauriActivity() {
             }
         }
 
+        /** 网页调用：window.aiBulterAttachments.pickImages(multiple)，打开系统相册选图片。 */
+        @JavascriptInterface
+        fun pickImages(multiple: Boolean) {
+            val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            main_handler.post {
+                if (multiple) {
+                    pick_gallery_images_launcher.launch(request)
+                } else {
+                    pick_gallery_image_launcher.launch(request)
+                }
+            }
+        }
+
         /** 网页调用：window.aiBulterAttachments.capture()，打开相机拍一张。 */
         @JavascriptInterface
         fun capture() {
             main_handler.post { startPhotoCapture() }
+        }
+    }
+
+    /**
+     * 应用内更新安装桥：window.aiBulterAppInstaller.install(apkPath) -> JSON 字符串。
+     *
+     * 安全约束：只允许安装应用私有目录（filesDir / cacheDir）里的 `.apk` 文件，
+     * 拒绝网页传入的任意系统路径；FileProvider 授权 + 未知来源权限检查都放在主线程执行。
+     */
+    inner class AppInstallerBridge {
+        @JavascriptInterface
+        fun install(filePath: String): String {
+            val result = java.util.concurrent.atomic.AtomicReference<String>(
+                "{\"ok\":false,\"code\":\"timeout\",\"message\":\"启动安装器超时\"}"
+            )
+            val latch = CountDownLatch(1)
+            main_handler.post {
+                val response = runCatching { launchApkInstaller(filePath) }
+                    .getOrElse { error ->
+                        org.json.JSONObject()
+                            .put("ok", false)
+                            .put("code", "launchFailed")
+                            .put("message", error.message ?: "无法启动系统安装器")
+                    }
+                result.set(response.toString())
+                latch.countDown()
+            }
+            try {
+                latch.await(15, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                // 保持默认超时结果
+            }
+            return result.get()
+        }
+
+        private fun launchApkInstaller(filePath: String): org.json.JSONObject {
+            val target = File(filePath)
+            if (!target.isFile || target.length() == 0L || !target.name.endsWith(".apk")) {
+                return org.json.JSONObject()
+                    .put("ok", false)
+                    .put("code", "invalidFile")
+                    .put("message", "安装包不存在或不是有效的 APK 文件")
+            }
+            val canonical = target.canonicalFile
+            val allowedRoots = listOf(filesDir, cacheDir)
+                .mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+            val insidePrivateDir = allowedRoots.any { root ->
+                canonical.path.startsWith(root.path + File.separator)
+            }
+            if (!insidePrivateDir) {
+                return org.json.JSONObject()
+                    .put("ok", false)
+                    .put("code", "forbiddenPath")
+                    .put("message", "安装包不在应用私有目录内")
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                startActivity(settingsIntent)
+                return org.json.JSONObject()
+                    .put("ok", false)
+                    .put("code", "permissionRequired")
+                    .put("message", "请在系统设置中允许 AI-Bulter 安装未知来源应用，返回后再次点击「安装」")
+            }
+
+            val uri = FileProvider.getUriForFile(
+                this@MainActivity,
+                "$packageName.fileprovider",
+                canonical,
+            )
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                // 兼容只从 ClipData 读取授权 URI 的部分系统安装器实现。
+                clipData = ClipData.newRawUri("APK", uri)
+            }
+            startActivity(viewIntent)
+            return org.json.JSONObject().put("ok", true)
         }
     }
 
@@ -554,10 +748,14 @@ class MainActivity : TauriActivity() {
         const val SAFE_AREA_BRIDGE_NAME = "aiBulterSafeArea"
         const val MODEL_IMPORT_BRIDGE_NAME = "aiBulterModelImport"
         const val ATTACHMENT_BRIDGE_NAME = "aiBulterAttachments"
+        const val APP_INSTALLER_BRIDGE_NAME = "aiBulterAppInstaller"
         /** 附件副本目录（filesDir 下）；启动时按 7 天清扫。 */
         const val ATTACHMENT_DIR_NAME = "attachments"
         const val ATTACHMENT_KEEP_MS = 7L * 24 * 60 * 60 * 1000
         /** 与后端 MAX_MEDIA_BYTES 一致：单文件 20 MB。 */
         const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
+        /** HEIC 转 JPEG 时长边上限与压缩质量。 */
+        const val HEIC_MAX_SIDE = 4096
+        const val HEIC_JPEG_QUALITY = 92
     }
 }

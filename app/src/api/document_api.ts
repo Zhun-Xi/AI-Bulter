@@ -49,8 +49,10 @@ const DOCUMENT_EXTENSIONS = [
   "ppt",
   ...TEXT_EXTENSIONS,
 ];
+/** 纯图片附件（「图片」来源严格只选图片，不含视频）。 */
+const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif"];
 /** 图片/视频附件；直接读取字节交给多模态消息体，不做文本提取。 */
-const MEDIA_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov"];
+const MEDIA_EXTENSIONS = [...IMAGE_EXTENSIONS, "mp4", "webm", "mov"];
 
 /** 浏览器预览只做纯文本读取。 */
 const BROWSER_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
@@ -72,6 +74,11 @@ interface AttachmentPickPayload {
 interface AttachmentPickBridge {
   /** 传扩展名数组的 JSON；"*" 表示任意文件。 */
   pick(extensionsJson: string, multiple: boolean): void;
+  /**
+   * 打开系统相册（照片选择器）只选图片；成功时走与 pick 相同的回调。
+   * 旧版原生桥没有这个方法时，调用方退回 pick 并只传图片扩展名。
+   */
+  pickImages?(multiple: boolean): void;
   /** 打开系统相机拍一张；成功时走与 pick 相同的回调。桌面端没有这个方法。 */
   capture?(): void;
 }
@@ -114,7 +121,7 @@ export interface PickFileOptions {
 export async function pick_file_paths(options: PickFileOptions): Promise<PickedFile[]> {
   const { extensions, multiple, filters } = options;
   if (typeof window.aiBulterAttachments?.pick === "function") {
-    return pickWithNativeBridge(extensions, multiple);
+    return pickWithFilePickerBridge(extensions, multiple);
   }
   const selected = await open({
     multiple,
@@ -127,11 +134,11 @@ export async function pick_file_paths(options: PickFileOptions): Promise<PickedF
   }));
 }
 
-/** 原生桥是一次性回调：拿到结果或超时后立即解绑。 */
-function pickWithNativeBridge(
-  extensions: string[],
-  multiple: boolean,
-): Promise<PickedFile[]> {
+/**
+ * 原生桥是一次性回调：拿到结果或超时后立即解绑。
+ * `start` 负责触发原生选择动作（文件选择器 / 相册 / 相机）。
+ */
+function pickWithNativeBridge(start: () => void): Promise<PickedFile[]> {
   return new Promise((resolve, reject) => {
     let is_settled = false;
     const finish = (action: () => void): void => {
@@ -156,8 +163,21 @@ function pickWithNativeBridge(
         resolve(payload.files ?? []);
       });
     };
-    window.aiBulterAttachments?.pick(JSON.stringify(extensions), multiple);
+    start();
   });
+}
+
+function pickWithFilePickerBridge(
+  extensions: string[],
+  multiple: boolean,
+): Promise<PickedFile[]> {
+  return pickWithNativeBridge(() =>
+    window.aiBulterAttachments?.pick(JSON.stringify(extensions), multiple),
+  );
+}
+
+function pickImagesWithNativeBridge(multiple: boolean): Promise<PickedFile[]> {
+  return pickWithNativeBridge(() => window.aiBulterAttachments?.pickImages?.(multiple));
 }
 
 function bytes_to_base64(bytes: Uint8Array): string {
@@ -349,7 +369,8 @@ function pick_browser_files(images_only: boolean): Promise<File[]> {
  * 按来源取附件并解析成可发送的文档。
  *
  * - `file`：文档与媒体，全部分组可选；
- * - `image`：只给图片/视频；
+ * - `image`：只选图片；Android 走系统相册选择器（HEIC 由原生转成 JPEG），
+ *   桌面端与旧版原生桥退回文件对话框且只筛图片扩展名；
  * - `camera`：调原生相机桥拍一张（Android 才有，桌面端调用方应先判 `canCapturePhoto`）。
  *
  * `on_extract_start` 只在确实选到文件、即将开始解析时调用：
@@ -360,28 +381,35 @@ export async function pick_documents(
   source: AttachmentSource = "file",
 ): Promise<DocumentPickResult> {
   if (isTauriEnv()) {
-    const picked =
-      source === "camera"
-        ? await captureWithNativeBridge()
-        : await pick_file_paths({
-            extensions: source === "image" ? MEDIA_EXTENSIONS : ["*"],
-            multiple: true,
-            filters:
-              source === "image"
-                ? [{ name: "图片/视频", extensions: MEDIA_EXTENSIONS }]
-                : [
-                    {
-                      name: "文档与媒体",
-                      extensions: [...DOCUMENT_EXTENSIONS, ...MEDIA_EXTENSIONS],
-                    },
-                    {
-                      name: "Office 与 PDF",
-                      extensions: ["docx", "pptx", "xlsx", "ods", "pdf", "doc", "ppt"],
-                    },
-                    { name: "文本文件", extensions: TEXT_EXTENSIONS },
-                    { name: "图片/视频", extensions: MEDIA_EXTENSIONS },
-                  ],
-          });
+    let picked: PickedFile[];
+    if (source === "camera") {
+      picked = await captureWithNativeBridge();
+    } else if (
+      source === "image" &&
+      typeof window.aiBulterAttachments?.pickImages === "function"
+    ) {
+      picked = await pickImagesWithNativeBridge(true);
+    } else {
+      picked = await pick_file_paths({
+        extensions: source === "image" ? IMAGE_EXTENSIONS : ["*"],
+        multiple: true,
+        filters:
+          source === "image"
+            ? [{ name: "图片", extensions: IMAGE_EXTENSIONS }]
+            : [
+                {
+                  name: "文档与媒体",
+                  extensions: [...DOCUMENT_EXTENSIONS, ...MEDIA_EXTENSIONS],
+                },
+                {
+                  name: "Office 与 PDF",
+                  extensions: ["docx", "pptx", "xlsx", "ods", "pdf", "doc", "ppt"],
+                },
+                { name: "文本文件", extensions: TEXT_EXTENSIONS },
+                { name: "图片/视频", extensions: MEDIA_EXTENSIONS },
+              ],
+      });
+    }
     if (picked.length === 0) {
       return { documents: [], failures: [] };
     }
@@ -403,35 +431,9 @@ export async function pick_documents(
 
 /** 调原生相机桥拍一张；桥不存在时返回空数组（调用方按取消处理）。 */
 function captureWithNativeBridge(): Promise<PickedFile[]> {
-  return new Promise((resolve, reject) => {
-    const bridge = window.aiBulterAttachments;
-    if (typeof bridge?.capture !== "function") {
-      resolve([]);
-      return;
-    }
-    let is_settled = false;
-    const finish = (action: () => void): void => {
-      if (is_settled) {
-        return;
-      }
-      is_settled = true;
-      window.clearTimeout(timer);
-      delete window.__aiBulterAttachmentsPicked;
-      action();
-    };
-    const timer = window.setTimeout(
-      () => finish(() => resolve([])),
-      ATTACHMENT_PICK_TIMEOUT_MS,
-    );
-    window.__aiBulterAttachmentsPicked = (payload) => {
-      finish(() => {
-        if (payload.error) {
-          reject(new Error(payload.error));
-          return;
-        }
-        resolve(payload.files ?? []);
-      });
-    };
-    bridge.capture();
-  });
+  const bridge = window.aiBulterAttachments;
+  if (typeof bridge?.capture !== "function") {
+    return Promise.resolve([]);
+  }
+  return pickWithNativeBridge(() => bridge.capture?.());
 }

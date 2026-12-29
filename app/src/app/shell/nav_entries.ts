@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Server,
   Settings,
+  Sparkles,
   UserRound,
 } from "lucide-react";
 
@@ -93,6 +94,7 @@ export const SETTINGS_NAV_ENTRIES: SettingsNavEntry[] = [
   { to: "/settings/appearance", label: "外观", icon: Palette },
   { to: "/settings/persona", label: "人格", icon: UserRound },
   { to: "/settings/sync", label: "同步", icon: RefreshCw },
+  { to: "/settings/update", label: "软件更新", icon: Sparkles },
   { to: "/settings/about", label: "关于", icon: Info },
 ];
 

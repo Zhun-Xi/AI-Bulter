@@ -1045,3 +1045,75 @@ export interface ListHistoryRoundsParams {
   /** 默认 30，最大 100。 */
   limit?: number;
 }
+
+/** 更新源偏好：自动择优 / 指定渠道。 */
+export type UpdateChannelSetting = "auto" | "github" | "gitee";
+
+export interface UpdateSettings {
+  channel: UpdateChannelSetting;
+  autoFallback: boolean;
+  autoCheck: boolean;
+  githubRepo: string;
+  giteeRepo: string;
+}
+
+export interface SourceCandidate {
+  channel: string;
+  version: string;
+  tagName: string;
+  title: string;
+  notes: string;
+  pubDate: string | null;
+  releaseUrl: string;
+  assetName: string;
+  signatureName: string;
+  sizeBytes: number | null;
+  downloadUrl: string;
+  signatureUrl: string;
+  latencyMs: number;
+}
+
+export interface ChannelStatus {
+  channel: string;
+  ok: boolean;
+  version: string | null;
+  latencyMs: number | null;
+  message: string | null;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  checkedAtMs: number;
+  fromCache: boolean;
+  hasUpdate: boolean;
+  bestVersion: string | null;
+  preferredChannel: string | null;
+  candidates: SourceCandidate[];
+  channelStatuses: ChannelStatus[];
+}
+
+export type AppUpdateEvent =
+  | { type: "started"; version: string; channel: string; totalBytes: number | null }
+  | {
+      type: "progress";
+      version: string;
+      channel: string;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      percent: number;
+      bytesPerSec: number;
+    }
+  | { type: "verifying"; version: string; channel: string }
+  | { type: "fallback"; fromChannel: string; toChannel: string; reason: string }
+  | { type: "completed"; version: string; channel: string; filePath: string; sizeBytes: number }
+  | { type: "cancelled" };
+
+export interface InstallPreparation {
+  mode: "desktopInstaller" | "androidPackage";
+  version: string;
+  filePath: string;
+}
+
+export type AndroidInstallResult =
+  | { ok: true }
+  | { ok: false; code: string; message: string };

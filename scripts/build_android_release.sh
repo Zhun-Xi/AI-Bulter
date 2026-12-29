@@ -32,7 +32,8 @@ case "$TARGET" in
   *) echo "不支持的 target：$TARGET（可用 aarch64 / x86_64）" >&2; exit 1 ;;
 esac
 
-OUT_APK="$REPO_ROOT/dist_build/AI-Bulter_0.1.0_${ARCH_SUFFIX}.apk"
+VERSION="$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('$APP_DIR/src-tauri/tauri.conf.json','utf8')).version)")"
+OUT_APK="$REPO_ROOT/dist_build/AI-Bulter_${VERSION}_${ARCH_SUFFIX}.apk"
 
 echo "==> 构建前端"
 (cd "$APP_DIR" && pnpm build)
@@ -44,7 +45,7 @@ echo "==> 清理 Rust 产物（确保 dist 被重新嵌入）"
 (cd "$APP_DIR/src-tauri" && cargo clean -p app)
 
 echo "==> 打包 release APK（$TARGET）"
-(cd "$REPO_ROOT" && pnpm --dir app tauri android build --apk --target "$TARGET")
+(cd "$REPO_ROOT" && pnpm --dir app tauri android build --apk --target "$TARGET" --features android-build)
 
 UNSIGNED="$GEN_ANDROID/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
 if [[ ! -f "$UNSIGNED" ]]; then
@@ -82,3 +83,10 @@ echo "==> 校验"
 echo
 echo "==> 完成"
 ls -l --time-style=+"%Y-%m-%d %H:%M" "$OUT_APK"
+
+# 若提供了更新签名私钥（TAURI_SIGNING_PRIVATE_KEY 明文私钥内容），顺带生成应用内更新用的 .sig
+if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  echo "==> 生成更新验签签名（--app-version $VERSION）"
+  (cd "$APP_DIR" && pnpm tauri signer sign --app-version "$VERSION" "$OUT_APK")
+  ls -l --time-style=+"%Y-%m-%d %H:%M" "${OUT_APK}.sig"
+fi

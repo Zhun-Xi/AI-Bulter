@@ -8,6 +8,7 @@ import { model_config_command_handlers } from "./model_config_mock";
 import { plugin_command_handlers } from "./plugin_mock";
 import { proactive_command_handlers } from "./proactive_mock";
 import { schedule_command_handlers } from "./schedule_mock";
+import { update_command_handlers } from "./update_mock";
 import type { MockArgs, MockHandler } from "./mock_state";
 
 /**
@@ -24,6 +25,7 @@ const COMMAND_HANDLERS: Record<string, MockHandler> = {
   ...proactive_command_handlers,
   ...history_command_handlers,
   ...app_command_handlers,
+  ...update_command_handlers,
 };
 
 export async function mockInvokeCommand(

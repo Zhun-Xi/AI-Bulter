@@ -78,7 +78,11 @@ export function useSessionDrawer(width: number): SessionDrawerController {
   const progress_ref = useRef(0);
   const width_ref = useRef(width);
   width_ref.current = width;
-  const animation_ref = useRef<Animation | null>(null);
+  const animation_ref = useRef<{
+    panel: Animation;
+    mask: Animation | null;
+    content: Animation | null;
+  } | null>(null);
   /** 手势起手时的进度，用于把像素位移换算成进度增量。 */
   const gesture_start_ref = useRef(0);
   const is_open_ref = useRef(is_open);
@@ -107,6 +111,42 @@ export function useSessionDrawer(width: number): SessionDrawerController {
     }
   }, []);
 
+  /** 读取面板此刻的真实视觉进度（含 WAAPI 播到一半的位置）。 */
+  const readLiveProgress = useCallback((): number => {
+    const panel = panel_ref.current;
+    if (!panel) {
+      return progress_ref.current;
+    }
+    const transform = getComputedStyle(panel).transform;
+    if (!transform || transform === "none") {
+      return progress_ref.current;
+    }
+    try {
+      const matrix = new DOMMatrixReadOnly(transform);
+      const travel_px = (width_ref.current || 1) + EDGE_SLACK_PX;
+      const live = 1 + matrix.m41 / travel_px;
+      return Math.max(0, Math.min(1, live));
+    } catch {
+      return progress_ref.current;
+    }
+  }, []);
+
+  /**
+   * 停掉正在播的开合动画：先把此刻的真实视觉位置写回内联样式，再取消动画。
+   * 这样手指中途接住或连续点击开合时，面板原地停住，不会跳回动画起点。
+   */
+  const stopRunningAnimation = useCallback((): void => {
+    const running = animation_ref.current;
+    if (!running) {
+      return;
+    }
+    animation_ref.current = null;
+    paint(readLiveProgress());
+    running.panel.cancel();
+    running.mask?.cancel();
+    running.content?.cancel();
+  }, [paint, readLiveProgress]);
+
   /**
    * 播到目标进度。
    *
@@ -120,8 +160,7 @@ export function useSessionDrawer(width: number): SessionDrawerController {
       if (!panel) {
         return;
       }
-      animation_ref.current?.cancel();
-      animation_ref.current = null;
+      stopRunningAnimation();
 
       const from = progress_ref.current;
       const distance = target - from;
@@ -199,16 +238,21 @@ export function useSessionDrawer(width: number): SessionDrawerController {
           )
         : null;
 
-      animation_ref.current = animation;
+      const entry = { panel: animation, mask: mask_animation, content: content_animation };
+      animation_ref.current = entry;
       void animation.finished.then(
         () => {
-          if (animation_ref.current !== animation) {
+          if (animation_ref.current !== entry) {
             return;
           }
           animation_ref.current = null;
+          // 先把终点写进内联样式，再取消全部 fill: "both" 的 WAAPI 动画。
+          // 面板的 animation 若留着不 cancel，它会以高于内联样式的优先级一直
+          // 锁住 transform，下次手指跟手时面板纹丝不动、只有遮罩和背景在动。
+          paint(target);
+          animation.cancel();
           mask_animation?.cancel();
           content_animation?.cancel();
-          paint(target);
           // 面板已停稳再挂列表：滑动过程完全不付渲染成本，
           // 首次打开也不会在起步那一帧卡一下。
           if (target >= 1) {
@@ -221,18 +265,17 @@ export function useSessionDrawer(width: number): SessionDrawerController {
         },
       );
     },
-    [paint],
+    [paint, stopRunningAnimation],
   );
 
   const begin = useCallback((): void => {
-    animation_ref.current?.cancel();
-    animation_ref.current = null;
+    stopRunningAnimation();
     gesture_start_ref.current = progress_ref.current;
     // 起手就挂列表：拖到一半要能看到内容（DSH Go 是始终挂载的）。
     // 这一步发生在方向判定刚通过时，样式还没开始连续写，
     // 渲染与后续跟手并行，不会拖慢起手那一帧。
     setContentMounted(true);
-  }, []);
+  }, [stopRunningAnimation]);
 
   const follow = useCallback(
     (delta_px: number): void => {
@@ -249,28 +292,23 @@ export function useSessionDrawer(width: number): SessionDrawerController {
   const end = useCallback(
     (velocity: number): void => {
       const current = progress_ref.current;
-      const width_px = width_ref.current || 1;
-      // 速度按宽度归一化后与进度同量纲，方便和阈值比较。
-      const progress_velocity = velocity / width_px;
 
       let should_open: boolean;
-      if (Math.abs(progress_velocity) >= MIN_FLING_VELOCITY) {
+      // 阈值单位是 px/ms，直接和 px/ms 的 velocity 比（不能先除以宽度再比）。
+      if (Math.abs(velocity) >= MIN_FLING_VELOCITY) {
         // 甩得够快：方向说了算，不看当前拉到哪。
-        should_open = progress_velocity > 0;
+        should_open = velocity > 0;
       } else {
         // 慢慢拖到位再松手：按过没过一半判定（对齐 DSH Go 的 0.5）。
         should_open = current >= OPEN_THRESHOLD_RATIO;
       }
 
       animateTo(should_open ? 1 : 0, velocity);
-      // 状态提交给 store：遮罩热区、返回键登记、无障碍都要知道。
-      if (committed_ref.current !== should_open) {
-        committed_ref.current = should_open;
-        if (should_open) {
-          useAppStore.getState().openSessionDrawer();
-        } else {
-          useAppStore.getState().closeSessionDrawer();
-        }
+      // 直接写 store 布尔值，不调 openSessionDrawer()/closeSessionDrawer()：
+      // 后者会回调 controller.open()/close()，把刚起的弹簧动画取消成无初速度补间。
+      committed_ref.current = should_open;
+      if (useAppStore.getState().is_session_drawer_open !== should_open) {
+        useAppStore.setState({ is_session_drawer_open: should_open });
       }
     },
     [animateTo],
@@ -301,15 +339,17 @@ export function useSessionDrawer(width: number): SessionDrawerController {
   }, [animateTo]);
 
   // 权威状态变化（返回键、换页、断点切换）：把画面补到对应位置。
-  // 按钮与遮罩走 open()/close() 直接起动画，走到这里时目标已一致，effect 不重复播。
+  // open()/close()/end() 已经直接起过动画并写好了 committed_ref，这里发现目标
+  // 一致就必须跳过，否则会 cancel 掉正在跑的弹簧动画重新播一遍补间。
   useEffect(() => {
+    if (committed_ref.current === is_open) {
+      return;
+    }
     committed_ref.current = is_open;
     if (is_open) {
       // 列表要和面板一起出现：等动画结束再挂会看到滑到一半的空白面板。
       setContentMounted(true);
     }
-    // 按钮/遮罩已经用 open()/close() 直接起过动画，这里只处理「被其他来源改了状态」
-    // （返回键、换页、断点切换）。目标与当前进度一致时 animateTo 内部会直接返回。
     animateTo(is_open ? 1 : 0, 0);
   }, [is_open, animateTo]);
 
@@ -321,7 +361,11 @@ export function useSessionDrawer(width: number): SessionDrawerController {
   // 组件卸载时别把动画留在后台。
   useEffect(
     () => () => {
-      animation_ref.current?.cancel();
+      const running = animation_ref.current;
+      animation_ref.current = null;
+      running?.panel.cancel();
+      running?.mask?.cancel();
+      running?.content?.cancel();
     },
     [],
   );

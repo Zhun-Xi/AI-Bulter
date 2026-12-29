@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 应用内下载并校验 APK 后，调起系统包安装器完成更新（仍需用户在系统设置中允许本应用安装未知来源应用）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!--
       Android 11+ 的包可见性：声明我们要「看见」相机应用，否则 resolve 不到拍摄 Intent。

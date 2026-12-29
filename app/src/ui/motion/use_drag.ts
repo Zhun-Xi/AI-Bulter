@@ -93,7 +93,9 @@ export function useDrag({
     }
     const root: EventTarget = root_ref?.current ?? window;
 
-    /** 累积位移（未判定前用于方向识别，判定后用于跟手）。 */
+    /** 累积位移（由当前坐标减起点算出，避免 touch 下 movementX 不稳定/单位漂移）。 */
+    let start_main = 0;
+    let start_cross = 0;
     let accum = 0;
     let accum_cross = 0;
     /** 待写入的最新位移；由 rAF 取走，保证一帧只写一次样式。 */
@@ -127,6 +129,9 @@ export function useDrag({
     let accepted = false;
     let tracking = false;
     let pointer_id: number | null = null;
+    let touch_id: number | null = null;
+    let touch_start_x = 0;
+    let touch_start_y = 0;
     let samples: VelocitySample[] = [];
 
     function readAxis(event: PointerEvent): number {
@@ -143,8 +148,13 @@ export function useDrag({
       }
     }
 
-    /** 近 100ms 的平均速度（px/ms）。 */
+    /** 近 100ms 的平均速度（px/ms）；读取时按当前时间过滤，避免拿手指停住前的旧速度。 */
     function readVelocity(): number {
+      const now = performance.now();
+      const cutoff = now - VELOCITY_WINDOW_MS;
+      while (samples.length > 0 && samples[0].time < cutoff) {
+        samples.shift();
+      }
       if (samples.length < 2) {
         return 0;
       }
@@ -158,6 +168,7 @@ export function useDrag({
       cancelMoveFrame();
       tracking = false;
       accepted = false;
+      touch_id = null;
       accum = 0;
       accum_cross = 0;
       samples = [];
@@ -174,12 +185,13 @@ export function useDrag({
       }
       tracking = true;
       accepted = false;
+      start_main = readAxis(event);
+      start_cross = axis === "x" ? event.clientY : event.clientX;
       accum = 0;
       accum_cross = 0;
       samples = [];
       pointer_id = event.pointerId;
-      samples = [];
-      trackVelocity(readAxis(event));
+      trackVelocity(start_main);
     }
 
     function handlePointerMove(event: PointerEvent): void {
@@ -195,10 +207,10 @@ export function useDrag({
         return;
       }
 
-      // 用累积法：把每次 move 的增量加起来，而不是拿当前坐标减起点。
-      // 累积法在 pointer 被系统重定向时更稳，也天然处理「滑出去再滑回来」。
-      accum += axis === "x" ? event.movementX : event.movementY;
-      accum_cross += axis === "x" ? event.movementY : event.movementX;
+      // 直接取当前坐标减起手坐标：与速度采样同一坐标系，绝不漂移，
+      // 也不受部分 WebView touch pointer 下 movementX/Y 为 0 或物理像素单位的影响。
+      accum = readAxis(event) - start_main;
+      accum_cross = (axis === "x" ? event.clientY : event.clientX) - start_cross;
 
       if (accepted) {
         trackVelocity(readAxis(event));
@@ -243,7 +255,10 @@ export function useDrag({
         return;
       }
       if (accepted) {
+        accum = readAxis(event) - start_main;
         cancelMoveFrame();
+        // 先同步补齐最后一帧位移，松手判定用的 progress 不会比手指位置慢一帧。
+        latest.current.on_move(accum);
         latest.current.on_end(accum, readVelocity());
       }
       resetTracking();
@@ -254,11 +269,72 @@ export function useDrag({
         return;
       }
       // 已经跟出去了却被系统收走：按当前位移与速度收尾，而不是无声归零。
+      // pointercancel 的 clientX 可能不可靠，沿用最近一次 move 的 accum。
       if (accepted) {
         cancelMoveFrame();
+        latest.current.on_move(accum);
         latest.current.on_end(accum, readVelocity());
       }
       resetTracking();
+    }
+
+    /**
+     * 原生 touchmove 拦截：防止 Chromium 在 ~16px 触摸 slop 时把横滑当成页面平移
+     * 并发 pointercancel 抢走手势（styles.css 的 touch-action: pan-y 在内部滚动容器
+     * 上会按规范在滚动容器处截断交集，拦不住这件事）。
+     *
+     * 注意 touchmove 先于对应的 pointermove 派发，所以这里独立算 dx/dy；
+     * 只有主轴位移已过 8px 且主轴占优（且方向允许）才 preventDefault：
+     * - 点击/轻触（未过 8px）不拦截，按钮 click 完整保留；
+     * - 纵向滚列表不拦截（竖向占优直接让位）。
+     */
+    function handleTouchStart(event: TouchEvent): void {
+      if (!tracking || touch_id !== null) {
+        return;
+      }
+      for (let index = 0; index < event.touches.length; index += 1) {
+        const touch = event.touches.item(index);
+        if (touch) {
+          touch_id = touch.identifier;
+          touch_start_x = touch.clientX;
+          touch_start_y = touch.clientY;
+          return;
+        }
+      }
+    }
+
+    function handleTouchMove(event: TouchEvent): void {
+      if (!tracking || touch_id === null) {
+        return;
+      }
+      let main_touch: Touch | null = null;
+      for (let index = 0; index < event.touches.length; index += 1) {
+        const touch = event.touches.item(index);
+        if (touch && touch.identifier === touch_id) {
+          main_touch = touch;
+          break;
+        }
+      }
+      if (!main_touch) {
+        return;
+      }
+      const dx = main_touch.clientX - touch_start_x;
+      const dy = main_touch.clientY - touch_start_y;
+      const main = axis === "x" ? dx : dy;
+      const cross = axis === "x" ? dy : dx;
+      if (Math.abs(main) < HORIZONTAL_SLOP) {
+        return;
+      }
+      if (Math.abs(cross) > VERTICAL_SLOP && Math.abs(cross) > Math.abs(main)) {
+        return;
+      }
+      const can_reverse = accepted || (latest.current.allow_reverse?.() ?? false);
+      if (!can_reverse && main < 0) {
+        return;
+      }
+      if (event.cancelable) {
+        event.preventDefault();
+      }
     }
 
     // pointerdown 用 passive：按下阶段不 preventDefault。
@@ -266,12 +342,17 @@ export function useDrag({
     root.addEventListener("pointerdown", handlePointerDown as EventListener, {
       passive: true,
     });
+    root.addEventListener("touchstart", handleTouchStart as EventListener, { passive: true });
+    // 显式 passive: false，覆盖浏览器对 window/document 默认 passive 的策略。
+    window.addEventListener("touchmove", handleTouchMove as EventListener, { passive: false });
     window.addEventListener("pointermove", handlePointerMove, { passive: false });
     window.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointercancel", handlePointerCancel);
 
     return () => {
       root.removeEventListener("pointerdown", handlePointerDown as EventListener);
+      root.removeEventListener("touchstart", handleTouchStart as EventListener);
+      window.removeEventListener("touchmove", handleTouchMove as EventListener);
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerCancel);

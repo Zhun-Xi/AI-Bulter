@@ -358,7 +358,7 @@ export function DialogHeader({ title, description, actions }: DialogHeaderProps)
       className={cn(
         "shrink-0",
         is_modal
-          ? "mb-4 pr-8"
+          ? "px-5 pt-5"
           : // 手机形态：标题条吸顶，长内容滚到中间也知道自己在哪、随时能关。
             "sticky top-0 z-10 flex flex-col border-b border-line bg-surface/70 backdrop-blur-md px-4",
       )}
@@ -372,16 +372,19 @@ export function DialogHeader({ title, description, actions }: DialogHeaderProps)
           {title}
         </h2>
         {actions}
-        {is_modal ? null : (
-          <button
-            type="button"
-            aria-label="关闭"
-            onClick={() => context?.setOpen(false)}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg-soft transition-colors hover:bg-hover hover:text-fg"
-          >
-            <X size={18} />
-          </button>
-        )}
+        <button
+          type="button"
+          aria-label="关闭"
+          onClick={() => context?.setOpen(false)}
+          className={cn(
+            "inline-flex shrink-0 items-center justify-center rounded-full transition-colors",
+            is_modal
+              ? "size-8 text-muted hover:bg-hover hover:text-fg"
+              : "size-11 text-fg-soft hover:bg-hover hover:text-fg",
+          )}
+        >
+          <X size={is_modal ? 16 : 18} />
+        </button>
       </div>
       {description ? (
         <p className={cn("text-[13px] leading-snug text-muted", is_modal ? "mt-1" : "pb-3")}>
