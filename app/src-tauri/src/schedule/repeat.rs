@@ -19,6 +19,8 @@ const MAX_EXPAND_STEPS: usize = 20_000;
 const MAX_OUTPUT_OCCURRENCES: usize = 5_000;
 /// 附加提醒向前回看的上限：该范围内的触发都归属当前这次父日程。
 const EXTRA_LOOKBACK_MS: i64 = 90 * DAY_MS;
+/// 单次查询同一条日程返回的附加提醒条数上限（去重排序后截断）。
+const MAX_EXTRA_REMINDER_TIMES: usize = 50;
 
 /// 本地朴素时间 → 毫秒时间戳。夏令时空洞等罕见情况回退为 UTC 读数。
 pub fn local_naive_to_millis(naive: NaiveDateTime) -> i64 {
@@ -27,6 +29,15 @@ pub fn local_naive_to_millis(naive: NaiveDateTime) -> i64 {
         chrono::LocalResult::Ambiguous(value, _) => value.timestamp_millis(),
         chrono::LocalResult::None => Local.from_utc_datetime(&naive).timestamp_millis(),
     }
+}
+
+/// 按本地日历天数平移毫秒时间戳，保留本地时刻（跨夏令时不会漂移一小时）。
+fn add_local_days(base_start: i64, days: i64) -> Option<i64> {
+    let naive = Local
+        .timestamp_millis_opt(base_start)
+        .earliest()
+        .map(|value| value.naive_local())?;
+    Some(local_naive_to_millis(naive + chrono::Duration::days(days)))
 }
 
 /// 毫秒时间戳 → 本地日期。
@@ -89,20 +100,43 @@ pub fn expand_record(
 ) -> Vec<ScheduleOccurrence> {
     occurrence_spans(record, window_start, window_end)
         .into_iter()
-        .map(|(start_at, end_at)| {
-            build_occurrence(record, start_at, end_at, window_start, window_end, now)
+        .map(|(start_at, end_at, prev_boundary)| {
+            let mut occurrence = build_occurrence(record, start_at, end_at, now);
+            if let Some(extra) = &record.extra_reminder {
+                let boundary = match record.kind {
+                    ScheduleKind::Todo => end_at,
+                    ScheduleKind::Event => Some(start_at),
+                    ScheduleKind::Reminder => None,
+                };
+                if let Some(boundary) = boundary {
+                    // 每次父日程实例只负责「上一次边界之后 ~ 本次边界之前」的附加提醒；
+                    // 首次实例从创建时刻起算，避免旧触发反复挂到每个实例上。
+                    let lower = prev_boundary.unwrap_or(record.created_at).max(record.created_at);
+                    occurrence.extra_reminder_times = extra_instants_between(
+                        extra,
+                        record.created_at,
+                        lower,
+                        boundary,
+                        window_end,
+                    );
+                }
+            }
+            occurrence
         })
         .collect()
 }
 
-/// 生成该日程与窗口相交的 (开始, 结束) 对；提醒的结束为 None。
+/// 生成该日程与窗口相交的 (开始, 结束, 上一次边界) 三元组；提醒的结束与上一次边界为 None。
 fn occurrence_spans(
     record: &ScheduleRecord,
     window_start: i64,
     window_end: i64,
-) -> Vec<(i64, Option<i64>)> {
+) -> Vec<(i64, Option<i64>, Option<i64>)> {
     match record.kind {
-        ScheduleKind::Reminder => reminder_spans(record, window_start, window_end),
+        ScheduleKind::Reminder => reminder_spans(record, window_start, window_end)
+            .into_iter()
+            .map(|(start_at, end_at)| (start_at, end_at, None))
+            .collect(),
         ScheduleKind::Todo | ScheduleKind::Event => windowed_spans(record, window_start, window_end),
     }
 }
@@ -112,7 +146,7 @@ fn windowed_spans(
     record: &ScheduleRecord,
     window_start: i64,
     window_end: i64,
-) -> Vec<(i64, Option<i64>)> {
+) -> Vec<(i64, Option<i64>, Option<i64>)> {
     let base_start = record.start_at.unwrap_or(record.created_at);
     let duration = record.end_at.map(|end_at| end_at - base_start);
 
@@ -120,11 +154,12 @@ fn windowed_spans(
         // 单次：直接判交叠（待办无截止时视为向未来开放）。
         let overlaps = base_start <= window_end
             && record.end_at.is_none_or(|end_at| end_at >= window_start);
-        return if overlaps { vec![(base_start, record.end_at)] } else { Vec::new() };
+        return if overlaps { vec![(base_start, record.end_at, None)] } else { Vec::new() };
     };
 
     let mut spans = Vec::new();
     let mut generated = 0usize;
+    let mut previous_boundary: Option<i64> = None;
     for k in 0..MAX_EXPAND_STEPS {
         let occ_start = match step_from_base(base_start, rule, k as i64) {
             Some(value) => value,
@@ -146,26 +181,32 @@ fn windowed_spans(
         let overlaps =
             occ_start <= window_end && occ_end.is_none_or(|end_at| end_at >= window_start);
         if overlaps && spans.len() < MAX_OUTPUT_OCCURRENCES {
-            spans.push((occ_start, occ_end));
+            spans.push((occ_start, occ_end, previous_boundary));
         }
+        // 即使本次不在查询窗口内，也要推进「上一次边界」，供后续实例切分附加提醒。
+        previous_boundary = match record.kind {
+            ScheduleKind::Todo => occ_end,
+            ScheduleKind::Event => Some(occ_start),
+            ScheduleKind::Reminder => None,
+        };
     }
     spans
 }
 
-/// 从基准时刻按规则推进第 k 次；月度按日历加法，无该日返回 None。
+/// 从基准时刻按规则推进第 k 次；天/周按本地日历推进，月度按日历加法，无该日返回 None。
 fn step_from_base(base_start: i64, rule: &RepeatRule, k: i64) -> Option<i64> {
     if k == 0 {
         return Some(base_start);
     }
     match rule.kind {
-        RepeatKind::Daily => Some(base_start + k * DAY_MS),
-        RepeatKind::Weekly => Some(base_start + k * 7 * DAY_MS),
+        RepeatKind::Daily => add_local_days(base_start, k),
+        RepeatKind::Weekly => add_local_days(base_start, k * 7),
         RepeatKind::Monthly => step_months(base_start, k),
         RepeatKind::Custom => {
             let interval = rule.interval.unwrap_or(1) as i64;
             match rule.unit {
-                Some(RepeatUnit::Day) => Some(base_start + k * interval * DAY_MS),
-                Some(RepeatUnit::Week) => Some(base_start + k * interval * 7 * DAY_MS),
+                Some(RepeatUnit::Day) => add_local_days(base_start, k * interval),
+                Some(RepeatUnit::Week) => add_local_days(base_start, k * interval * 7),
                 Some(RepeatUnit::Month) | None => step_months(base_start, k * interval),
             }
         }
@@ -221,13 +262,16 @@ fn reminder_spans(
 
     // 多值分支（「每周一三五」这类）：用共享的多值展开拿到时间有序候选，
     // 再按时间序消费 count / until，最后只保留窗口内的实例。
+    // 周期固定锚定「创建周的周一」，避免创建日不是周一时各周期错位。
     if weekdays.len() > 1 {
         let mut generated = 0usize;
         let cycle_days = multi_weekday_cycle_days(record.repeat_rule.as_ref());
+        let week_start =
+            created_date - chrono::Duration::days(created_date.weekday().num_days_from_monday() as i64);
         let candidates = multi_weekday_instants(
             &weekdays,
             cycle_days,
-            created_date,
+            week_start,
             time,
             record.created_at,
             window_end,
@@ -274,6 +318,11 @@ fn reminder_spans(
         let instant = local_naive_to_millis(occ_date.and_time(time));
         if instant > window_end {
             break;
+        }
+        // 相对触发不得早于创建时刻：多星期的候选已按 created_at 截断，单值路径也要一致，
+        // 否则创建当天已过去的时刻仍会被当成第一次触发甚至消耗 count。
+        if instant < record.created_at {
+            continue;
         }
         // 截止日：与次数一样是结束条件。两条都要判，否则「截止日期」在提醒上
         // 会退化成 never，过期提醒继续出现在列表与 Agent 查询结果里。
@@ -404,8 +453,6 @@ fn build_occurrence(
     record: &ScheduleRecord,
     start_at: i64,
     end_at: Option<i64>,
-    window_start: i64,
-    window_end: i64,
     now: i64,
 ) -> ScheduleOccurrence {
     let is_recurring = record.repeat_rule.is_some();
@@ -434,23 +481,6 @@ fn build_occurrence(
         OccurrenceStatus::Open
     };
 
-    let extra_reminder_times = record
-        .extra_reminder
-        .as_ref()
-        .map(|extra| {
-            let boundary = match record.kind {
-                ScheduleKind::Todo => end_at,
-                ScheduleKind::Event => Some(start_at),
-                ScheduleKind::Reminder => None,
-            };
-            let Some(boundary) = boundary else {
-                return Vec::new();
-            };
-            let lower = window_start.saturating_sub(EXTRA_LOOKBACK_MS);
-            extra_instants_between(extra, record.created_at, lower, boundary, window_end)
-        })
-        .unwrap_or_default();
-
     ScheduleOccurrence {
         occurrence_id: format!("{}:{}", record.id, start_at),
         schedule_id: record.id.clone(),
@@ -465,7 +495,7 @@ fn build_occurrence(
             ScheduleKind::Reminder => record.reminder_methods.clone(),
             _ => Vec::new(),
         },
-        extra_reminder_times,
+        extra_reminder_times: Vec::new(),
         is_recurring,
     }
 }
@@ -476,7 +506,6 @@ fn multi_weekday_cycle_days(rule: Option<&RepeatRule>) -> i64 {
         None => 7,
         Some(rule) => match rule.kind {
             RepeatKind::Weekly => 7,
-            RepeatKind::Daily => 1,
             RepeatKind::Custom => {
                 let interval = rule.interval.unwrap_or(1) as i64;
                 match rule.unit {
@@ -486,7 +515,8 @@ fn multi_weekday_cycle_days(rule: Option<&RepeatRule>) -> i64 {
                     Some(RepeatUnit::Month) => 7,
                 }
             }
-            RepeatKind::Monthly => 7,
+            // 每天 / 每月与多周几组合没有语义，退化为每周。
+            RepeatKind::Daily | RepeatKind::Monthly => 7,
         },
     }
 }
@@ -551,7 +581,7 @@ fn multi_weekday_instants(
     instants
 }
 
-/// 附加提醒在 `[lower, boundary)` 内的触发时刻；相对触发同时受回看上限约束。
+/// 附加提醒在 `[lower, boundary)` 内的触发时刻；相对触发同时受创建时刻与回看上限约束。
 fn extra_instants_between(
     extra: &crate::schedule::ExtraReminder,
     created_at: i64,
@@ -584,26 +614,13 @@ fn extra_instants_between(
         Vec::new()
     };
     if weekdays.len() > 1 {
-        let cycle_days: i64 = match &extra.repeat_rule {
-            None => 7,
-            Some(rule) => match rule.kind {
-                RepeatKind::Weekly => 7,
-                RepeatKind::Daily => 1,
-                RepeatKind::Custom => {
-                    let interval = rule.interval.unwrap_or(1) as i64;
-                    match rule.unit {
-                        Some(RepeatUnit::Week) | None => interval * 7,
-                        Some(RepeatUnit::Day) => interval,
-                        Some(RepeatUnit::Month) => 7,
-                    }
-                }
-                RepeatKind::Monthly => 7,
-            },
-        };
+        let cycle_days = multi_weekday_cycle_days(extra.repeat_rule.as_ref());
+        let week_start =
+            created_date - chrono::Duration::days(created_date.weekday().num_days_from_monday() as i64);
         let candidates = multi_weekday_instants(
             &weekdays,
             cycle_days,
-            created_date,
+            week_start,
             time,
             created_at,
             upper,
@@ -623,7 +640,7 @@ fn extra_instants_between(
                 instants.push(instant);
             }
         }
-        return instants;
+        return finalize_extra_instants(instants);
     }
 
     let Some(anchor_date) = reminder_anchor_date(&extra.trigger, created_date) else {
@@ -645,6 +662,10 @@ fn extra_instants_between(
         if instant > upper {
             break;
         }
+        // 相对触发不得早于创建时刻（多周几分支已由 not_before 截断）。
+        if instant < created_at {
+            continue;
+        }
         // 截止日同样要判：附加提醒的结束条件与主提醒语义一致。
         if let Some(rule) = &extra.repeat_rule {
             if is_until_reached(rule, instant) {
@@ -660,7 +681,14 @@ fn extra_instants_between(
             instants.push(instant);
         }
     }
+    finalize_extra_instants(instants)
+}
+
+/// 附加提醒结果统一去重、按时间升序并截断到上限。
+fn finalize_extra_instants(mut instants: Vec<i64>) -> Vec<i64> {
     instants.sort_unstable();
+    instants.dedup();
+    instants.truncate(MAX_EXTRA_REMINDER_TIMES);
     instants
 }
 
@@ -983,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn every_day_reminder_repeats_daily() {
+    fn every_day_reminder_repeats_daily_and_truncates_at_created_at() {
         let created = local_ms(2026, 1, 5, 9, 0);
         let record = reminder_record(
             created,
@@ -991,16 +1019,86 @@ mod tests {
             Some(rule(RepeatKind::Daily, RepeatEnd::Count { count: 4 })),
         );
 
-        // 次数条件从锚点（1/5 07:30）起算 4 次：1/5~1/8；
-        // 窗口从 1/6 00:00 起 → 命中 1/6、1/7、1/8 三次。
+        // 创建当天 07:30 早于创建时刻 09:00，必须被截断且不消耗 count。
+        // 从 1/6 07:30 起算 4 次：1/6、1/7、1/8、1/9。
         let spans = expand_record(
             &record,
             local_ms(2026, 1, 6, 0, 0),
             local_ms(2026, 1, 16, 0, 0),
             created,
         );
-        assert_eq!(spans.len(), 3);
+        assert_eq!(spans.len(), 4);
+        assert_eq!(
+            millis_to_local_date(spans[0].start_at),
+            NaiveDate::from_ymd_opt(2026, 1, 6).unwrap()
+        );
         assert_eq!(spans[1].start_at - spans[0].start_at, DAY_MS);
+    }
+
+    #[test]
+    fn single_and_multi_weekday_agree_on_created_at_truncation() {
+        // 周一 12:00 创建，触发时刻 08:00 已过：单值与多值都应从周三开始。
+        let created = local_ms(2026, 1, 5, 12, 0);
+        let single = reminder_record(
+            created,
+            trigger(TriggerDateKind::Weekday, "3", "08:00:00"),
+            Some(rule(RepeatKind::Weekly, RepeatEnd::Count { count: 2 })),
+        );
+        let multi = reminder_record(
+            created,
+            trigger(TriggerDateKind::Weekday, "1,3,5", "08:00:00"),
+            Some(rule(RepeatKind::Weekly, RepeatEnd::Count { count: 2 })),
+        );
+        let single_dates: Vec<_> = expand_record(&single, created, created + 30 * DAY_MS, created)
+            .iter()
+            .map(|span| millis_to_local_date(span.start_at))
+            .collect();
+        let multi_dates: Vec<_> = expand_record(&multi, created, created + 30 * DAY_MS, created)
+            .iter()
+            .map(|span| millis_to_local_date(span.start_at))
+            .collect();
+        assert_eq!(
+            single_dates,
+            vec![
+                NaiveDate::from_ymd_opt(2026, 1, 7).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 14).unwrap(),
+            ]
+        );
+        assert_eq!(
+            multi_dates,
+            vec![
+                NaiveDate::from_ymd_opt(2026, 1, 7).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 9).unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_weekday_interval_anchors_creation_week_monday() {
+        // 周三 2026-01-07 创建，每两周的周一/周五：周期锚定创建周周一 1/5，
+        // 因此不应在 1/12（下周一）触发，而是 1/9 后跳到 1/19、1/23、2/2。
+        let created = local_ms(2026, 1, 7, 8, 0);
+        let record = reminder_record(
+            created,
+            trigger(TriggerDateKind::Weekday, "1,5", "09:00:00"),
+            Some(custom_rule(RepeatUnit::Week, 2, RepeatEnd::Never)),
+        );
+        let dates: Vec<_> = expand_record(&record, created, created + 45 * DAY_MS, created)
+            .iter()
+            .map(|span| millis_to_local_date(span.start_at))
+            .collect();
+        assert_eq!(
+            dates,
+            vec![
+                NaiveDate::from_ymd_opt(2026, 1, 9).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 19).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 23).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 2).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 6).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 16).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 20).unwrap(),
+            ]
+        );
     }
 
     #[test]
@@ -1061,7 +1159,8 @@ mod tests {
             "晚于事件开始的附加提醒触发应被边界过滤"
         );
 
-        // 改为每天 08:00 → 早于事件开始，应命中一次。
+        // 改为每天 08:00 且提前一天创建 → 创建之后的 1/5 08:00 早于事件开始，应命中一次。
+        record.created_at = start - DAY_MS;
         record.extra_reminder = Some(ExtraReminder {
             trigger: trigger(TriggerDateKind::EveryDay, "", "08:00:00"),
             methods: Vec::new(),
@@ -1245,6 +1344,119 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn each_recurring_occurrence_reports_only_its_own_extra_reminders() {
+        // 每天 09:00 开始的重复事件（共 3 次），附加提醒每天 08:00：
+        // 每次实例只应挂上自己那天的 08:00，而不是把历史触发重复刷在每个实例上。
+        let start = local_ms(2026, 1, 5, 9, 0);
+        let mut record = event_record(
+            start,
+            start + 3_600_000,
+            Some(rule(RepeatKind::Daily, RepeatEnd::Count { count: 3 })),
+        );
+        record.created_at = local_ms(2026, 1, 5, 0, 0);
+        record.extra_reminder = Some(ExtraReminder {
+            trigger: trigger(TriggerDateKind::EveryDay, "", "08:00:00"),
+            methods: Vec::new(),
+            repeat_rule: Some(rule(RepeatKind::Daily, RepeatEnd::Never)),
+        });
+
+        let spans = expand_record(&record, start, start + 5 * DAY_MS, start);
+        assert_eq!(spans.len(), 3);
+        for (index, span) in spans.iter().enumerate() {
+            assert_eq!(
+                span.extra_reminder_times.len(),
+                1,
+                "第 {index} 次实例应只包含一条附加提醒：{:?}",
+                span.extra_reminder_times
+            );
+            let expected_date = millis_to_local_date(start + index as i64 * DAY_MS);
+            assert_eq!(
+                millis_to_local_date(span.extra_reminder_times[0]),
+                expected_date
+            );
+        }
+    }
+
+    #[test]
+    fn extra_reminder_times_are_deduped_sorted_and_capped_at_50() {
+        // 100 天的待办 + 每天 08:00 附加提醒：结果应去重、升序并截断到 50 条。
+        let start = local_ms(2026, 1, 5, 0, 0);
+        let end = start + 100 * DAY_MS;
+        let mut record = todo_record(start, Some(end), None, HashMap::new());
+        record.created_at = start;
+        record.extra_reminder = Some(ExtraReminder {
+            trigger: trigger(TriggerDateKind::EveryDay, "", "08:00:00"),
+            methods: Vec::new(),
+            repeat_rule: Some(rule(RepeatKind::Daily, RepeatEnd::Never)),
+        });
+
+        let spans = expand_record(&record, start, start + 120 * DAY_MS, start);
+        assert_eq!(spans.len(), 1);
+        let times = &spans[0].extra_reminder_times;
+        assert_eq!(times.len(), 50, "额外提醒应截断到 50 条");
+        assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "结果必须升序且去重");
+        assert_eq!(
+            millis_to_local_date(times[0]),
+            NaiveDate::from_ymd_opt(2026, 1, 5).unwrap()
+        );
+    }
+
+    #[test]
+    fn multi_weekday_extra_reminder_anchors_creation_week_monday() {
+        // 周三创建、每两周的周一/周五附加提醒：锚定创建周周一，1/12 不应出现。
+        let created = local_ms(2026, 1, 7, 0, 0);
+        let start = created;
+        let end = start + 45 * DAY_MS;
+        let mut record = todo_record(start, Some(end), None, HashMap::new());
+        record.created_at = created;
+        record.extra_reminder = Some(ExtraReminder {
+            trigger: trigger(TriggerDateKind::Weekday, "1,5", "09:00:00"),
+            methods: Vec::new(),
+            repeat_rule: Some(custom_rule(RepeatUnit::Week, 2, RepeatEnd::Never)),
+        });
+
+        let spans = expand_record(&record, start, end, start);
+        assert_eq!(spans.len(), 1);
+        let dates: Vec<_> = spans[0]
+            .extra_reminder_times
+            .iter()
+            .copied()
+            .map(millis_to_local_date)
+            .collect();
+        assert_eq!(
+            dates,
+            vec![
+                NaiveDate::from_ymd_opt(2026, 1, 9).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 19).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 23).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 2).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 6).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 16).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 20).unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn local_calendar_day_stepping_preserves_wall_clock() {
+        // 跨夏令时地区也会保持本地挂钟时刻；无夏令时时差至少仍是 1 天。
+        let base = local_ms(2026, 3, 7, 9, 0);
+        let stepped = add_local_days(base, 2).expect("平移应成功");
+        let before = Local
+            .timestamp_millis_opt(base)
+            .earliest()
+            .expect("有效时间戳")
+            .naive_local();
+        let after = Local
+            .timestamp_millis_opt(stepped)
+            .earliest()
+            .expect("有效时间戳")
+            .naive_local();
+        assert_eq!(after.date(), before.date() + chrono::Duration::days(2));
+        assert_eq!(after.time(), before.time());
     }
 
     #[test]

@@ -24,10 +24,11 @@ function write_transition_request(
 /** 主动服务首页 -> 全部历史（负一层）。历史初始加载与路由切换并行启动。 */
 export function enter_history_layer(
   navigate: NavigateFunction,
-  options?: LayerNavMotionOptions,
+  options?: LayerNavMotionOptions & { push_up?: boolean },
 ): void {
   const trigger = write_transition_request(options);
   useProactiveLayerStore.getState().set_home_armed(false);
+  useProactiveLayerStore.getState().set_transition_push_up(options?.push_up === true);
   useProactiveLayerStore.getState().report_history_top(null);
   void useHistoryStore.getState().load_initial();
   // 手势/滚轮在原生事件回调中触发：用 react-dom 的 flushSync 包住导航，让 <HashRouter>
@@ -49,6 +50,7 @@ export function exit_history_layer(
 ): void {
   const trigger = write_transition_request(options);
   useProactiveLayerStore.getState().set_home_armed(false);
+  useProactiveLayerStore.getState().set_transition_push_up(false);
   useProactiveLayerStore.getState().report_history_top(null);
   // 注意：这里不立即 set_bound_conversation(null)。
   // 退场历史层会保留挂载并淡出一段时间，若现在清空绑定与 chat_store，淡出第一帧列表内容就会跳变。

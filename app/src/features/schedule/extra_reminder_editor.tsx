@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Bell, Plus, Trash2 } from "lucide-react";
 import type { ExtraReminder, ReminderMethod, SubTask, SubTaskInput } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
@@ -46,6 +45,13 @@ export function ExtraReminderEditor({ value, on_change, error }: ExtraReminderEd
             value={value.trigger}
             on_change={(trigger) => on_change({ ...value, trigger })}
           />
+          <div className="flex flex-col gap-1.5">
+            <p className="text-[13px] text-fg-soft">提醒方式（可多选或不选）</p>
+            <ReminderMethodPicker
+              value={value.methods ?? []}
+              on_change={(methods) => on_change({ ...value, methods })}
+            />
+          </div>
           <RepeatRuleEditor
             title="附加提醒的重复"
             hint="单次提醒；重复提醒以日程边界硬截止"
@@ -106,24 +112,20 @@ export interface SubtasksEditorProps {
 
 /** 子任务列表：标题 + 备注；已存在的子任务保留完成状态。 */
 export function SubtasksEditor({ value, on_change }: SubtasksEditorProps) {
-  const [drafts, setDrafts] = useState<SubTaskInput[]>(value);
-
-  function update(next: SubTaskInput[]): void {
-    setDrafts(next);
-    on_change(next);
-  }
+  // 直接以父级 value 为唯一数据源，编辑对象/类型切换时不会残留旧草稿。
+  const update = (next: SubTaskInput[]): void => on_change(next);
 
   return (
     <div className="flex flex-col gap-2">
       <p className="text-[14px] text-fg">子任务</p>
-      {drafts.map((subtask, index) => (
+      {value.map((subtask, index) => (
         <div key={subtask.id ?? `new-${index}`} className="flex flex-wrap gap-2">
           <TextInput
             className="min-w-0 flex-1"
             placeholder="子任务标题"
             value={subtask.title}
             onChange={(event) => {
-              const next = [...drafts];
+              const next = [...value];
               next[index] = { ...subtask, title: event.target.value };
               update(next);
             }}
@@ -133,7 +135,7 @@ export function SubtasksEditor({ value, on_change }: SubtasksEditorProps) {
             placeholder="备注（可选）"
             value={subtask.note ?? ""}
             onChange={(event) => {
-              const next = [...drafts];
+              const next = [...value];
               next[index] = { ...subtask, note: event.target.value };
               update(next);
             }}
@@ -141,7 +143,7 @@ export function SubtasksEditor({ value, on_change }: SubtasksEditorProps) {
           <Button
             variant="ghost"
             aria-label="删除子任务"
-            onClick={() => update(drafts.filter((_, item_index) => item_index !== index))}
+            onClick={() => update(value.filter((_, item_index) => item_index !== index))}
           >
             <Trash2 size={15} />
           </Button>
@@ -150,7 +152,7 @@ export function SubtasksEditor({ value, on_change }: SubtasksEditorProps) {
       <Button
         variant="ghost"
         className="self-start"
-        onClick={() => update([...drafts, { id: null, title: "", note: "", done: false }])}
+        onClick={() => update([...value, { id: null, title: "", note: "", done: false }])}
       >
         <Plus size={14} />
         添加子任务

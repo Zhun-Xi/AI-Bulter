@@ -1,5 +1,6 @@
-//! 内置插件薄适配层：把 `schedule` / `memory` / `echo` / `ui` 的现有业务能力
-//! 包装为统一插件契约。业务逻辑仍留在各自模块，本文件只做装配与转发。
+//! 内置插件薄适配层：声明 `echo` / `memory` / `schedule` / `ui` / `time` / `tool_search`
+//! 的清单、数据提供者与主动服务贡献。工具定义与执行统一由 `tools::builtin` 负责，
+//! 业务逻辑仍留在各自模块，本文件只做装配与转发。
 
 use std::collections::HashMap;
 
@@ -7,18 +8,16 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::error::{AppError, AppResult};
-use crate::tools::builtin::{echo as echo_tool, ui as ui_tool};
 use crate::plugin::contract::{
-    BuiltinPlugin, DataRequirement, DayPart, InternalToolOutput, InternalToolSpec,
-    PluginInvokeContext, PluginManifest, PluginSource, ProactiveCondition, ProactiveRule,
-    ProactiveServiceRegistration, WidgetActivation, WidgetSize,
+    BuiltinPlugin, DataRequirement, DayPart, PluginInvokeContext, PluginManifest, PluginSource,
+    ProactiveCondition, ProactiveRule, ProactiveServiceRegistration, WidgetActivation, WidgetSize,
 };
 use crate::proactive::contract::ProactiveScheduleItem;
 use crate::proactive::state::{
     format_local_date, local_date_of_millis, local_day_start_millis, next_local_date,
 };
 use crate::schedule::service;
-use crate::schedule::{OccurrenceStatus, ScheduleKind, ScheduleOccurrence, TodoStatus};
+use crate::schedule::{OccurrenceStatus, ScheduleKind, ScheduleOccurrence};
 use crate::store::db::Database;
 
 // ---------------------------------------------------------------------------
@@ -39,36 +38,6 @@ impl BuiltinPlugin for EchoPlugin {
             source: PluginSource::Builtin,
             builtin_provider: Some("echo".to_string()),
         }
-    }
-
-    fn mcp_provider(&self) -> Option<&'static str> {
-        Some("echo")
-    }
-
-    fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        echo_tool::tool_definitions()
-            .into_iter()
-            .map(|definition| InternalToolSpec {
-                tool_name: definition.tool_name,
-                description: definition.description,
-                parameters: definition.parameters,
-            })
-            .collect()
-    }
-
-    fn call_internal_tool<'a>(
-        &'a self,
-        _ctx: &'a PluginInvokeContext<'a>,
-        tool_name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
-        let tool_name = tool_name.to_string();
-        let arguments = arguments.clone();
-        Box::pin(async move {
-            let content =
-                echo_tool::execute(&tool_name, &arguments).map_err(AppError::InvalidInput)?;
-            Ok(InternalToolOutput::text(content))
-        })
     }
 
     fn default_enabled(&self) -> bool {
@@ -97,37 +66,6 @@ impl BuiltinPlugin for MemoryPlugin {
         }
     }
 
-    fn mcp_provider(&self) -> Option<&'static str> {
-        Some("memory")
-    }
-
-    fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        crate::memory::builtin_mcp::tool_infos()
-            .into_iter()
-            .map(InternalToolSpec::from)
-            .collect()
-    }
-
-    fn call_internal_tool<'a>(
-        &'a self,
-        ctx: &'a PluginInvokeContext<'a>,
-        tool_name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
-        Box::pin(async move {
-            let memory_context = ctx.require_memory_context()?;
-            let content = crate::memory::builtin_mcp::execute(
-                &ctx.state.memory,
-                &ctx.state.db,
-                memory_context,
-                tool_name,
-                arguments,
-            )
-            .await
-            .map_err(AppError::InvalidInput)?;
-            Ok(InternalToolOutput::text(content))
-        })
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -148,35 +86,6 @@ impl BuiltinPlugin for SchedulePlugin {
             source: PluginSource::Builtin,
             builtin_provider: Some("schedule".to_string()),
         }
-    }
-
-    fn mcp_provider(&self) -> Option<&'static str> {
-        Some("schedule")
-    }
-
-    fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        crate::schedule::builtin_mcp::tool_infos()
-            .into_iter()
-            .map(InternalToolSpec::from)
-            .collect()
-    }
-
-    fn call_internal_tool<'a>(
-        &'a self,
-        ctx: &'a PluginInvokeContext<'a>,
-        tool_name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
-        Box::pin(async move {
-            let content = crate::schedule::builtin_mcp::execute(
-                &ctx.state.db,
-                &ctx.state.data_dir,
-                tool_name,
-                arguments,
-            )
-            .map_err(AppError::InvalidInput)?;
-            Ok(InternalToolOutput::text(content))
-        })
     }
 
     // WP-B1 扩展点：在内置日程插件上暴露数据提供者与主动服务注册。
@@ -441,41 +350,43 @@ fn schedule_overdue_payload(
         .unwrap_or(OVERDUE_DEFAULT_LIMIT);
 
     let records = service::list_schedules(db, Some(ScheduleKind::Todo), None)?;
-    let mut overdue_records: Vec<_> = records
-        .into_iter()
-        .filter(|record| record.repeat_rule.is_none())
-        .filter(|record| record.status == TodoStatus::Open)
-        .filter(|record| record.end_at.is_some_and(|end_at| end_at < now_ms))
-        .collect();
+    let past_start = now_ms.saturating_sub(service::MAX_RANGE_SPAN_MS);
+    let mut overdue_occurrences: Vec<(ScheduleOccurrence, String)> = Vec::new();
+    for record in records {
+        let occurrences = if record.repeat_rule.is_none() {
+            // 一次性待办不限制 overdue 时间跨度：直接以截止时刻为窗口起点展开。
+            let end_at = record.end_at.unwrap_or(now_ms);
+            crate::schedule::repeat::expand_record(
+                &record,
+                end_at,
+                now_ms.max(end_at),
+                now_ms,
+            )
+        } else {
+            // 周期待办按实例逐一判定逾期（最多回看一年，避免无限历史展开）。
+            crate::schedule::repeat::expand_record(&record, past_start, now_ms, now_ms)
+        };
+        for occurrence in occurrences {
+            if occurrence.status == OccurrenceStatus::Overdue {
+                overdue_occurrences.push((occurrence, record.detail.clone()));
+            }
+        }
+    }
     // 最近逾期在前，更早的通过「还有 N 项」提示。
-    overdue_records.sort_by(|left, right| {
+    overdue_occurrences.sort_by(|(left, _), (right, _)| {
         right
             .end_at
             .unwrap_or(i64::MIN)
             .cmp(&left.end_at.unwrap_or(i64::MIN))
-            .then(right.id.cmp(&left.id))
+            .then_with(|| right.start_at.cmp(&left.start_at))
+            .then_with(|| right.occurrence_id.cmp(&left.occurrence_id))
     });
 
-    let total = overdue_records.len();
-    let items: Vec<ProactiveScheduleItem> = overdue_records
+    let total = overdue_occurrences.len();
+    let items: Vec<ProactiveScheduleItem> = overdue_occurrences
         .into_iter()
         .take(limit)
-        .map(|record| {
-            let start_at = record.start_at.unwrap_or(record.created_at);
-            ProactiveScheduleItem {
-                occurrence_id: format!("{}:{start_at}", record.id),
-                schedule_id: record.id,
-                kind: ScheduleKind::Todo.as_str().to_string(),
-                title: record.title,
-                detail: record.detail,
-                start_at,
-                end_at: record.end_at,
-                status: OccurrenceStatus::Overdue.as_str().to_string(),
-                subtasks_total: record.subtasks.len(),
-                subtasks_done: record.subtasks.iter().filter(|subtask| subtask.done).count(),
-                is_recurring: false,
-            }
-        })
+        .map(|(occurrence, detail)| proactive_schedule_item(&occurrence, detail))
         .collect();
     let items_value = serde_json::to_value(&items)
         .map_err(|err| AppError::Internal(format!("序列化逾期待办失败: {err}")))?;
@@ -693,45 +604,10 @@ impl BuiltinPlugin for UiPlugin {
         }
     }
 
-    fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        ui_tool::tool_definitions()
-            .into_iter()
-            .map(|definition| InternalToolSpec {
-                tool_name: definition.tool_name,
-                description: definition.description,
-                parameters: definition.parameters,
-            })
-            .collect()
-    }
-
-    fn call_internal_tool<'a>(
-        &'a self,
-        _ctx: &'a PluginInvokeContext<'a>,
-        tool_name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
-        let tool_name = tool_name.to_string();
-        let arguments = arguments.clone();
-        Box::pin(async move {
-            let (content, block) =
-                ui_tool::execute(&tool_name, &arguments, crate::session::now_millis())
-                    .map_err(AppError::InvalidInput)?;
-            Ok(InternalToolOutput {
-                content,
-                blocks: vec![block],
-            })
-        })
-    }
-
     fn is_system(&self) -> bool {
         true
     }
-
-    fn auto_approve_internal_tools(&self, _tool_name: &str) -> bool {
-        true
-    }
 }
-
 
 pub struct TimePlugin;
 
@@ -747,35 +623,7 @@ impl BuiltinPlugin for TimePlugin {
         }
     }
 
-    fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        crate::tools::builtin::time::tool_definitions()
-            .into_iter()
-            .map(|definition| InternalToolSpec {
-                tool_name: definition.tool_name,
-                description: definition.description,
-                parameters: definition.parameters,
-            })
-            .collect()
-    }
-
-    fn call_internal_tool<'a>(
-        &'a self,
-        ctx: &'a PluginInvokeContext<'a>,
-        tool_name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
-        let result = crate::tools::builtin::time::execute(tool_name, arguments, ctx.now_ms);
-        Box::pin(async move {
-            let content = result.map_err(AppError::InvalidInput)?;
-            Ok(InternalToolOutput::text(content))
-        })
-    }
-
     fn is_system(&self) -> bool {
-        true
-    }
-
-    fn auto_approve_internal_tools(&self, _tool_name: &str) -> bool {
         true
     }
 }
@@ -794,36 +642,7 @@ impl BuiltinPlugin for ToolSearchPlugin {
         }
     }
 
-    fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        crate::tools::builtin::tool_search::tool_definitions()
-            .into_iter()
-            .map(|definition| InternalToolSpec {
-                tool_name: definition.tool_name,
-                description: definition.description,
-                parameters: definition.parameters,
-            })
-            .collect()
-    }
-
-    fn call_internal_tool<'a>(
-        &'a self,
-        ctx: &'a PluginInvokeContext<'a>,
-        _tool_name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, AppResult<InternalToolOutput>> {
-        Box::pin(async move {
-            // 工具检索会修改工具表，常规聊天由 dispatch 负责；宿主接口保留显式报错以避免歧义。
-            let _ = ctx;
-            let _ = arguments;
-            Err(AppError::InvalidInput("工具检索请通过聊天工具分派调用".into()))
-        })
-    }
-
     fn is_system(&self) -> bool {
-        true
-    }
-
-    fn auto_approve_internal_tools(&self, _tool_name: &str) -> bool {
         true
     }
 }
@@ -878,31 +697,28 @@ mod tests {
             .find(|plugin| plugin.manifest().id == "builtin-ui")
             .expect("应包含 builtin-ui");
         assert!(ui.is_system());
-        assert!(ui.auto_approve_internal_tools("show_cards"));
-        assert!(ui.auto_approve_internal_tools("send_message_to_user"));
     }
 
     #[test]
-    fn builtin_tool_counts_match_legacy_catalog() {
-        let plugins = builtin_plugins();
+    fn builtin_tool_counts_match_authoritative_tool_catalog() {
         let count = |id: &str| {
-            plugins
-                .iter()
-                .find(|plugin| plugin.manifest().id == id)
-                .map(|plugin| plugin.internal_tools().len())
+            crate::tools::builtin::tool_set_by_id(id)
+                .map(|set| set.tools.len())
                 .unwrap_or(0)
         };
         assert_eq!(count("builtin-echo"), 1);
         assert_eq!(count("builtin-memory"), 6);
         assert_eq!(count("builtin-schedule"), 6);
         assert_eq!(count("builtin-ui"), 2);
+        assert_eq!(count("builtin-time"), 1);
+        assert_eq!(count("builtin-tool_search"), 1);
     }
 
     #[test]
-    fn ui_tool_specs_keep_exact_legacy_names_and_parameters() {
-        let ui = UiPlugin;
-        let specs = ui.internal_tools();
-        let legacy = ui_tool::tool_definitions();
+    fn ui_tool_definitions_keep_exact_legacy_names_and_parameters() {
+        let set = crate::tools::builtin::tool_set_by_id("builtin-ui").expect("应包含内置交互工具集");
+        let specs = set.tools;
+        let legacy = crate::tools::builtin::ui::tool_definitions();
         assert_eq!(specs.len(), legacy.len());
         for (spec, old) in specs.iter().zip(legacy.iter()) {
             assert_eq!(spec.tool_name, old.tool_name);
@@ -1253,7 +1069,7 @@ mod tests {
     }
 
     #[test]
-    fn overdue_provider_only_returns_non_recurring_open_todos_sorted_recent_first() {
+    fn overdue_provider_returns_open_todos_sorted_recent_first() {
         let db = fixture();
         let now = local_ms(2027, 5, 10, 10, 0);
         add_todo(&db, "较早逾期", now - 3 * 60 * 60_000, Some(now - 2 * 60 * 60_000));
@@ -1261,7 +1077,7 @@ mod tests {
         add_todo(&db, "未来待办", now, Some(now + 30 * 60_000));
         let done_id = add_todo(&db, "已完成逾期", now - 60 * 60_000, Some(now - 30 * 60_000));
         service::set_schedule_status(&db, &done_id, TodoStatus::Done, None).expect("完成失败");
-        // 重复待办即使逾期也不进入逾期待办卡。
+        // 重复待办按实例判定逾期：5/8、5/9 两次已过期进入卡片，5/10 10:00-11:00 尚未到期。
         service::create_schedule(
             &db,
             &crate::schedule::ScheduleInput {
@@ -1284,19 +1100,26 @@ mod tests {
         )
         .expect("新增重复待办失败");
 
-        let payload = schedule_overdue_payload(&db, &json!({ "limit": 5 }), now).expect("应成功");
-        assert_eq!(payload["total"], 2);
+        let payload = schedule_overdue_payload(&db, &json!({ "limit": 10 }), now).expect("应成功");
+        assert_eq!(payload["total"], 4);
         let items = payload["items"].as_array().expect("items 应为数组");
         let titles: Vec<&str> = items.iter().map(|item| item["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, vec!["最近逾期", "较早逾期"]);
+        assert_eq!(
+            titles,
+            vec!["最近逾期", "较早逾期", "每日重复逾期", "每日重复逾期"]
+        );
         assert_eq!(items[0]["status"], "overdue");
         assert_eq!(items[0]["isRecurring"], false);
         assert_eq!(items[0]["endAt"], now - 30 * 60_000);
         assert_eq!(items[0]["detail"], "todo detail");
+        assert_eq!(items[2]["isRecurring"], true);
+        assert_eq!(items[2]["endAt"], now - 86_400_000 + 60 * 60_000);
+        assert_eq!(items[3]["isRecurring"], true);
+        assert_eq!(items[3]["endAt"], now - 2 * 86_400_000 + 60 * 60_000);
 
         // limit 截断不改变 total。
         let limited = schedule_overdue_payload(&db, &json!({ "limit": 1 }), now).expect("应成功");
-        assert_eq!(limited["total"], 2);
+        assert_eq!(limited["total"], 4);
         assert_eq!(limited["items"].as_array().unwrap().len(), 1);
         assert_eq!(limited["items"][0]["title"], "最近逾期");
     }

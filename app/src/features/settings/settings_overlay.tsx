@@ -15,6 +15,7 @@ import {
 import { LiquidGlassSurface } from "@/ui/primitives/liquid_glass";
 import { SettingsEmbeddedContext } from "./settings_embedded";
 import { SettingsRouteContent } from "./settings_route_content";
+import { navigateToChatTarget } from "@/features/home/chat_target_store";
 
 const MASK_MOTION: PresenceMotion = {
   enter: {
@@ -76,7 +77,7 @@ export const SettingsOverlay = memo(function SettingsOverlay({
 
   function handleNavigate(to: string): void {
     if (to === SETTINGS_BACK_ENTRY.to) {
-      on_close();
+      navigateToChatTarget(navigate);
       return;
     }
     void navigate(to);

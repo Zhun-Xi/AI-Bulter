@@ -120,9 +120,11 @@ subtasks 可带子任务；extraReminder 可为待办/事件内联一个附加�
     fn update() -> McpToolInfo {
         McpToolInfo {
             name: TOOL_UPDATE_SCHEDULE.to_string(),
-            description: "整体更新一条日程：先用 search_schedules 查到当前值，\
-再把要保留的字段一并提交（未提交的可选字段会被清空；附件保留；\
-修改起点、重复规则或类型会清空重复待办的按次完成状态，改这些前先提醒用户）。\
+            description: "整体更新一条日程（全量替换，不是局部 patch）：先用 search_schedules \
+查到当前值，再同时提交 id、kind、title 以及所有要保留的可选字段——\
+未提交的可选字段（startAt/endAt/trigger/repeatRule/detail/subtasks/reminderMethods/extraReminder）\
+会被清空或重置为缺省值；附件保留；\
+修改起点、重复规则或类型会清空重复待办的按次完成状态，改这些前先提醒用户。\
 改日程前先告诉用户准备改什么。"
                 .to_string(),
             parameters: schedule_input_schema(false),
@@ -173,12 +175,13 @@ subtasks 可带子任务；extraReminder 可为待办/事件内联一个附加�
     }
 }
 
-/// 新建/更新共用的日程字段 Schema；`for_create` 时 kind/title 必填。
+/// 新建/更新共用的日程字段 Schema；无论新建还是更新，kind/title 都是必填，
+/// 更新额外必填 id（整体更新语义，未提交字段会被清空）。
 fn schedule_input_schema(for_create: bool) -> Value {
     let required = if for_create {
         vec![json!("kind"), json!("title")]
     } else {
-        vec![json!("id")]
+        vec![json!("id"), json!("kind"), json!("title")]
     };
     json!({
         "type": "object",
@@ -268,7 +271,8 @@ fn schedule_input_schema(for_create: bool) -> Value {
                     "properties": {
                         "id": { "type": "string", "description": "更新时可带上原有 id 保持稳定" },
                         "title": { "type": "string", "description": "子任务标题" },
-                        "note": { "type": "string", "description": "子任务备注" }
+                        "note": { "type": "string", "description": "子任务备注" },
+                        "done": { "type": "boolean", "description": "是否已完成；不传时更新按 id 继承原值，新建默认 false" }
                     },
                     "required": ["title"],
                     "additionalProperties": false
@@ -538,6 +542,21 @@ fn execute_delete_schedule(
 fn parse_schedule_input(object: &Map<String, Value>) -> Result<ScheduleInput, String> {
     let today = today_local_date();
     let mut normalized = object.clone();
+    // kind/title 是后端 DTO 的必填字段；提前给出中文提示，避免暴露 serde 的 missing field。
+    let missing_kind = normalized
+        .get("kind")
+        .is_none_or(|value| value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()));
+    if missing_kind {
+        return Err(
+            "缺少必需参数 kind（日程类型：todo=待办 reminder=提醒 event=事件）".into(),
+        );
+    }
+    let missing_title = normalized
+        .get("title")
+        .is_none_or(|value| value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()));
+    if missing_title {
+        return Err("缺少必需参数 title（日程标题不能为空）".into());
+    }
     for key in ["startAt", "endAt"] {
         match normalized.get(key) {
             None | Some(Value::Null) => {
@@ -853,7 +872,41 @@ mod tests {
         assert!(bad_limit.unwrap_err().contains("1-20"));
 
         let missing_kind = run(&db, TOOL_ADD_SCHEDULE, &json!({ "title": "x" }));
-        assert!(missing_kind.unwrap_err().contains("解析失败"));
+        let missing_kind_error = missing_kind.unwrap_err();
+        assert!(missing_kind_error.contains("kind"), "{missing_kind_error}");
+        assert!(missing_kind_error.contains("日程类型"), "{missing_kind_error}");
+
+        // 更新同样是全量提交：缺 kind/title 时明确报中文必填错误，而不是 serde 英文提示。
+        let missing_update_title = run(
+            &db,
+            TOOL_UPDATE_SCHEDULE,
+            &json!({ "id": "s1", "kind": "event" }),
+        );
+        let missing_update_title_error = missing_update_title.unwrap_err();
+        assert!(
+            missing_update_title_error.contains("title"),
+            "{missing_update_title_error}"
+        );
+
+        // Schema 必须暴露子任务 done 字段，否则 additionalProperties=false 会让模型无法回写勾选状态。
+        let schema = crate::tools::builtin::schedule::tool_definitions()
+            .into_iter()
+            .find(|definition| definition.tool_name == TOOL_ADD_SCHEDULE)
+            .expect("应存在 add_schedule 定义")
+            .parameters;
+        assert_eq!(
+            schema["properties"]["subtasks"]["items"]["properties"]["done"]["type"],
+            "boolean"
+        );
+        let update_schema = crate::tools::builtin::schedule::tool_definitions()
+            .into_iter()
+            .find(|definition| definition.tool_name == TOOL_UPDATE_SCHEDULE)
+            .expect("应存在 update_schedule 定义")
+            .parameters;
+        assert_eq!(
+            update_schema["required"],
+            json!(["id", "kind", "title"])
+        );
 
         let unknown = run(&db, TOOL_DELETE_SCHEDULE, &json!({ "id": "missing" }));
         assert!(unknown.unwrap_err().contains("不存在"));

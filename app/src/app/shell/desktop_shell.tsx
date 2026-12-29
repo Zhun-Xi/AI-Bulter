@@ -12,6 +12,7 @@ import { OverlayPortal, useFocusTrap, useScrollLock } from "@/ui/motion/overlay"
 import { useOverlayState } from "@/ui/motion/use_presence";
 import { PageTabBarHost } from "./mobile_tab_bar";
 import { usePageChromeStore } from "./page_chrome";
+import { navigateToChatTarget } from "@/features/home/chat_target_store";
 import { TitleBar, TITLEBAR_HEIGHT } from "./title_bar";
 
 const OVERLAY_MASK_MOTION: PresenceMotion = {
@@ -74,6 +75,10 @@ export function DesktopShell({ page }: { page: ReactNode }) {
   }, [closeSidebarOverlay]);
 
   function navigateTo(to: string): void {
+    if (to === "/chat") {
+      navigateToChatTarget(navigate);
+      return;
+    }
     void navigate(to);
   }
 

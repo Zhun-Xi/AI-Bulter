@@ -170,7 +170,7 @@ export function collectSavedItems(tool_calls: ToolCallView[]): SavedItem[] {
     if (event === null || typeof id !== "string" || seen.has(id)) {
       continue;
     }
-    if (tool_call.toolName === "add_memory") {
+    if (tool_call.serverId === "builtin-memory" && tool_call.toolName === "add_memory") {
       seen.add(id);
       const content = typeof record.content === "string" ? record.content : "";
       const category =
@@ -190,7 +190,7 @@ export function collectSavedItems(tool_calls: ToolCallView[]): SavedItem[] {
       });
       continue;
     }
-    if (tool_call.toolName === "add_schedule") {
+    if (tool_call.serverId === "builtin-schedule" && tool_call.toolName === "add_schedule") {
       seen.add(id);
       const title = typeof record.title === "string" ? record.title : "";
       const kind = typeof record.kind === "string" ? (record.kind as ScheduleKind) : null;

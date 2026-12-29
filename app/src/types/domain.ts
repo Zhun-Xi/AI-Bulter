@@ -40,6 +40,8 @@ export interface ToolCallView {
   approvalResolvedAt?: number | null;
   /** 该工具强制逐次审批：审批卡不提供「始终允许」。随节点持久化。 */
   alwaysAsk?: boolean;
+  /** 后端按 can_persist_allow 计算的「始终允许」显隐结论；缺省时回退用 alwaysAsk 判断。 */
+  canAllowAlways?: boolean;
   startedAt: number;
   finishedAt: number | null;
 }
@@ -54,6 +56,8 @@ export interface ToolApprovalRequest {
   argumentsJson: string;
   /** 审批卡展示用的内容摘要（如「删除记忆：用户不吃香菜」）；无摘要时为 null。 */
   summary?: string | null;
+  /** 是否允许提供「始终允许」，实时审批期间由后端随请求下发。 */
+  canAllowAlways?: boolean;
 }
 
 export type ToolApprovalDecision = "allow_once" | "always_allow" | "deny";
@@ -404,49 +408,16 @@ export type McpTransport =
       /** 子进程工作目录；null/缺省表示继承宿主进程当前目录。 */
       cwd?: string | null;
     }
-  | { kind: "http"; url: string; headers: McpKeyValue[] }
-  | { kind: "builtin"; provider: string };
+  | { kind: "http"; url: string; headers: McpKeyValue[] };
 
 /** 工具加载策略：eager 直接进 tools 段，on-demand 由 tool_search 按需加载。 */
 export type McpToolLoading = "eager" | "on-demand";
 
-export interface McpServerView {
-  id: string;
-  name: string;
-  transport: McpTransport;
-  enabled: boolean;
-  isBuiltin: boolean;
-  createdAt: number;
-  updatedAt: number;
-  /** 模型可见工具名的命名空间（`mcp__<serverName>__<tool>`）；内置条目为 null。 */
-  serverName: string | null;
-  toolLoading: McpToolLoading;
-  /** 单次工具调用超时（毫秒）；null 表示沿用默认 60s。 */
-  toolTimeoutMs: number | null;
-  /** 启动握手超时（毫秒）；null 表示沿用默认 15s。 */
-  startupTimeoutMs: number | null;
-}
-
-export interface McpServerInput {
-  id?: string | null;
-  name: string;
-  transport: McpTransport;
-  enabled?: boolean | null;
-  toolLoading?: McpToolLoading | null;
-  toolTimeoutMs?: number | null;
-  startupTimeoutMs?: number | null;
-}
-
 export interface McpToolInfo {
   name: string;
   description: string;
-}
-
-export interface McpServerTestResult {
-  ok: boolean;
-  message: string;
-  latencyMs: number;
-  tools: McpToolInfo[];
+  /** 服务器上报的 JSON Schema 参数定义（旧后端数据可能缺省）。 */
+  parameters?: Record<string, unknown>;
 }
 
 export type ContextCompactionKind = "micro" | "summary";
@@ -489,6 +460,8 @@ export type ChatStreamEvent =
       argumentsJson: string;
       /** 审批卡展示用的内容摘要；无摘要时为 null 或缺省。 */
       summary?: string | null;
+      /** 是否允许提供「始终允许」。 */
+      canAllowAlways?: boolean;
     }
   | {
       type: "toolCallFinished";
@@ -843,7 +816,6 @@ export type PluginSource = "builtin" | "mcp" | "script";
 export type PluginCapabilityTag =
   | "mcpServer"
   | "tools"
-  | "internalTools"
   | "dataProviders"
   | "proactiveServices";
 

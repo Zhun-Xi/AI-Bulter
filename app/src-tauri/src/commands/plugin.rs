@@ -4,6 +4,7 @@ use tauri::State;
 
 use crate::AppState;
 use crate::error::AppResult;
+use crate::mcp::config::ToolLoading;
 use crate::plugin::contract::{McpPluginInput, PluginTestResult, PluginView};
 
 #[tauri::command]
@@ -39,6 +40,19 @@ pub fn delete_plugin(state: State<'_, AppState>, plugin_id: String) -> AppResult
     state.plugins.delete_plugin(state.inner(), &plugin_id)
 }
 
+/// 修改外部工具集（MCP / 脚本）的工具加载策略（eager / on-demand）。
+#[tauri::command]
+pub async fn update_toolset_loading(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    tool_loading: ToolLoading,
+) -> AppResult<PluginView> {
+    state
+        .plugins
+        .update_toolset_loading(state.inner(), &plugin_id, tool_loading)
+        .await
+}
+
 #[tauri::command]
 pub async fn test_plugin(
     state: State<'_, AppState>,
@@ -47,15 +61,16 @@ pub async fn test_plugin(
     state.plugins.test_plugin(state.inner(), &plugin_id).await
 }
 
-/// 导入外部脚本文件为脚本插件（仅移动端开放）。
+/// 导入外部脚本文件为脚本插件（仅移动端开放）；同名脚本覆盖更新。
 #[tauri::command]
 pub async fn import_script_plugin(
     state: State<'_, AppState>,
     source_path: String,
+    display_name: Option<String>,
 ) -> AppResult<PluginView> {
-    let row = state
+    let (row, _) = state
         .scripts
-        .import_script(&state.db, &source_path)?;
+        .import_script(&state.db, &source_path, display_name.as_deref())?;
     state.plugins.bump_revision();
     state.plugins.plugin_view(state.inner(), &row.id).await
 }

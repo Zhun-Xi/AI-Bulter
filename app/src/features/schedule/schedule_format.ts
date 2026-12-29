@@ -147,6 +147,26 @@ export function dayStartOf(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
+/** 按本地日历日加减（跨夏令时仍落在当地同一时刻，不用固定 86_400_000 毫秒）。 */
+export function addLocalDays(timestamp: number, days: number): number {
+  const date = new Date(timestamp);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days).getTime();
+}
+
+/** 附加提醒时刻列表的紧凑展示：去重排序后最多展示前 `max` 个，其余折叠为总数。 */
+export function formatExtraReminderTimes(
+  times: number[],
+  formatter: (timestamp: number) => string,
+  max = 3,
+): string {
+  const unique = [...new Set(times)].sort((left, right) => left - right);
+  if (unique.length === 0) {
+    return "";
+  }
+  const head = unique.slice(0, max).map(formatter).join("、");
+  return unique.length > max ? `${head} 等 ${unique.length} 次` : head;
+}
+
 /** 时间段文案：同天只显示一次日期，跨天两端都带日期。 */
 export function describeTimeOfSpan(start_at: number, end_at: number | null): string {
   const start = new Date(start_at);
@@ -217,12 +237,16 @@ export function describeTrigger(trigger: TriggerSpec | null): string {
   }
 }
 
-/** 附加提醒的时间点列表。 */
+/** 附加提醒的时间点与方法。 */
 export function describeExtraReminder(extra: ExtraReminder | null): string | null {
   if (!extra) {
     return null;
   }
-  return describeTrigger(extra.trigger);
+  const trigger = describeTrigger(extra.trigger);
+  const methods = (extra.methods ?? [])
+    .map((method) => REMINDER_METHOD_LABELS[method])
+    .join("/");
+  return methods ? `${trigger} · ${methods}` : trigger;
 }
 
 export { formatClock, formatDayWithWeekday, fromDateInputValue, fromLocalInputValue, toDateInputValue, toLocalInputValue };
@@ -276,7 +300,9 @@ export function validateRepeatForTrigger(
     case "absolute":
       return "触发时间为绝对时间点时不支持重复规则";
     case "every_day":
-      return rule.kind === "daily" || (rule.kind === "custom" && rule.unit === "day")
+      // 与 Rust 对齐：自定义间隔未写 unit 时按天处理。
+      return rule.kind === "daily" ||
+        (rule.kind === "custom" && (rule.unit === undefined || rule.unit === "day"))
         ? null
         : "每天触发仅支持每天或每隔 N 天重复";
     case "weekday":

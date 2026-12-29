@@ -28,6 +28,7 @@ import { useComposeDraftStore } from "@/stores/compose_draft_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
 import { usePageChrome, type PageHeaderAction } from "@/app/shell/page_chrome";
+import { markConversationTarget, requestFreshNewSession } from "@/features/home/chat_target_store";
 import { BranchTreeDialog } from "./branch_tree_dialog";
 import { ChatComposer } from "./chat_composer";
 import { MessageList } from "./message_list";
@@ -167,6 +168,7 @@ export function ChatPage() {
       return;
     }
     selectConversation(conversationId);
+    markConversationTarget(conversationId);
     if (useChatStore.getState().conversation_id === conversationId) {
       return;
     }
@@ -387,7 +389,7 @@ export function ChatPage() {
   /** 新建会话：回到主动服务首页并清掉临时模式（显式新建，不受话题防抖复用影响）。 */
   function handleNewSession(): void {
     resetDraftMode();
-    useComposeDraftStore.getState().requestNewSession();
+    requestFreshNewSession();
     navigate("/chat");
   }
 

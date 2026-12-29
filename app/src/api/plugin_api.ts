@@ -28,9 +28,15 @@ export function deletePlugin(plugin_id: string): Promise<void> {
   return invokeCommand<void>("delete_plugin", { pluginId: plugin_id });
 }
 
-/** 导入本地脚本文件为脚本插件（仅移动端开放）。 */
-export function importScriptPlugin(source_path: string): Promise<PluginView> {
-  return invokeCommand<PluginView>("import_script_plugin", { sourcePath: source_path });
+/** 导入本地 .js 脚本文件为脚本插件（仅移动端开放）；同名脚本覆盖更新。 */
+export function importScriptPlugin(
+  source_path: string,
+  display_name?: string,
+): Promise<PluginView> {
+  return invokeCommand<PluginView>("import_script_plugin", {
+    sourcePath: source_path,
+    ...(display_name ? { displayName: display_name } : {}),
+  });
 }
 
 /** 列出全部脚本插件（仅移动端返回内容，桌面端恒为空列表）。 */
@@ -41,6 +47,17 @@ export function listScriptPlugins(): Promise<PluginView[]> {
 /** 删除脚本插件（同时清理脚本文件与运行时实例）。 */
 export function deleteScriptPlugin(script_id: string): Promise<void> {
   return invokeCommand<void>("delete_script_plugin", { scriptId: script_id });
+}
+
+/** 修改外部工具集（MCP / 脚本）的工具加载策略（eager / on-demand）。 */
+export function updateToolsetLoading(
+  plugin_id: string,
+  tool_loading: "eager" | "on-demand",
+): Promise<PluginView> {
+  return invokeCommand<PluginView>("update_toolset_loading", {
+    pluginId: plugin_id,
+    toolLoading: tool_loading,
+  });
 }
 
 /** 测试插件：内置插件返回工具清单，外部 MCP 走连接测试。 */

@@ -334,6 +334,7 @@ async function runEchoTool(
       errorMessage: null,
       // echo 是普通工具：可以记住「始终允许」。
       alwaysAsk: false,
+      canAllowAlways: true,
       startedAt: started_at,
       finishedAt: null,
     },
@@ -370,6 +371,7 @@ async function runEchoTool(
       serverId: BUILTIN_ECHO_SERVER_ID,
       toolName: ECHO_TOOL_NAME,
       argumentsJson: arguments_json,
+      canAllowAlways: true,
     };
     emitEvent(channel, {
       type: "toolApprovalRequired",
@@ -377,6 +379,7 @@ async function runEchoTool(
       serverId: BUILTIN_ECHO_SERVER_ID,
       toolName: ECHO_TOOL_NAME,
       argumentsJson: arguments_json,
+      canAllowAlways: true,
     });
     decision = await waitForApprovalDecision(request, generation);
   }
@@ -1019,7 +1022,7 @@ function handleResolveToolApproval(args: MockArgs): void {
   }
   const decision = raw_decision as ToolApprovalDecision;
   const request = resolveMockApproval(request_id, tool_call_id, decision);
-  if (decision === "always_allow") {
+  if (decision === "always_allow" && request.canAllowAlways !== false) {
     const database = loadMockDatabase();
     database.tool_approval_rules[`${request.serverId}__${request.toolName}`] = "allow";
     saveMockDatabaseNow();

@@ -7,7 +7,7 @@
  * - 所有阈值集中在本文件常量，禁止在页面里内联覆盖。
  */
 
-import { velocityMatchedEasing } from "./curves";
+import { velocityMatchedEasing } from "./curves.ts";
 
 export type OverscrollEdge = "top" | "bottom";
 
@@ -207,8 +207,12 @@ export function is_edge_available(
 export function edge_outward_velocity(
   edge: OverscrollEdge,
   velocity_screen_y_px_ms: number,
+  top_edge_push_up = false,
 ): number {
-  return edge === "top" ? velocity_screen_y_px_ms : -velocity_screen_y_px_ms;
+  if (edge === "top") {
+    return top_edge_push_up ? -velocity_screen_y_px_ms : velocity_screen_y_px_ms;
+  }
+  return -velocity_screen_y_px_ms;
 }
 
 /** 越界达到阈值且该方向声明了可用层时，进入 armed（显示提示文案）。 */
@@ -217,12 +221,13 @@ export function is_layer_armed(
   edge: OverscrollEdge,
   availability: OverscrollEdgeAvailability,
   locked = false,
+  commit_distance_px: number = LAYER_PULL.commit_distance_px,
 ): boolean {
   if (locked) {
     return false;
   }
   return (
-    offset_px >= LAYER_PULL.commit_distance_px &&
+    offset_px >= commit_distance_px &&
     is_edge_available(edge, availability)
   );
 }
@@ -237,13 +242,19 @@ export interface LayerReleaseInput {
   velocity_px_ms: number;
   availability: OverscrollEdgeAvailability;
   locked: boolean;
+  /** 自定义提交距离阈值（渲染位移 px），缺省为 LAYER_PULL.commit_distance_px。 */
+  commit_distance_px?: number;
+  /** 禁用速度甩动捷径：必须达到距离阈值才提交。 */
+  disable_flick_commit?: boolean;
+  /** 顶部边缘是否为「向上推」语义（用于换算屏幕坐标速度方向）。 */
+  top_edge_push_up?: boolean;
 }
 
 /**
  * 松手是否提交层切换。
  *
  * - 已越过距离阈值（armed）→ 提交；
- * - 或原始越界达到最小甩动距离、且朝越界方向的释放速度达到速度阈值 → 提交；
+ * - 未禁用甩动捷径时，或原始越界达到最小甩动距离、且朝越界方向的释放速度达到速度阈值 → 提交；
  * - 锁定中 / 该方向没有可用层 → 回弹。
  */
 export function should_commit_layer(input: LayerReleaseInput): boolean {
@@ -253,15 +264,22 @@ export function should_commit_layer(input: LayerReleaseInput): boolean {
   if (!is_edge_available(input.edge, input.availability)) {
     return false;
   }
-  if (input.offset_px >= LAYER_PULL.commit_distance_px) {
+  const commit_distance = input.commit_distance_px ?? LAYER_PULL.commit_distance_px;
+  if (input.offset_px >= commit_distance) {
     return true;
+  }
+  if (input.disable_flick_commit) {
+    return false;
   }
   if (input.raw_distance_px < LAYER_PULL.min_flick_distance_px) {
     return false;
   }
   return (
-    edge_outward_velocity(input.edge, input.velocity_px_ms) >=
-    LAYER_PULL.commit_velocity_px_ms
+    edge_outward_velocity(
+      input.edge,
+      input.velocity_px_ms,
+      input.top_edge_push_up ?? false,
+    ) >= LAYER_PULL.commit_velocity_px_ms
   );
 }
 
@@ -349,11 +367,12 @@ function make_armed(
   offset_px: number,
   availability: OverscrollEdgeAvailability,
   locked: boolean,
+  commit_distance_px?: number,
 ): boolean {
   if (!edge) {
     return false;
   }
-  return is_layer_armed(offset_px, edge, availability, locked);
+  return is_layer_armed(offset_px, edge, availability, locked, commit_distance_px);
 }
 
 export interface BeginOverscrollDragOptions {
@@ -362,6 +381,7 @@ export interface BeginOverscrollDragOptions {
   initial_offset_px?: number;
   availability: OverscrollEdgeAvailability;
   now_ms: number;
+  commit_distance_px?: number;
 }
 
 /**
@@ -385,7 +405,13 @@ export function begin_overscroll_drag(
     edge: options.edge,
     raw_distance_px: raw_distance,
     offset_px: offset,
-    armed: make_armed(options.edge, offset, options.availability, locked),
+    armed: make_armed(
+      options.edge,
+      offset,
+      options.availability,
+      locked,
+      options.commit_distance_px,
+    ),
     wheel_last_time_ms: 0,
   };
 }
@@ -394,6 +420,7 @@ export interface MoveOverscrollDragOptions {
   raw_distance_px: number;
   availability: OverscrollEdgeAvailability;
   now_ms: number;
+  commit_distance_px?: number;
 }
 
 /** 拖拽跟手更新：只重算位移与 armed，不产生副作用。 */
@@ -411,7 +438,13 @@ export function move_overscroll_drag(
     ...state,
     raw_distance_px: raw_distance,
     offset_px: offset,
-    armed: make_armed(state.edge, offset, options.availability, locked),
+    armed: make_armed(
+      state.edge,
+      offset,
+      options.availability,
+      locked,
+      options.commit_distance_px,
+    ),
   };
 }
 
@@ -419,6 +452,9 @@ export interface ReleaseOverscrollDragOptions {
   velocity_px_ms: number;
   availability: OverscrollEdgeAvailability;
   now_ms: number;
+  commit_distance_px?: number;
+  disable_flick_commit?: boolean;
+  top_edge_push_up?: boolean;
 }
 
 export interface ReleaseOverscrollDragResult {
@@ -446,6 +482,9 @@ export function release_overscroll_drag(
     velocity_px_ms: options.velocity_px_ms,
     availability: options.availability,
     locked,
+    commit_distance_px: options.commit_distance_px,
+    disable_flick_commit: options.disable_flick_commit,
+    top_edge_push_up: options.top_edge_push_up,
   });
   if (commit) {
     return {
@@ -492,6 +531,7 @@ export interface WheelOverscrollOptions {
   /** 从回弹动画中途接管时，当前渲染位移（px）。 */
   initial_offset_px?: number;
   now_ms: number;
+  commit_distance_px?: number;
 }
 
 export interface WheelOverscrollResult {
@@ -535,6 +575,7 @@ export function accumulate_overscroll_wheel(
     offset,
     options.availability,
     false,
+    options.commit_distance_px,
   );
 
   if (armed) {

@@ -31,6 +31,7 @@ const MAX_RANGE_SPAN_MS = 366 * DAY_MS;
 const MAX_EXPAND_STEPS = 20_000;
 const MAX_OUTPUT_OCCURRENCES = 5_000;
 const EXTRA_LOOKBACK_MS = 90 * DAY_MS;
+const MAX_EXTRA_REMINDER_TIMES = 50;
 const MAX_SEARCH_LIMIT = 20;
 const MAX_OCCURRENCE_LIMIT = 500;
 
@@ -101,6 +102,38 @@ function add_months(base: Date, months: number): Date | null {
 
 function start_of_day(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0);
+}
+
+/** 按本地日历天平移并保留当地时刻，跨夏令时不会漂移一小时（对齐 Rust add_local_days）。 */
+function add_local_days_ms(base_ms: number, days: number): number {
+  const date = new Date(base_ms);
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + days,
+    date.getHours(),
+    date.getMinutes(),
+    date.getSeconds(),
+    date.getMilliseconds(),
+  ).getTime();
+}
+
+/** 保留当地时刻的月份加法；目标月没有该日返回 null。 */
+function step_months_ms(base_ms: number, months: number): number | null {
+  const base = new Date(base_ms);
+  const target = new Date(base.getFullYear(), base.getMonth() + months, 1);
+  if (base.getDate() > days_in_month(target.getFullYear(), target.getMonth() + 1)) {
+    return null;
+  }
+  return new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    base.getDate(),
+    base.getHours(),
+    base.getMinutes(),
+    base.getSeconds(),
+    base.getMilliseconds(),
+  ).getTime();
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +269,9 @@ function validate_repeat_for_trigger(date_kind: TriggerSpec["dateKind"], rule: R
         return { ok: false, message: "触发时间为绝对时间点时不支持重复规则" };
       case "every_day":
         return {
-          ok: rule.kind === "daily" || (rule.kind === "custom" && rule.unit === "day"),
+          ok:
+            rule.kind === "daily" ||
+            (rule.kind === "custom" && (rule.unit == null || rule.unit === "day")),
           message: "每天触发仅支持每天或每隔 N 天重复",
         };
       case "weekday":
@@ -323,12 +358,15 @@ function validate_schedule_input(raw: unknown, now: number): ScheduleInput {
   if (Array.from(input.detail ?? "").length > MAX_DETAIL_CHARS) {
     throw createMockError("invalidInput", `日程详情不能超过 ${MAX_DETAIL_CHARS} 字`);
   }
-  if ((input.subtasks ?? []).length > MAX_SUBTASKS) {
-    throw createMockError("invalidInput", `子任务不能超过 ${MAX_SUBTASKS} 个`);
-  }
-  for (const subtask of input.subtasks ?? []) {
-    if (!subtask.title?.trim()) {
-      throw createMockError("invalidInput", "子任务标题不能为空");
+  // 事件不保留子任务：与 Rust normalize_input 一致，先清空再校验/落库。
+  if (input.kind !== "event") {
+    if ((input.subtasks ?? []).length > MAX_SUBTASKS) {
+      throw createMockError("invalidInput", `子任务不能超过 ${MAX_SUBTASKS} 个`);
+    }
+    for (const subtask of input.subtasks ?? []) {
+      if (!subtask.title?.trim()) {
+        throw createMockError("invalidInput", "子任务标题不能为空");
+      }
     }
   }
 
@@ -381,6 +419,8 @@ function validate_schedule_input(raw: unknown, now: number): ScheduleInput {
 interface Span {
   startAt: number;
   endAt: number | null;
+  /** 重复待办/事件的上一次边界，用于切分本次实例的附加提醒。 */
+  prevBoundary?: number | null;
 }
 
 function normalize_repeat(rule: RepeatRule | null | undefined): RepeatRule | null {
@@ -531,22 +571,15 @@ function reminder_spans(record: ScheduleRecord, from: number, to: number): Span[
         .filter((value) => Number.isInteger(value) && value >= 1 && value <= 7)
     : [];
   if (weekday_list.length > 1) {
-    const cycle_days = rule
-      ? rule.kind === "weekly"
-        ? 7
-        : rule.kind === "daily"
-          ? 1
-          : rule.kind === "custom"
-            ? rule.unit === "day"
-              ? Math.max(1, rule.interval ?? 1)
-              : Math.max(1, rule.interval ?? 1) * 7
-            : 7
-      : 7;
+    const cycle_days = multi_weekday_cycle_days(rule);
     const created_day = start_of_day(new Date(created_at));
+    // 周期统一锚定创建周的周一，避免创建日不是周一时各周期错位。
+    const week_start = new Date(created_day);
+    week_start.setDate(week_start.getDate() - (weekday_number(created_day) - 1));
     const spans: Span[] = [];
     let generated = 0;
     for (let cycle = 0; cycle < MAX_EXPAND_STEPS; cycle += 1) {
-      const cycle_start = new Date(created_day);
+      const cycle_start = new Date(week_start);
       cycle_start.setDate(cycle_start.getDate() + cycle * cycle_days);
       const cycle_instants = [
         ...new Set(
@@ -594,11 +627,18 @@ function reminder_spans(record: ScheduleRecord, from: number, to: number): Span[
   for (let k = 0; k < MAX_EXPAND_STEPS; k += 1) {
     const date = rule ? step_reminder_date(anchor, rule, k) : k === 0 ? anchor : null;
     if (!date) {
+      if (!rule) {
+        break;
+      }
       continue;
     }
     const instant = instant_of(date, trigger.timeOfDay);
     if (instant > to) {
       break;
+    }
+    // 相对触发不得早于创建时刻，且不消耗 count。
+    if (instant < created_at) {
+      continue;
     }
     // 截止日：与次数一样是结束条件，缺了会让 until 退化成 never。
     if (rule && is_until_reached(rule, instant)) {
@@ -615,6 +655,27 @@ function reminder_spans(record: ScheduleRecord, from: number, to: number): Span[
   return spans;
 }
 
+/** 多周几展开时一个周期覆盖的天数（对齐 Rust multi_weekday_cycle_days）。 */
+function multi_weekday_cycle_days(rule: RepeatRule | null): number {
+  if (!rule) {
+    return 7;
+  }
+  if (rule.kind === "weekly") {
+    return 7;
+  }
+  if (rule.kind === "custom") {
+    const interval = Math.max(1, rule.interval ?? 1);
+    if (rule.unit === "day") {
+      return interval;
+    }
+    if (rule.unit === "month") {
+      return 7;
+    }
+    return interval * 7;
+  }
+  return 7;
+}
+
 function windowed_spans(record: ScheduleRecord, from: number, to: number): Span[] {
   const base_start = record.startAt ?? record.createdAt;
   const duration = record.endAt === null ? null : record.endAt - base_start;
@@ -622,11 +683,12 @@ function windowed_spans(record: ScheduleRecord, from: number, to: number): Span[
   if (!rule) {
     const overlaps =
       base_start <= to && (record.endAt === null || record.endAt >= from);
-    return overlaps ? [{ startAt: base_start, endAt: record.endAt }] : [];
+    return overlaps ? [{ startAt: base_start, endAt: record.endAt, prevBoundary: null }] : [];
   }
 
   const spans: Span[] = [];
   let generated = 0;
+  let previous_boundary: number | null = null;
   for (let k = 0; k < MAX_EXPAND_STEPS; k += 1) {
     const occ_start = step_span_start(base_start, rule, k);
     if (occ_start === null) {
@@ -644,8 +706,11 @@ function windowed_spans(record: ScheduleRecord, from: number, to: number): Span[
     generated += 1;
     const occ_end = duration === null ? null : occ_start + duration;
     if (occ_start <= to && (occ_end === null || occ_end >= from) && spans.length < MAX_OUTPUT_OCCURRENCES) {
-      spans.push({ startAt: occ_start, endAt: occ_end });
+      spans.push({ startAt: occ_start, endAt: occ_end, prevBoundary: previous_boundary });
     }
+    // 即使本次不在窗口内，也要推进「上一次边界」，供后续实例切分附加提醒。
+    previous_boundary =
+      record.kind === "todo" ? occ_end : record.kind === "event" ? occ_start : null;
   }
   return spans;
 }
@@ -656,35 +721,28 @@ function step_span_start(base_start: number, rule: RepeatRule, k: number): numbe
   }
   switch (rule.kind) {
     case "daily":
-      return base_start + k * DAY_MS;
+      return add_local_days_ms(base_start, k);
     case "weekly":
-      return base_start + k * 7 * DAY_MS;
-    case "monthly": {
-      const base = new Date(base_start);
-      const target = add_months(base, k);
-      if (!target) {
-        return null;
-      }
-      return target.getTime() + (base.getTime() - start_of_day(base).getTime());
-    }
+      return add_local_days_ms(base_start, k * 7);
+    case "monthly":
+      return step_months_ms(base_start, k);
     case "custom": {
-      const interval = rule.interval ?? 1;
+      const interval = Math.max(1, rule.interval ?? 1);
       if (rule.unit === "week") {
-        return base_start + k * interval * 7 * DAY_MS;
+        return add_local_days_ms(base_start, k * interval * 7);
       }
       if (rule.unit === "month") {
-        const base = new Date(base_start);
-        const target = add_months(base, k * interval);
-        if (!target) {
-          return null;
-        }
-        return target.getTime() + (base.getTime() - start_of_day(base).getTime());
+        return step_months_ms(base_start, k * interval);
       }
-      return base_start + k * interval * DAY_MS;
+      return add_local_days_ms(base_start, k * interval);
     }
     default:
       return null;
   }
+}
+
+function finalize_extra_instants(instants: number[]): number[] {
+  return [...new Set(instants)].sort((left, right) => left - right).slice(0, MAX_EXTRA_REMINDER_TIMES);
 }
 
 function extra_instants_between(
@@ -707,20 +765,84 @@ function extra_instants_between(
     return instants;
   }
 
-  const anchor = reminder_anchor_date(extra.trigger, start_of_day(new Date(created_at)));
+  const created_day = start_of_day(new Date(created_at));
+  const upper = Math.min(boundary, window_end + EXTRA_LOOKBACK_MS);
   const rule = normalize_repeat(extra.repeatRule);
+
+  // 多周几：与主提醒共享周期展开，按时间序消费 count / until。
+  const weekdays =
+    extra.trigger.dateKind === "weekday"
+      ? extra.trigger.dateValue
+          .split(/[,，、\s]+/)
+          .map((part) => Number(part.trim()))
+          .filter((value) => Number.isInteger(value) && value >= 1 && value <= 7)
+      : [];
+  if (weekdays.length > 1) {
+    const cycle_days = multi_weekday_cycle_days(rule);
+    const week_start = new Date(created_day);
+    week_start.setDate(week_start.getDate() - (weekday_number(created_day) - 1));
+    let generated = 0;
+    for (let cycle = 0; cycle < MAX_EXPAND_STEPS; cycle += 1) {
+      const cycle_start = new Date(week_start);
+      cycle_start.setDate(cycle_start.getDate() + cycle * cycle_days);
+      const cycle_instants = [
+        ...new Set(
+          weekdays
+            .map((target) => {
+              const delta = (((target - weekday_number(cycle_start)) % 7) + 7) % 7;
+              const day = new Date(cycle_start);
+              day.setDate(day.getDate() + delta);
+              return instant_of(day, extra.trigger.timeOfDay);
+            })
+            .filter((instant) => instant >= created_at),
+        ),
+      ].sort((left, right) => left - right);
+      if (cycle_instants.length === 0) {
+        continue;
+      }
+      if (cycle_instants[0] > upper) {
+        break;
+      }
+      for (const instant of cycle_instants) {
+        if (instant > upper) {
+          break;
+        }
+        if (rule && is_until_reached(rule, instant)) {
+          return finalize_extra_instants(instants);
+        }
+        if (is_count_reached(rule, generated)) {
+          return finalize_extra_instants(instants);
+        }
+        generated += 1;
+        if (instant >= lower && instant < boundary && instants.length < MAX_OUTPUT_OCCURRENCES) {
+          instants.push(instant);
+        }
+      }
+    }
+    return finalize_extra_instants(instants);
+  }
+
+  const anchor = reminder_anchor_date(extra.trigger, created_day);
   if (!anchor) {
     return instants;
   }
-  const upper = Math.min(boundary, window_end + EXTRA_LOOKBACK_MS);
   let generated = 0;
   for (let k = 0; k < MAX_EXPAND_STEPS; k += 1) {
     const date = rule ? step_reminder_date(anchor, rule, k) : k === 0 ? anchor : null;
     if (!date) {
+      if (!rule) {
+        break;
+      }
       continue;
     }
     const instant = instant_of(date, extra.trigger.timeOfDay);
     if (instant > upper) {
+      break;
+    }
+    if (instant < created_at) {
+      continue;
+    }
+    if (rule && is_until_reached(rule, instant)) {
       break;
     }
     if (is_count_reached(rule, generated)) {
@@ -731,14 +853,13 @@ function extra_instants_between(
       instants.push(instant);
     }
   }
-  return instants.sort((left, right) => left - right);
+  return finalize_extra_instants(instants);
 }
 
 function build_occurrence(
   record: ScheduleRecord,
   span: Span,
-  from: number,
-  to: number,
+  window_end: number,
   now: number,
 ): ScheduleOccurrence {
   const is_recurring = record.repeatRule !== null;
@@ -763,7 +884,16 @@ function build_occurrence(
         if (boundary === null) {
           return [];
         }
-        return extra_instants_between(record.extraReminder!, record.createdAt, from - EXTRA_LOOKBACK_MS, boundary, to);
+        // 每次父实例只负责「上一次边界之后 ~ 本次边界之前」的附加提醒；
+        // 首次实例从创建时刻起算。
+        const lower = Math.max(span.prevBoundary ?? record.createdAt, record.createdAt);
+        return extra_instants_between(
+          record.extraReminder!,
+          record.createdAt,
+          lower,
+          boundary,
+          window_end,
+        );
       })()
     : [];
 
@@ -790,7 +920,17 @@ function expand_record(
   now: number,
 ): ScheduleOccurrence[] {
   const spans = record.kind === "reminder" ? reminder_spans(record, from, to) : windowed_spans(record, from, to);
-  return spans.map((span) => build_occurrence(record, span, from, to, now));
+  return spans.map((span) => build_occurrence(record, span, to, now));
+}
+
+/** 展开单条记录（供主动服务等需要自定义窗口的调用方复用同一套语义）。 */
+export function expandMockScheduleRecord(
+  record: ScheduleRecord,
+  from: number,
+  to: number,
+  now: number,
+): ScheduleOccurrence[] {
+  return expand_record(record, from, to, now);
 }
 
 /** 供主动服务 mock 复用同一套重复展开逻辑（本地时区窗口）。 */
@@ -837,7 +977,7 @@ function build_record(
   const start_at =
     input.kind === "reminder"
       ? null
-      : input.kind === "todo" && input.startAt === null
+      : input.kind === "todo" && input.startAt == null
         ? created_at
         : (input.startAt ?? null);
   return {
@@ -852,7 +992,8 @@ function build_record(
     reminderMethods:
       input.kind === "reminder" ? [...(input.reminderMethods ?? [])] : [],
     status: "open",
-    subtasks: (input.subtasks ?? []).map((subtask) => {
+    // 事件不保留子任务（对齐 Rust normalize_input）。
+    subtasks: (input.kind === "event" ? [] : (input.subtasks ?? [])).map((subtask) => {
       const subtask_id = subtask.id?.trim() || generateId();
       // 与 Rust 侧一致：显式 done 优先；没传则按 id 从原记录继承；新增项默认未完成。
       const done =
@@ -928,7 +1069,7 @@ function update_schedule(args: MockArgs): ScheduleRecord {
   const existing = find_record(schedule_id);
   const raw_input = { ...(args.input as Record<string, unknown>) };
   // 待办未设置开始时间 → 沿用原值。
-  if (raw_input.startAt === null && existing.kind === "todo") {
+  if (raw_input.startAt == null && existing.kind === "todo") {
     raw_input.startAt = existing.startAt;
   }
   const input = validate_schedule_input(raw_input, now);
@@ -984,6 +1125,19 @@ function set_schedule_status(args: MockArgs): ScheduleRecord {
       throw createMockError(
         "invalidInput",
         "重复日程需要指定某一次的开始时间（occurrenceStartAt）",
+      );
+    }
+    // occurrenceStartAt 必须是该重复规则真实展开出的某一次开始，避免脏 key 落库。
+    const valid_occurrence = expand_record(
+      record,
+      occurrence_start_at,
+      occurrence_start_at,
+      now,
+    ).some((occurrence) => occurrence.startAt === occurrence_start_at);
+    if (!valid_occurrence) {
+      throw createMockError(
+        "invalidInput",
+        "occurrenceStartAt 不是该重复待办的有效实例开始时间",
       );
     }
     const key = String(occurrence_start_at);

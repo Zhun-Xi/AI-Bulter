@@ -116,8 +116,9 @@ async fn script_toolset_is_lazy_stateful_and_hot_reloadable() {
     );
     let row = state
         .scripts
-        .import_script(&state.db, external.to_str().unwrap())
-        .expect("导入成功");
+        .import_script(&state.db, external.to_str().unwrap(), None)
+        .expect("导入成功")
+        .0;
     assert_eq!(row.source, "script");
     assert!(
         state
@@ -229,8 +230,9 @@ async fn script_host_http_and_call_tool_auto_allow_and_depth_limit() {
     let path = write_source_file(&dir, "caller.js", &echo_script);
     let row = state
         .scripts
-        .import_script(&state.db, path.to_str().unwrap())
-        .unwrap();
+        .import_script(&state.db, path.to_str().unwrap(), None)
+        .unwrap()
+        .0;
 
     let r_http = run_script_tool(&state, &row.id, "fetchIt").await;
     assert!(r_http.ok, "{}", r_http.content);
@@ -248,8 +250,9 @@ async fn script_host_http_and_call_tool_auto_allow_and_depth_limit() {
     );
     let loop_row = state
         .scripts
-        .import_script(&state.db, path_loop.to_str().unwrap())
-        .unwrap();
+        .import_script(&state.db, path_loop.to_str().unwrap(), None)
+        .unwrap()
+        .0;
     let model_name = {
         let plugin_row = state
             .db
@@ -286,7 +289,7 @@ async fn desktop_platform_disables_script_plugins() {
     let path = write_source_file(&dir, "simple.js", "ab.tool({ name: 'x', run: () => 'x' });");
     assert!(state
         .scripts
-        .import_script(&state.db, path.to_str().unwrap())
+        .import_script(&state.db, path.to_str().unwrap(), None)
         .is_err());
 
     state
@@ -319,4 +322,182 @@ async fn desktop_platform_disables_script_plugins() {
     .unwrap();
     let registry = crate::agent::tool_assembly::build_tool_registry(&state).await;
     assert!(registry.resolve("script__forced__x").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_name_script_import_overwrites_and_cleans_duplicates() {
+    let (state, dir) = test_state(PlatformSupport::mobile());
+
+    // 模拟 Android 私有目录副本文件名：<uuid>-weather_kit.js，不传 display_name 也能剥出原名。
+    let p1 = write_source_file(
+        &dir,
+        "11111111-2222-3333-4444-555555555555-weather_kit.js",
+        "ab.tool({ name: 'v1_tool', parameters: { type: 'object' }, run: () => 'v1' });",
+    );
+    let (row1, overwritten1) = state
+        .scripts
+        .import_script(&state.db, p1.to_str().unwrap(), None)
+        .expect("首次导入成功");
+    assert!(!overwritten1);
+    assert_eq!(row1.name, "weather_kit", "Android UUID 前缀应被剥掉");
+
+    // 运行一次以创建常驻实例，再把工具加载策略改为 on-demand，验证覆盖时保留设置。
+    let r1 = run_script_tool(&state, &row1.id, "v1_tool").await;
+    assert_eq!(r1.content, "v1");
+    assert!(state.scripts.has_cached_instance(&row1.id));
+    state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE plugins SET tool_loading = 'on-demand' WHERE id = ?1",
+                rusqlite::params![row1.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // 同名覆盖：带原始展示名 weather_kit.js，路径前缀是另一个新 UUID。
+    let p2 = write_source_file(
+        &dir,
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-weather_kit.js",
+        "ab.tool({ name: 'v2_tool', parameters: { type: 'object' }, run: () => 'v2' });",
+    );
+    let (row2, overwritten2) = state
+        .scripts
+        .import_script(&state.db, p2.to_str().unwrap(), Some("weather_kit.js"))
+        .expect("同名覆盖成功");
+    assert!(overwritten2);
+    assert_eq!(row2.id, row1.id, "覆盖应复用原工具集 id");
+    assert_eq!(row2.server_name, row1.server_name, "覆盖应保留工具命名空间");
+    assert_eq!(row2.tool_loading, "on-demand", "覆盖应保留用户的加载方式设置");
+    assert!(!state.scripts.has_cached_instance(&row1.id), "覆盖后旧常驻实例应被销毁");
+
+    let ts = state.scripts.tool_set(&state.db, &row2, PlatformSupport::mobile());
+    assert_eq!(ts.tools.len(), 1);
+    assert_eq!(ts.tools[0].tool_name, "v2_tool", "覆盖后应加载新工具声明");
+    let r2 = run_script_tool(&state, &row2.id, "v2_tool").await;
+    assert_eq!(r2.content, "v2");
+
+    // 手工插入一条历史重复同名 script 卡片，再次导入时应合并清理为一张。
+    let dup_id = "script-duplicate-legacy".to_string();
+    state
+        .db
+        .with_conn(|conn| {
+            plugin_store::insert_plugin_row(
+                conn,
+                &PluginRow {
+                    id: dup_id.clone(),
+                    name: "weather_kit".into(),
+                    description: String::new(),
+                    version: "1.0.0".into(),
+                    source: "script".into(),
+                    enabled: true,
+                    is_system: false,
+                    created_at: row1.created_at + 100,
+                    updated_at: row1.created_at + 100,
+                    server_name: Some("weather_kit_dup".into()),
+                    tool_loading: "eager".into(),
+                    tool_timeout_ms: None,
+                    startup_timeout_ms: None,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    std::fs::write(
+        state.scripts.script_path(&dup_id).unwrap(),
+        "ab.tool({ name: 'dup', run: () => 1 });",
+    )
+    .unwrap();
+
+    let (row3, overwritten3) = state
+        .scripts
+        .import_script(&state.db, p2.to_str().unwrap(), Some("weather_kit.js"))
+        .expect("再次导入成功");
+    assert!(overwritten3);
+    assert_eq!(row3.id, row1.id);
+
+    let remaining: Vec<String> = state
+        .db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM plugins WHERE source = 'script' AND name = 'weather_kit'",
+            )?;
+            let ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })
+        .unwrap();
+    assert_eq!(remaining, vec![row1.id.clone()], "同名重复卡片应被收敛为一张");
+    assert!(!state.scripts.script_path(&dup_id).unwrap().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_or_non_js_overwrite_preserves_existing_script_and_mcp() {
+    let (state, dir) = test_state(PlatformSupport::mobile());
+    let p1 = write_source_file(
+        &dir,
+        "demo.js",
+        "ab.tool({ name: 'ping', parameters: { type: 'object' }, run: () => 'v1' });",
+    );
+    let (row1, _) = state
+        .scripts
+        .import_script(&state.db, p1.to_str().unwrap(), Some("demo.js"))
+        .expect("导入合法脚本成功");
+    assert_eq!(run_script_tool(&state, &row1.id, "ping").await.content, "v1");
+    assert!(state.scripts.has_cached_instance(&row1.id));
+
+    // 同名但来源是 MCP 的插件不应被覆盖或误删。
+    state
+        .db
+        .with_conn(|conn| {
+            plugin_store::insert_plugin_row(
+                conn,
+                &PluginRow {
+                    id: "mcp-same-name".into(),
+                    name: "demo".into(),
+                    description: String::new(),
+                    version: "1.0.0".into(),
+                    source: "mcp".into(),
+                    enabled: true,
+                    is_system: false,
+                    created_at: 1,
+                    updated_at: 1,
+                    server_name: Some("demo_mcp".into()),
+                    tool_loading: "eager".into(),
+                    tool_timeout_ms: None,
+                    startup_timeout_ms: None,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // 1. 声明非法的新脚本覆盖应失败，旧脚本、旧实例保持不动。
+    let bad = write_source_file(&dir, "demo_bad.js", "ab.tool({ name: '' });");
+    assert!(state
+        .scripts
+        .import_script(&state.db, bad.to_str().unwrap(), Some("demo.js"))
+        .is_err());
+    assert!(state.scripts.has_cached_instance(&row1.id), "覆盖失败不应销毁旧实例");
+    assert_eq!(run_script_tool(&state, &row1.id, "ping").await.content, "v1");
+
+    // 2. 非 .js 文件拒绝导入。
+    let txt = write_source_file(&dir, "notes.txt", "hello");
+    assert!(state
+        .scripts
+        .import_script(&state.db, txt.to_str().unwrap(), Some("notes.txt"))
+        .is_err());
+
+    // 3. MCP 同名条目未被改动，脚本也仍是同一张卡片。
+    let rows = state
+        .db
+        .with_conn(|conn| plugin_store::list_plugin_rows(conn))
+        .unwrap();
+    assert!(rows.iter().any(|r| r.id == "mcp-same-name" && r.source == "mcp"));
+    assert_eq!(
+        rows.iter().filter(|r| r.source == "script" && r.name == "demo").count(),
+        1
+    );
 }

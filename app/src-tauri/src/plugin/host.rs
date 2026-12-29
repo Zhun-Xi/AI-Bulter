@@ -17,7 +17,7 @@ use crate::mcp::config::{
 use crate::plugin::builtin::builtin_plugins;
 use crate::plugin::contract::{
     BuiltinPlugin, McpPluginInput, PluginCapabilityTag, PluginInvokeContext, PluginSource,
-    PluginTestResult, PluginView, ProactiveServiceRegistration, ToolExecution,
+    PluginTestResult, PluginView, ProactiveServiceRegistration,
 };
 use crate::store::db::Database;
 use crate::store::plugin_store::{self, PluginRow};
@@ -140,7 +140,9 @@ impl PluginHost {
                 "builtin" => {
                     if let Some(plugin) = self.find_builtin(&row.id) {
                         let manifest = plugin.manifest();
-                        let specs = plugin.internal_tools();
+                        let tool_count = crate::tools::builtin::tool_set_by_id(&row.id)
+                            .map(|set| set.tools.len())
+                            .unwrap_or(0);
                         let declared_providers: Vec<String> = plugin
                             .data_providers()
                             .into_iter()
@@ -152,14 +154,8 @@ impl PluginHost {
                         let provider = manifest.builtin_provider.clone();
 
                         let mut capabilities = Vec::new();
-                        if provider.is_some() {
-                            capabilities.push(PluginCapabilityTag::McpServer);
-                        }
-                        if !specs.is_empty() || provider.is_some() {
+                        if tool_count > 0 {
                             capabilities.push(PluginCapabilityTag::Tools);
-                        }
-                        if provider.is_none() && !specs.is_empty() {
-                            capabilities.push(PluginCapabilityTag::InternalTools);
                         }
                         if !declared_providers.is_empty() {
                             capabilities.push(PluginCapabilityTag::DataProviders);
@@ -177,10 +173,9 @@ impl PluginHost {
                             enabled,
                             is_system,
                             capabilities,
-                            builtin_provider: provider.clone(),
-                            mcp_transport: provider
-                                .map(|provider| McpTransport::Builtin { provider }),
-                            tool_count: if enabled { specs.len() } else { 0 },
+                            builtin_provider: provider,
+                            mcp_transport: None,
+                            tool_count: if enabled { tool_count } else { 0 },
                             proactive_service_count: if enabled { proactive.len() } else { 0 },
                             data_providers: if enabled {
                                 declared_providers
@@ -222,17 +217,15 @@ impl PluginHost {
                     let transport = state.mcp.transport_config(&state.db, &row.id).ok().flatten();
                     let mut tool_count = 0usize;
                     if row.enabled && let Some(transport) = transport.as_ref() {
-                        if !transport.is_builtin() {
-                            let server_row = server_row_for(&row, transport);
-                            match state.mcp.list_tools(&server_row).await {
-                                Ok(tools) => tool_count = tools.len(),
-                                Err(err) => {
-                                    tracing::warn!(
-                                        server_id = %row.id,
-                                        error = %err,
-                                        "MCP 服务器不可用，视图工具数置为 0"
-                                    );
-                                }
+                        let server_row = server_row_for(&row, transport);
+                        match state.mcp.list_tools(&server_row).await {
+                            Ok(tools) => tool_count = tools.len(),
+                            Err(err) => {
+                                tracing::warn!(
+                                    server_id = %row.id,
+                                    error = %err,
+                                    "MCP 服务器不可用，视图工具数置为 0"
+                                );
                             }
                         }
                     }
@@ -321,13 +314,6 @@ impl PluginHost {
             .ok_or_else(|| AppError::NotFound(format!("插件 {plugin_id} 不存在")))
     }
 
-    /// 内部工具是否自动放行（不触发审批）。用于界面交互类系统插件工具。
-    pub fn is_tool_auto_approved(&self, server_id: &str, tool_name: &str) -> bool {
-        self.find_builtin(server_id)
-            .map(|plugin| plugin.auto_approve_internal_tools(tool_name))
-            .unwrap_or(false)
-    }
-
     /// 启用某插件；系统插件禁止禁用。
     pub async fn set_enabled(
         &self,
@@ -369,7 +355,37 @@ impl PluginHost {
         self.plugin_view(state, plugin_id).await
     }
 
+    /// 更新外部工具集（MCP / 脚本）的加载策略（eager / on-demand）；内置与系统插件拒绝修改。
+    pub async fn update_toolset_loading(
+        &self,
+        state: &crate::AppState,
+        plugin_id: &str,
+        tool_loading: ToolLoading,
+    ) -> AppResult<PluginView> {
+        let row = state
+            .db
+            .with_conn(|conn| plugin_store::find_plugin_row(conn, plugin_id))?
+            .ok_or_else(|| AppError::NotFound(format!("插件 {plugin_id} 不存在")))?;
+        if (row.source != "mcp" && row.source != "script") || row.is_system {
+            return Err(AppError::InvalidInput(
+                "仅外部 MCP 或脚本工具集支持修改加载策略".into(),
+            ));
+        }
+        let mut updated = row;
+        updated.tool_loading = tool_loading.as_str().to_string();
+        updated.updated_at = crate::session::now_millis();
+        state
+            .db
+            .with_conn(|conn| plugin_store::update_plugin_row(conn, &updated))?;
+        if updated.source == "mcp" {
+            state.mcp.invalidate(plugin_id);
+        }
+        self.bump_revision();
+        self.plugin_view(state, plugin_id).await
+    }
+
     /// 新增或编辑外部 MCP 插件；名称全局唯一，传输仅支持 stdio/http。
+    /// 超时字段采用全量快照语义：`None` 表示恢复默认（清空旧值），数值表示覆盖。
     pub async fn save_mcp_plugin(
         &self,
         state: &crate::AppState,
@@ -378,11 +394,6 @@ impl PluginHost {
         let name = input.name.trim();
         if name.is_empty() {
             return Err(AppError::InvalidInput("插件名称不能为空".into()));
-        }
-        if input.transport.is_builtin() {
-            return Err(AppError::InvalidInput(
-                "外部 MCP 插件仅支持 stdio 或 http 传输".into(),
-            ));
         }
         validate_transport(&input.transport)?;
         for (label, value) in [
@@ -438,8 +449,8 @@ impl PluginHost {
                     .unwrap_or_else(|| ToolLoading::from_db(&row.tool_loading))
                     .as_str()
                     .to_string();
-                row.tool_timeout_ms = input.tool_timeout_ms.or(row.tool_timeout_ms);
-                row.startup_timeout_ms = input.startup_timeout_ms.or(row.startup_timeout_ms);
+                row.tool_timeout_ms = input.tool_timeout_ms;
+                row.startup_timeout_ms = input.startup_timeout_ms;
                 row.updated_at = now;
                 let id = row.id.clone();
                 state
@@ -524,16 +535,23 @@ impl PluginHost {
             .with_conn(|conn| plugin_store::find_plugin_row(conn, plugin_id))?
             .ok_or_else(|| AppError::NotFound(format!("插件 {plugin_id} 不存在")))?;
         if row.source == "builtin" || self.find_builtin(plugin_id).is_some() {
-            let Some(plugin) = self.find_builtin(plugin_id) else {
+            if self.find_builtin(plugin_id).is_none() {
                 return Err(AppError::InvalidInput(format!(
                     "内置插件 {plugin_id} 在当前版本中不可用"
                 )));
-            };
-            let tools: Vec<McpToolInfo> = plugin
-                .internal_tools()
-                .into_iter()
-                .map(|spec| spec.to_mcp_tool_info())
-                .collect();
+            }
+            let tools: Vec<McpToolInfo> = crate::tools::builtin::tool_set_by_id(plugin_id)
+                .map(|set| {
+                    set.tools
+                        .into_iter()
+                        .map(|definition| McpToolInfo {
+                            name: definition.tool_name,
+                            description: definition.description,
+                            parameters: definition.parameters,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             return Ok(PluginTestResult {
                 ok: true,
                 message: format!("插件可用，共 {} 个工具", tools.len()),
@@ -578,84 +596,6 @@ impl PluginHost {
             message: result.message,
             latency_ms: result.latency_ms,
             tools: result.tools,
-        })
-    }
-
-    /// 统一工具执行入口：
-    /// - 内置插件：查找启用的内部适配器进程内执行；
-    /// - 外部 MCP 插件：委托 `McpManager::call_tool`，结果只包含文本。
-    pub async fn invoke_tool(
-        &self,
-        state: &crate::AppState,
-        memory_context: Option<&crate::memory::models::MemoryTurnContext>,
-        server_id: &str,
-        tool_name: &str,
-        arguments: Value,
-    ) -> AppResult<ToolExecution> {
-        let row = state
-            .db
-            .with_conn(|conn| plugin_store::find_plugin_row(conn, server_id))?
-            .ok_or_else(|| AppError::NotFound(format!("插件 {server_id} 不存在")))?;
-        let builtin = self.find_builtin(server_id);
-        // 系统插件始终视为启用（启动校正与启停接口也禁止禁用）。
-        let enabled = row.enabled || builtin.map(|plugin| plugin.is_system()).unwrap_or(false);
-        if !enabled {
-            return Err(AppError::InvalidInput(format!("插件 {server_id} 已停用")));
-        }
-        if row.source == "builtin" || builtin.is_some() {
-            let Some(plugin) = builtin else {
-                return Err(AppError::NotFound(format!(
-                    "内置插件 {server_id} 在当前版本中不可用"
-                )));
-            };
-            let ctx = PluginInvokeContext {
-                state,
-                memory_context,
-                now_ms: crate::session::now_millis(),
-            };
-            let output = plugin
-                .call_internal_tool(&ctx, tool_name, &arguments)
-                .await?;
-            return Ok(ToolExecution::from(output));
-        }
-        if row.source == "script" {
-            let fallback_mem;
-            let mem_ref = match memory_context {
-                Some(mc) => mc,
-                None => {
-                    fallback_mem = crate::memory::models::MemoryTurnContext {
-                        conversation_id: String::new(),
-                        user_node_id: None,
-                        user_content: String::new(),
-                        attachments: Vec::new(),
-                    };
-                    &fallback_mem
-                }
-            };
-            let result = state
-                .scripts
-                .call_tool(
-                    &crate::tools::dispatch::DispatchContext::new(state, mem_ref),
-                    &row.id,
-                    tool_name,
-                    arguments,
-                )
-                .await;
-            if result.is_error {
-                return Err(AppError::Internal(result.content));
-            }
-            return Ok(ToolExecution {
-                content: result.content,
-                blocks: result.block.map(|b| vec![b]).unwrap_or_default(),
-            });
-        }
-        let content = state
-            .mcp
-            .call_tool_by_id(&state.db, &row.id, tool_name, arguments)
-            .await?;
-        Ok(ToolExecution {
-            content,
-            blocks: Vec::new(),
         })
     }
 
@@ -775,7 +715,6 @@ fn server_row_for(row: &PluginRow, transport: &McpTransport) -> McpServerRow {
         name: row.name.clone(),
         transport_json: crate::mcp::config::transport_to_json(transport).unwrap_or_default(),
         enabled: row.enabled,
-        is_builtin: false,
         created_at: row.created_at,
         updated_at: row.updated_at,
         server_name: row.server_name.clone(),

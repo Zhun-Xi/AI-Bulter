@@ -1,15 +1,11 @@
-//! MCP 配置 DTO 与校验：传输方式、加载策略、输入/视图、连通性测试结果。
+//! MCP 配置 DTO 与校验：传输方式、加载策略、连通性测试结果。
 //!
-//! 传输配置以 JSON 持久化在 `mcp_servers.transport_json`，本模块负责它的双向转换与可读错误。
-//!
-//! `McpTransport` 保留 `builtin` 变体只为「读得懂既有数据」与「前端能渲染内置卡片」；
-//! `McpManager` 不接受它——内置 provider 的分派全部在 `tools::builtin`，管理器一旦收到
-//! `Builtin` 就直接报内部错误，而不是像以前那样在三个方法里各写一次早退分支。
+//! 传输配置以 JSON 持久化在 `mcp_server_configs.transport_json`，本模块负责它的双向转换与可读错误。
+//! 外部 MCP 仅支持 `stdio` / `http` 两种真实传输；内置 provider 的分派全部在 `tools::builtin`。
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::tools::BuiltinProvider;
 
 /// 工具加载策略。抄 deepseek-harness 的 `toolLoading`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +49,7 @@ pub struct McpHeader {
     pub value: String,
 }
 
-/// 服务器传输方式。序列化后由 `kind` 区分：`stdio` / `http` / `builtin`。
+/// 服务器传输方式。序列化后由 `kind` 区分：`stdio` / `http`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum McpTransport {
@@ -72,57 +68,6 @@ pub enum McpTransport {
         #[serde(default)]
         headers: Vec<McpHeader>,
     },
-    /// 内置 provider：进程内执行，不建立任何连接。
-    Builtin {
-        provider: String,
-    },
-}
-
-impl McpTransport {
-    pub fn is_builtin(&self) -> bool {
-        matches!(self, McpTransport::Builtin { .. })
-    }
-
-    /// 内置 provider 的枚举；非内置返回 `None`。
-    pub fn builtin_provider(&self) -> Option<BuiltinProvider> {
-        match self {
-            McpTransport::Builtin { provider } => BuiltinProvider::from_provider(provider),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerInput {
-    #[serde(default)]
-    pub id: Option<String>,
-    pub name: String,
-    pub transport: McpTransport,
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    #[serde(default)]
-    pub tool_loading: Option<ToolLoading>,
-    #[serde(default)]
-    pub tool_timeout_ms: Option<i64>,
-    #[serde(default)]
-    pub startup_timeout_ms: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerView {
-    pub id: String,
-    pub name: String,
-    pub transport: McpTransport,
-    pub enabled: bool,
-    pub is_builtin: bool,
-    pub created_at: i64,
-    pub updated_at: i64,
-    pub server_name: Option<String>,
-    pub tool_loading: ToolLoading,
-    pub tool_timeout_ms: Option<i64>,
-    pub startup_timeout_ms: Option<i64>,
 }
 
 /// 宽松参数 Schema：MCP 未上报参数定义时，仍允许模型自由传参。
@@ -159,7 +104,6 @@ pub struct McpServerRow {
     pub name: String,
     pub transport_json: String,
     pub enabled: bool,
-    pub is_builtin: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub server_name: Option<String>,
@@ -181,26 +125,7 @@ pub fn transport_to_json(transport: &McpTransport) -> AppResult<String> {
 }
 
 impl McpServerRow {
-    pub fn to_view(&self) -> AppResult<McpServerView> {
-        Ok(McpServerView {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            transport: parse_transport_json(&self.transport_json)?,
-            enabled: self.enabled,
-            is_builtin: self.is_builtin,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-            server_name: self.server_name.clone(),
-            tool_loading: ToolLoading::from_db(&self.tool_loading),
-            tool_timeout_ms: self.tool_timeout_ms,
-            startup_timeout_ms: self.startup_timeout_ms,
-        })
-    }
-
     /// 工具名命名空间：外部服务器用 `server_name`，缺省回退到 `id`。
-    ///
-    /// 内置条目 `server_name` 恒为 `None`，因此 `builtin-memory` 等既有工具名保持不变，
-    /// `tool_approval_rules` 的键与历史 `protocol_messages` 都不需要迁移。
     pub fn name_namespace(&self) -> &str {
         self.server_name.as_deref().unwrap_or(&self.id)
     }
@@ -309,11 +234,6 @@ pub fn validate_transport_for(
                 ));
             }
         }
-        McpTransport::Builtin { provider } => {
-            if provider.trim().is_empty() {
-                return Err(AppError::InvalidInput("内置 MCP 提供者不能为空".into()));
-            }
-        }
     }
     Ok(())
 }
@@ -323,13 +243,12 @@ pub fn validate_transport_for(
 mod tests {
     use super::*;
 
-    fn sample_row(id: &str, name: &str, _is_builtin: bool) -> McpServerRow {
+    fn sample_row(id: &str, name: &str) -> McpServerRow {
         McpServerRow {
             id: id.to_string(),
             name: name.to_string(),
             transport_json: "{\"kind\":\"http\",\"url\":\"https://example.com/mcp\"}".into(),
             enabled: false,
-            is_builtin: false,
             created_at: 1,
             updated_at: 1,
             server_name: None,
@@ -358,9 +277,6 @@ mod tests {
                     value: "Bearer token".into(),
                 }],
             },
-            McpTransport::Builtin {
-                provider: "echo".into(),
-            },
         ];
         for transport in cases {
             let json = transport_to_json(&transport).expect("序列化失败");
@@ -368,12 +284,13 @@ mod tests {
             assert_eq!(parsed, transport);
         }
 
-        let value = serde_json::to_value(McpTransport::Builtin {
-            provider: "echo".into(),
+        let value = serde_json::to_value(McpTransport::Http {
+            url: "https://example.com/mcp".into(),
+            headers: vec![],
         })
         .expect("序列化失败");
-        assert_eq!(value["kind"], "builtin");
-        assert_eq!(value["provider"], "echo");
+        assert_eq!(value["kind"], "http");
+        assert_eq!(value["url"], "https://example.com/mcp");
     }
 
     #[test]
@@ -446,7 +363,7 @@ mod tests {
 
     #[test]
     fn derive_server_name_resolves_collisions() {
-        let mut existing = sample_row("srv-1", "已存在", false);
+        let mut existing = sample_row("srv-1", "已存在");
         existing.server_name = Some("github".into());
         let rows = vec![existing];
 
@@ -462,34 +379,11 @@ mod tests {
     }
 
     #[test]
-    fn row_to_view_parses_transport_and_new_fields() {
-        let mut row = sample_row("srv-1", "服务器", false);
-        row.server_name = Some("remote".into());
-        row.tool_loading = "on-demand".into();
-        row.tool_timeout_ms = Some(120_000);
-        row.startup_timeout_ms = Some(30_000);
-        let view = row.to_view().expect("转换为视图失败");
-        assert_eq!(view.id, "srv-1");
-        assert_eq!(
-            view.transport,
-            McpTransport::Http {
-                url: "https://example.com/mcp".into(),
-                headers: vec![],
-            }
-        );
-        assert!(!view.is_builtin);
-        assert_eq!(view.server_name.as_deref(), Some("remote"));
-        assert_eq!(view.tool_loading, ToolLoading::OnDemand);
-        assert_eq!(view.tool_timeout_ms, Some(120_000));
-        assert_eq!(view.startup_timeout_ms, Some(30_000));
-    }
-
-    #[test]
     fn row_name_namespace_falls_back_to_id() {
-        let row = sample_row("builtin-memory", "内置记忆库", true);
-        assert_eq!(row.name_namespace(), "builtin-memory");
+        let row = sample_row("legacy-1", "外部");
+        assert_eq!(row.name_namespace(), "legacy-1");
 
-        let mut named = sample_row("uuid-1", "外部", false);
+        let mut named = sample_row("uuid-1", "外部");
         named.server_name = Some("remote".into());
         assert_eq!(named.name_namespace(), "remote");
     }

@@ -1,4 +1,5 @@
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { navigateToChatTarget } from "@/features/home/chat_target_store";
 import {
   isEntryActive,
   PRIMARY_NAV_ENTRIES,
@@ -42,6 +43,7 @@ export function SidebarNavItem({
   className,
 }: SidebarNavItemProps) {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const is_active = isEntryActive(entry as NavEntry | SettingsNavEntry, pathname);
   const icon_size = variant === "rail" ? 17 : 16;
 
@@ -52,14 +54,17 @@ export function SidebarNavItem({
       aria-label={variant === "rail" ? entry.label : undefined}
       aria-current={is_active ? "page" : undefined}
       onClick={(event) => {
-        if (!on_navigate) {
-          return;
-        }
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
           return;
         }
         event.preventDefault();
-        on_navigate(entry.to);
+        if (entry.to === "/chat") {
+          // 走统一的聊天目标恢复：导航到 /chat 后设置弹层/抽屉会自动因路由离开而收起，
+          // 不再调 on_navigate 触发旧的「退栈回设置前页面」，避免两次导航互相覆盖。
+          navigateToChatTarget(navigate);
+          return;
+        }
+        on_navigate?.(entry.to);
       }}
       className={cn(
         variant === "rail" ? RAIL_CLASS : ROW_CLASS,

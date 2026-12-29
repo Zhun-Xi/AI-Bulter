@@ -152,6 +152,10 @@ pub struct ToolCallView {
     /// 「始终允许」，不再按 serverId 猜测。
     #[serde(default)]
     pub always_ask: bool,
+    /// 是否允许持久化「始终允许」规则（与后端 `can_persist_allow` 同源）。
+    /// 旧节点 JSON 缺省为 false 时，前端回退用 `always_ask` 判断。
+    #[serde(default)]
+    pub can_allow_always: bool,
     #[serde(default)]
     pub started_at: i64,
     #[serde(default)]
@@ -172,6 +176,10 @@ pub struct ToolApprovalRequest {
     /// 审批卡展示用摘要（如删除记忆的内容），不参与执行。
     #[serde(default)]
     pub summary: Option<String>,
+    /// 是否允许提供「始终允许」（由 `can_persist_allow(approval_spec)` 计算并随实时请求下发，
+    /// 避免实时审批期间读不到节点持久化轨迹里的 `always_ask`）。
+    #[serde(default)]
+    pub can_allow_always: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -886,6 +894,7 @@ mod tests {
             approval_requested_at: Some(12),
             approval_resolved_at: Some(15),
             always_ask: true,
+            can_allow_always: false,
             started_at: 10,
             finished_at: Some(20),
         };
@@ -939,6 +948,7 @@ mod tests {
                 tool_name: "echo".into(),
                 arguments_json: "{}".into(),
                 summary: None,
+                can_allow_always: true,
             }),
             active_request_id: Some("r1".into()),
         };

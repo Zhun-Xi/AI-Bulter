@@ -52,7 +52,7 @@ impl BuiltinProvider {
         BuiltinProvider::ToolSearch,
     ];
 
-    /// 是否需要持久化的启用开关（登记在 `mcp_servers` 表里）。
+    /// 是否需要持久化的启用开关（登记在 `plugins` 表里）。
     ///
     /// `ui` 与 `tool_search` 是产品形态本身，用户不该关掉；它们的暴露条件由
     /// `exposure` 与提示词段落门控决定，不走数据库开关。

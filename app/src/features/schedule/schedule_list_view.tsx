@@ -6,8 +6,10 @@ import { cn } from "@/shared/lib/cn";
 import { FLIP_ITEM_ATTRIBUTE, useFlipList } from "@/ui/motion/use_flip_list";
 import { EmptyState } from "@/ui/primitives/feedback";
 import {
+  addLocalDays,
   describeExtraReminder,
   describeTimeOfSpan,
+  formatExtraReminderTimes,
   isOccurrenceOverdue,
   SCHEDULE_KIND_LABELS,
   SCHEDULE_KIND_STYLES,
@@ -19,8 +21,6 @@ export interface ScheduleListViewProps {
   on_toggle: (occurrence: ScheduleOccurrence) => void;
 }
 
-const DAY_MS = 86_400_000;
-
 /** 列表视图：按本地日期分组的 occurrence。 */
 export function ScheduleListView({
   occurrences,
@@ -30,7 +30,7 @@ export function ScheduleListView({
   const groups: { day: number; label: string; items: ScheduleOccurrence[] }[] = [];
   const now = Date.now();
   const today_start = startOfDay(now);
-  const tomorrow_start = today_start + DAY_MS;
+  const tomorrow_start = addLocalDays(today_start, 1);
 
   for (const occurrence of occurrences) {
     const day = startOfDay(occurrence.startAt);
@@ -172,7 +172,7 @@ function OccurrenceRow({
         {occurrence.extraReminderTimes.length > 0 ? (
           <p className="flex items-center gap-1 text-[12px] text-[#a86a1c]">
             <Bell size={11} />
-            附加提醒 {occurrence.extraReminderTimes.map((time) => formatClockShort(time)).join("、")}
+            附加提醒 {formatExtraReminderTimes(occurrence.extraReminderTimes, formatClockShort)}
           </p>
         ) : null}
       </div>

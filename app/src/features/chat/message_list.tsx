@@ -8,11 +8,15 @@ import {
 } from "@/stores/chat_store";
 import { cn } from "@/shared/lib/cn";
 import { EmptyState, Skeleton } from "@/ui/primitives/feedback";
-import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
+import {
+  ElasticScrollView,
+  type LayerCommitDetail,
+} from "@/ui/primitives/elastic_scroll";
 import { ChatColumnWidthProvider, type ChatColumnWidthStore } from "./animated_bubble";
 import { get_message_flight_snapshot } from "./message_flight";
 import { MessageItem } from "./message_item";
 import { PendingQueueList } from "./pending_queue_list";
+import { useHistoryStore } from "@/features/history/history_store";
 import {
   animate_scroll_to_bottom,
   create_bottom_scroll_follower,
@@ -26,10 +30,19 @@ import { SummaryBar } from "./summary_bar";
 import { resolveNodeProcessItems } from "./summary_icons";
 import { useSummaryQueue } from "./summary_queue";
 
+export interface MessageListHistoryLayer {
+  /** 越过 90px 阈值提交后进入全部历史。 */
+  on_commit: (detail: LayerCommitDetail) => void;
+  /** 越界 armed 状态变化（用于顶部提示文案切换「松手…」）。 */
+  on_armed_change?: (armed: boolean) => void;
+}
+
 export interface MessageListProps {
   model_selection: ChatModelSelection;
   /** 是否在顶部预留悬浮标题栏偏移（默认 true；有顶部状态横幅时由横幅承接）。 */
   top_offset?: boolean;
+  /** 当前会话视图开启后：滚到顶部继续向上推可拉进全部历史，顶部显示提示文案。 */
+  history_layer?: MessageListHistoryLayer;
 }
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
@@ -47,7 +60,11 @@ function resolveFinalSummaryItem(node: ConversationNode): SummaryItem | null {
  * - 点击常驻摘要行或消息菜单「查看过程」打开只读过程抽屉，不在主对话流重绘高度展开过程；
  * - 消息列表不做任何 layout / FLIP 动画，避免和 `scrollHeight` 贴底抢时序。
  */
-export function MessageList({ model_selection, top_offset = true }: MessageListProps) {
+export function MessageList({
+  model_selection,
+  top_offset = true,
+  history_layer,
+}: MessageListProps) {
   const nodes = useChatStore((state) => state.nodes);
   const conversation_id = useChatStore((state) => state.conversation_id);
   const active_node_id = useChatStore((state) => state.active_node_id);
@@ -556,6 +573,33 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
     is_near_bottom_ref.current = distance < NEAR_BOTTOM_THRESHOLD_PX;
   }
 
+  const [is_history_armed, setHistoryArmed] = useState(false);
+  const history_layer_config = useMemo(
+    () =>
+      history_layer
+        ? {
+            id: "history",
+            hint: "松手查看历史对话",
+            commit_distance_px: 90,
+            disable_flick_commit: true,
+            on_commit: history_layer.on_commit,
+          }
+        : undefined,
+    [history_layer],
+  );
+
+  function handleOverscroll(edge: "top" | "bottom" | null, armed: boolean): void {
+    const next_armed = edge === "top" && armed;
+    setHistoryArmed((prev) => (prev === next_armed ? prev : next_armed));
+    history_layer?.on_armed_change?.(next_armed);
+    if (
+      edge === "top" &&
+      !useHistoryStore.getState().is_loaded_once
+    ) {
+      void useHistoryStore.getState().load_initial();
+    }
+  }
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <ElasticScrollView
@@ -563,6 +607,9 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
         onScroll={handleScroll}
         data-page-content=""
         className="min-h-0 flex-1"
+        previous_layer={history_layer_config}
+        top_edge_gesture={history_layer_config ? "push-up" : "pull-down"}
+        on_overscroll={history_layer_config ? handleOverscroll : undefined}
       >
       <ChatColumnWidthProvider store={column_store}>
         <div
@@ -573,6 +620,18 @@ export function MessageList({ model_selection, top_offset = true }: MessageListP
               : "mx-auto flex w-full max-w-[780px] flex-col gap-5 px-3 pb-[calc(var(--chat-composer-clearance,84px)+12px)] pt-4 md:px-6 md:pb-[calc(var(--chat-composer-clearance,96px)+24px)] md:pt-6"
           }
         >
+        {history_layer ? (
+          <div className="flex w-full justify-center pb-1 pt-1" aria-live="polite">
+            <span
+              className={cn(
+                "rounded-pill px-3 py-1 text-[12px] leading-5 transition-colors duration-[var(--duration-instant)]",
+                is_history_armed ? "bg-accent-soft text-accent" : "text-muted",
+              )}
+            >
+              {is_history_armed ? "松手查看历史对话" : "上滑查看历史对话"}
+            </span>
+          </div>
+        ) : null}
         {is_initial_loading ? (
           <MessageSkeleton />
         ) : active_path.length === 0 && visible_queue.length === 0 ? (

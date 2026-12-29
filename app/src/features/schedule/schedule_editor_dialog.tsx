@@ -40,6 +40,24 @@ import {
 
 const KINDS: ScheduleKind[] = ["todo", "reminder", "event"];
 
+/** 绝对触发时间戳（本地日期 + 时刻）；格式不完整时返回 null。 */
+function absoluteTriggerTime(trigger: TriggerSpec): number | null {
+  const date_match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trigger.dateValue.trim());
+  const time_match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(trigger.timeOfDay.trim());
+  if (!date_match || !time_match) {
+    return null;
+  }
+  const local_midnight = new Date(
+    Number(date_match[1]),
+    Number(date_match[2]) - 1,
+    Number(date_match[3]),
+  ).getTime();
+  const offset =
+    (Number(time_match[1]) * 3600 + Number(time_match[2]) * 60 + Number(time_match[3] ?? 0)) *
+    1000;
+  return local_midnight + offset;
+}
+
 interface EditorState {
   kind: ScheduleKind;
   title: string;
@@ -134,10 +152,18 @@ export function ScheduleEditorDialog({
     if (state.kind === "todo" && end_at === null) {
       return "待办只有设置了截止时间才支持重复";
     }
-    if (state.kind === "event" && start_at !== null && end_at !== null) {
-      const duration = end_at - start_at;
-      if (duration > repeatIntervalMs(state.repeat_rule)) {
-        const days = Math.floor(repeatIntervalMs(state.repeat_rule) / 86_400_000);
+    // 与 Rust 对齐：待办与事件都要求「单次时长 ≤ 重复间隔」；待办缺省开始时间按当前时刻算。
+    const span_start =
+      state.kind === "todo"
+        ? (start_at ?? Date.now())
+        : state.kind === "event"
+          ? start_at
+          : null;
+    if (span_start !== null && end_at !== null) {
+      const duration = end_at - span_start;
+      const interval = repeatIntervalMs(state.repeat_rule);
+      if (duration > interval) {
+        const days = Math.floor(interval / 86_400_000);
         return `日程持续时间不能超过重复间隔（${days} 天）`;
       }
     }
@@ -160,6 +186,10 @@ export function ScheduleEditorDialog({
       return "请补全附加提醒的触发时间";
     }
     if (state.extra_reminder.repeatRule) {
+      const self_error = validateRepeatRule(state.extra_reminder.repeatRule);
+      if (self_error) {
+        return self_error;
+      }
       const compat = validateRepeatForTrigger(
         state.extra_reminder.trigger.dateKind,
         state.extra_reminder.repeatRule,
@@ -169,12 +199,14 @@ export function ScheduleEditorDialog({
       }
     }
     const boundary = state.kind === "todo" ? end_at : start_at;
-    if (
-      state.extra_reminder.trigger.dateKind === "absolute" &&
-      boundary !== null &&
-      state.repeat_rule
-    ) {
+    if (state.extra_reminder.trigger.dateKind === "absolute" && state.repeat_rule) {
       return "重复日程的附加提醒不支持绝对触发时间，请改用相对触发";
+    }
+    if (boundary !== null && state.extra_reminder.trigger.dateKind === "absolute") {
+      const trigger_at = absoluteTriggerTime(state.extra_reminder.trigger);
+      if (trigger_at !== null && trigger_at >= boundary) {
+        return "附加提醒的触发时间不能晚于日程边界（待办截止 / 事件开始）";
+      }
     }
     return null;
   })();
@@ -197,7 +229,7 @@ export function ScheduleEditorDialog({
       trigger: state.kind === "reminder" ? state.trigger : null,
       repeatRule: state.repeat_rule,
       reminderMethods: state.reminder_methods,
-      subtasks: state.kind === "todo" ? state.subtasks : null,
+      subtasks: state.kind === "todo" ? state.subtasks : [],
       extraReminder: state.kind === "reminder" ? null : state.extra_reminder,
     };
 

@@ -71,11 +71,15 @@ export function ToolCallCard({
   const [target_schedule, setTargetSchedule] = useState<ScheduleRecord | null>(null);
   const is_awaiting_approval = tool_call.status === "awaiting_approval";
   const is_builtin_memory = tool_call.serverId === "builtin-memory";
-  const is_delete_memory = tool_call.toolName === "delete_memory";
-  const is_delete_schedule = tool_call.toolName === "delete_schedule";
-  // 是否提供「始终允许」由工具的审批声明决定（随轨迹持久化），
-  // 不再按 serverId / 工具名猜测。
-  const is_forced_per_call = tool_call.alwaysAsk === true;
+  // 内置工具特判必须同时校验 serverId，避免外部 MCP / 脚本同名工具串台查本地库。
+  const is_delete_memory =
+    tool_call.serverId === "builtin-memory" && tool_call.toolName === "delete_memory";
+  const is_delete_schedule =
+    tool_call.serverId === "builtin-schedule" && tool_call.toolName === "delete_schedule";
+  // 是否提供「始终允许」由后端审批声明决定：优先用实时下发的 canAllowAlways，
+  // 旧持久化数据缺该字段时回退用 alwaysAsk 判断。
+  const can_always_allow =
+    tool_call.canAllowAlways ?? (tool_call.alwaysAsk !== true);
   const argument_record = parseToolArguments(tool_call.argumentsJson);
   const arguments_text = tool_call.argumentsJson.trim() || "（等待参数）";
   const display_name = resolveToolDisplayName(tool_call, is_builtin_memory);
@@ -232,7 +236,7 @@ export function ToolCallCard({
             >
               允许本次
             </Button>
-            {is_forced_per_call ? null : (
+            {can_always_allow ? (
               <Button
                 variant="secondary"
                 className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"
@@ -241,7 +245,7 @@ export function ToolCallCard({
               >
                 始终允许
               </Button>
-            )}
+            ) : null}
             <Button
               variant="danger"
               className="min-h-11 px-3 whitespace-nowrap max-md:min-w-[30%] max-md:flex-1 max-md:basis-0 max-md:px-2"

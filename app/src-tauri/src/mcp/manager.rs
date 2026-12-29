@@ -4,7 +4,7 @@
 //! 配置变更/启停时由上层调用 `invalidate` 丢弃缓存，下次使用时重新连接。
 //!
 //! 本模块只处理真实传输（`stdio` / `http`）。内置 provider 由 `tools::dispatch` 直接分派，
-//! 不会走到这里；收到 `builtin` 运输配置说明上层组装出错，直接报内部错误。
+//! 不会走到这里。
 //!
 //! 每服务器超时与 `cwd` 抄 deepseek-harness 的 `toolCallTimeoutMs` / `startupTimeoutMs` / `cwd`：
 //! `npx` 首次下包常超过 15 秒，因此启动超时必须可按服务器放宽。
@@ -109,12 +109,6 @@ impl McpManager {
     /// 列出服务器工具并缓存目录。
     pub async fn list_tools(&self, server: &McpServerRow) -> AppResult<Vec<McpToolInfo>> {
         let transport = parse_transport_json(&server.transport_json)?;
-        if transport.is_builtin() {
-            return Err(AppError::Internal(
-                "内置 provider 不应经过 MCP 管理器列工具".into(),
-            ));
-        }
-
         let entry = self.acquire_connection(server, &transport).await?;
         let mut connection = entry.lock().await;
         if !connection.tools_loaded
@@ -148,12 +142,6 @@ impl McpManager {
         arguments: Value,
     ) -> AppResult<String> {
         let transport = parse_transport_json(&server.transport_json)?;
-        if transport.is_builtin() {
-            return Err(AppError::Internal(
-                "内置 provider 不应经过 MCP 管理器调用".into(),
-            ));
-        }
-
         let arguments = match arguments {
             Value::Null => serde_json::Map::new(),
             Value::Object(map) => map,
@@ -594,7 +582,6 @@ mod tests {
             name: format!("服务器-{id}"),
             transport_json: transport_json.to_string(),
             enabled: true,
-            is_builtin: false,
             created_at: 1,
             updated_at: 1,
             server_name: Some("test".into()),
@@ -602,15 +589,6 @@ mod tests {
             tool_timeout_ms: None,
             startup_timeout_ms: None,
         }
-    }
-
-    #[tokio::test]
-    async fn builtin_transport_is_rejected_by_manager() {
-        let manager = McpManager::new();
-        let builtin = row("builtin-memory", "{\"kind\":\"builtin\",\"provider\":\"memory\"}");
-        let err = manager.list_tools(&builtin).await.expect_err("内置应被拒");
-        assert!(matches!(err, AppError::Internal(_)));
-        assert!(err.to_string().contains("内置 provider"));
     }
 
     /// 外层表锁只保护「查表 / 插入 / 删除」，不跨等待持有。

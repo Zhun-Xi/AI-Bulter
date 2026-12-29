@@ -85,6 +85,9 @@ pub enum ChatStreamEvent {
         /// 审批卡展示用摘要；其他工具为 `None`。
         #[serde(default)]
         summary: Option<String>,
+        /// 是否允许提供「始终允许」；与 `ToolApprovalRequest` 同源实时下发。
+        #[serde(default)]
+        can_allow_always: bool,
     },
     #[serde(rename_all = "camelCase")]
     ToolCallFinished {
@@ -188,11 +191,13 @@ mod tests {
             tool_name: "echo".into(),
             arguments_json: "{}".into(),
             summary: Some("删除记忆：用户不吃香菜".into()),
+            can_allow_always: false,
         })
         .unwrap();
         assert_eq!(required["type"], "toolApprovalRequired");
         assert_eq!(required["toolCallId"], "call_1");
         assert_eq!(required["summary"], "删除记忆：用户不吃香菜");
+    assert_eq!(required["canAllowAlways"], false);
 
         let finished = serde_json::to_value(ChatStreamEvent::ToolCallFinished {
             tool_call_id: "call_1".into(),

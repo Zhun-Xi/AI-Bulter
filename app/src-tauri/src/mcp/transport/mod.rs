@@ -2,8 +2,7 @@
 //! 不再直接关心子进程或 HTTP 配置细节。
 //!
 //! - stdio：桌面端专属，移动端由 `stdio` 模块显式拒绝；
-//! - http：所有平台可用；
-//! - `builtin` 传输不属于外部 MCP，传入直接报内部错误。
+//! - http：所有平台可用。
 
 pub mod http;
 pub mod stdio;
@@ -11,7 +10,7 @@ pub mod stdio;
 use rmcp::RoleClient;
 use rmcp::service::RunningService;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::mcp::config::{McpTransport, parse_transport_json};
 use crate::platform::PlatformSupport;
 
@@ -54,9 +53,6 @@ pub async fn connect_with_platform(
             .await
         }
         McpTransport::Http { url, headers } => http::connect(name, url, headers).await,
-        McpTransport::Builtin { provider } => Err(AppError::Internal(format!(
-            "内置 provider「{provider}」不应建立连接"
-        ))),
     }
 }
 
@@ -102,17 +98,5 @@ mod tests {
             .await
             .expect_err("移动端 stdio 必须被拒绝");
         assert!(err.to_string().contains("移动端不支持 stdio"));
-    }
-
-    #[tokio::test]
-    async fn builtin_transport_never_connects() {
-        let transport = McpTransport::Builtin {
-            provider: "memory".into(),
-        };
-        assert!(
-            connect_with_platform("内置", &transport, PlatformSupport::desktop())
-                .await
-                .is_err()
-        );
     }
 }

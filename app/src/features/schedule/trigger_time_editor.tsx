@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { TriggerSpec } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { DateInput } from "@/ui/primitives/input";
@@ -11,13 +10,18 @@ export interface TriggerTimeEditorProps {
   error?: string | null;
 }
 
+function parseWeekdays(date_value: string): string[] {
+  const parsed = date_value
+    .split(/[,，、\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return parsed.length > 0 ? parsed : ["1"];
+}
+
 /** 触发时间：日期段（指定日期/每天/每周几/每月几号/每年几月几日）+ 时刻。 */
 export function TriggerTimeEditor({ value, on_change, error }: TriggerTimeEditorProps) {
-  const [weekdays, setWeekdays] = useState<string[]>(() =>
-    value.dateKind === "weekday"
-      ? value.dateValue.split(/[,，、\s]+/).filter(Boolean)
-      : ["1"],
-  );
+  // 直接从 prop 派生勾选状态，外部切换记录/类型时自动同步，不会残留旧状态。
+  const weekdays = value.dateKind === "weekday" ? parseWeekdays(value.dateValue) : ["1"];
 
   function changeKind(kind: TriggerSpec["dateKind"]): void {
     const next: TriggerSpec = { ...value, dateKind: kind };
@@ -43,7 +47,6 @@ export function TriggerTimeEditor({ value, on_change, error }: TriggerTimeEditor
     if (next.length === 0) {
       return;
     }
-    setWeekdays(next);
     on_change({ ...value, dateValue: next.join(",") });
   }
 

@@ -197,44 +197,52 @@ pub fn set_schedule_status(
     status: TodoStatus,
     occurrence_start_at: Option<i64>,
 ) -> AppResult<ScheduleRecord> {
-    let mut record = get_schedule(db, id)?;
     let now = now_millis();
-
-    if record.kind != ScheduleKind::Todo {
-        return Err(AppError::InvalidInput("只有待办支持完成状态".into()));
-    }
-    if record.repeat_rule.is_some() {
-        let Some(occurrence_start_at) = occurrence_start_at else {
-            return Err(AppError::InvalidInput(
-                "重复日程需要指定某一次的开始时间（occurrenceStartAt）".into(),
-            ));
-        };
-        if status == TodoStatus::Done {
-            record
-                .occurrence_overrides
-                .insert(occurrence_start_at.to_string(), true);
-        } else {
-            record
-                .occurrence_overrides
-                .remove(&occurrence_start_at.to_string());
+    db.with_conn(|conn| {
+        let mut record = store::find_schedule_row(conn, id)?
+            .ok_or_else(|| AppError::NotFound(format!("日程 {id} 不存在")))?
+            .into_record()?;
+        if record.kind != ScheduleKind::Todo {
+            return Err(AppError::InvalidInput("只有待办支持完成状态".into()));
         }
-        let overrides_json = store::to_json_column(&record.occurrence_overrides)?;
-        db.with_conn(|conn| {
-            store::update_schedule_occurrence_overrides_row(
-                conn,
-                id,
-                &overrides_json,
+        if record.repeat_rule.is_some() {
+            let Some(occurrence_start_at) = occurrence_start_at else {
+                return Err(AppError::InvalidInput(
+                    "重复日程需要指定某一次的开始时间（occurrenceStartAt）".into(),
+                ));
+            };
+            // occurrenceStartAt 必须是该重复规则真实展开出的某一次开始，避免脏 key 落库。
+            let is_valid_occurrence = repeat::expand_record(
+                &record,
+                occurrence_start_at,
+                occurrence_start_at,
                 now,
             )
-        })?;
-    } else {
-        record.status = status;
-        db.with_conn(|conn| {
-            store::update_schedule_status_row(conn, id, status.as_str(), now)
-        })?;
-    }
-    record.updated_at = now;
-    Ok(record)
+            .iter()
+            .any(|occurrence| occurrence.start_at == occurrence_start_at);
+            if !is_valid_occurrence {
+                return Err(AppError::InvalidInput(
+                    "occurrenceStartAt 不是该重复待办的有效实例开始时间".into(),
+                ));
+            }
+            if status == TodoStatus::Done {
+                record
+                    .occurrence_overrides
+                    .insert(occurrence_start_at.to_string(), true);
+            } else {
+                record
+                    .occurrence_overrides
+                    .remove(&occurrence_start_at.to_string());
+            }
+            let overrides_json = store::to_json_column(&record.occurrence_overrides)?;
+            store::update_schedule_occurrence_overrides_row(conn, id, &overrides_json, now)?;
+        } else {
+            record.status = status;
+            store::update_schedule_status_row(conn, id, status.as_str(), now)?;
+        }
+        record.updated_at = now;
+        Ok(record)
+    })
 }
 
 /// 勾选/取消子任务。
@@ -244,20 +252,22 @@ pub fn set_subtask_status(
     subtask_id: &str,
     done: bool,
 ) -> AppResult<ScheduleRecord> {
-    let mut record = get_schedule(db, id)?;
     let now = now_millis();
-    let subtask = record
-        .subtasks
-        .iter_mut()
-        .find(|subtask| subtask.id == subtask_id)
-        .ok_or_else(|| AppError::NotFound(format!("子任务 {subtask_id} 不存在")))?;
-    subtask.done = done;
-    let subtasks_json = store::to_json_column(&record.subtasks)?;
     db.with_conn(|conn| {
-        store::update_schedule_subtasks_row(conn, id, &subtasks_json, now)
-    })?;
-    record.updated_at = now;
-    Ok(record)
+        let mut record = store::find_schedule_row(conn, id)?
+            .ok_or_else(|| AppError::NotFound(format!("日程 {id} 不存在")))?
+            .into_record()?;
+        let subtask = record
+            .subtasks
+            .iter_mut()
+            .find(|subtask| subtask.id == subtask_id)
+            .ok_or_else(|| AppError::NotFound(format!("子任务 {subtask_id} 不存在")))?;
+        subtask.done = done;
+        let subtasks_json = store::to_json_column(&record.subtasks)?;
+        store::update_schedule_subtasks_row(conn, id, &subtasks_json, now)?;
+        record.updated_at = now;
+        Ok(record)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -422,6 +432,8 @@ fn normalize_input(
         ScheduleKind::Event => {
             input.trigger = None;
             input.reminder_methods = Vec::new();
+            // 事件不展示子任务，整体更新时清掉可能从未经界面带进来的旧数据。
+            input.subtasks = Vec::new();
         }
     }
 
@@ -780,6 +792,53 @@ mod occurrence_override_tests {
             "起点变化必须清空按次状态，否则旧 key 会错标到别的实例：{:?}",
             updated.occurrence_overrides
         );
+    }
+
+    #[test]
+    fn invalid_occurrence_start_at_is_rejected() {
+        let db = fixture();
+        let start = 1_700_000_000_000;
+        let record = create_daily_todo(&db, start);
+        let err = set_schedule_status(&db, &record.id, TodoStatus::Done, Some(start + 12_345))
+            .expect_err("非实例开始时间必须被拒绝");
+        assert!(matches!(err, AppError::InvalidInput(_)));
+        assert!(err.to_string().contains("occurrenceStartAt"), "{err}");
+
+        // 合法实例仍然可以标记。
+        let second = start + 86_400_000;
+        let marked = set_schedule_status(&db, &record.id, TodoStatus::Done, Some(second))
+            .expect("有效实例应可标记");
+        assert_eq!(
+            marked.occurrence_overrides.get(&second.to_string()),
+            Some(&true)
+        );
+    }
+
+    #[test]
+    fn event_ignores_subtasks_during_normalize() {
+        let db = fixture();
+        let record = create_schedule(
+            &db,
+            &ScheduleInput {
+                kind: ScheduleKind::Event,
+                title: "会议".to_string(),
+                detail: String::new(),
+                start_at: Some(1_700_000_000_000),
+                end_at: Some(1_700_003_600_000),
+                trigger: None,
+                repeat_rule: None,
+                reminder_methods: Vec::new(),
+                subtasks: vec![crate::schedule::SubTaskInput {
+                    id: None,
+                    title: "不应保留".to_string(),
+                    note: String::new(),
+                    done: None,
+                }],
+                extra_reminder: None,
+            },
+        )
+        .expect("创建事件失败");
+        assert!(record.subtasks.is_empty(), "事件不应保存子任务");
     }
 
     #[test]

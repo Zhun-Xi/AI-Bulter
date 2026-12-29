@@ -98,6 +98,9 @@ async fn toggling_builtin_plugins_changes_views_immediately_and_bumps_revision()
     assert_eq!(disabled_view.tool_count, 0, "停用插件不贡献工具");
     assert!(disabled_view
         .capabilities
+        .contains(&PluginCapabilityTag::Tools));
+    assert!(!disabled_view
+        .capabilities
         .contains(&PluginCapabilityTag::McpServer));
 
     // 工具注册表由远端工具层每轮重新组装，停用后对应内置工具不再出现。
@@ -177,27 +180,6 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
             .len(),
         6
     );
-
-    let builtin_transport = McpTransport::Builtin {
-        provider: "echo".into(),
-    };
-    let err = state
-        .plugins
-        .save_mcp_plugin(
-            &state,
-            McpPluginInput {
-                id: None,
-                name: "非法内置传输".into(),
-                transport: builtin_transport,
-                enabled: None,
-                tool_loading: None,
-                tool_timeout_ms: None,
-                startup_timeout_ms: None,
-            },
-        )
-        .await
-        .expect_err("外部插件不支持 builtin 传输");
-    assert!(matches!(err, AppError::InvalidInput(_)));
 
     assert!(matches!(
         state
@@ -403,6 +385,114 @@ async fn external_mcp_crud_validation_and_failure_are_isolated() {
 }
 
 #[tokio::test]
+async fn mcp_timeout_snapshot_clearing_and_toolset_loading_updates() {
+    let state = test_state();
+    let work_dir = std::env::temp_dir().to_string_lossy().to_string();
+    let created = state
+        .plugins
+        .save_mcp_plugin(
+            &state,
+            McpPluginInput {
+                id: None,
+                name: "按需加载配置测试".into(),
+                transport: McpTransport::Stdio {
+                    command: "ai-bulter-missing-command-xyz".into(),
+                    args: vec![],
+                    env: vec![],
+                    cwd: Some(work_dir.clone()),
+                },
+                enabled: Some(false),
+                tool_loading: Some(ToolLoading::OnDemand),
+                tool_timeout_ms: Some(120_000),
+                startup_timeout_ms: Some(5_000),
+            },
+        )
+        .await
+        .expect("创建外部插件失败");
+    assert_eq!(created.tool_loading, ToolLoading::OnDemand);
+    assert_eq!(created.tool_timeout_ms, Some(120_000));
+    assert_eq!(created.startup_timeout_ms, Some(5_000));
+
+    // 编辑时传 None 清空超时恢复默认，省略 tool_loading 保持原策略，cwd 随 transport 保留。
+    let updated = state
+        .plugins
+        .save_mcp_plugin(
+            &state,
+            McpPluginInput {
+                id: Some(created.id.clone()),
+                name: "按需加载配置测试".into(),
+                transport: McpTransport::Stdio {
+                    command: "ai-bulter-missing-command-xyz".into(),
+                    args: vec![],
+                    env: vec![],
+                    cwd: Some(work_dir.clone()),
+                },
+                enabled: Some(false),
+                tool_loading: None,
+                tool_timeout_ms: None,
+                startup_timeout_ms: None,
+            },
+        )
+        .await
+        .expect("更新外部插件失败");
+    assert_eq!(updated.tool_loading, ToolLoading::OnDemand);
+    assert_eq!(updated.tool_timeout_ms, None);
+    assert_eq!(updated.startup_timeout_ms, None);
+    assert!(matches!(
+        &updated.mcp_transport,
+        Some(McpTransport::Stdio { cwd: Some(dir), .. }) if dir == &work_dir
+    ));
+
+    let switched = state
+        .plugins
+        .update_toolset_loading(&state, &created.id, ToolLoading::Eager)
+        .await
+        .expect("MCP 修改加载策略失败");
+    assert_eq!(switched.tool_loading, ToolLoading::Eager);
+
+    // 脚本来源同样允许修改加载策略。
+    let now = crate::session::now_millis();
+    state
+        .db
+        .with_conn(|conn| {
+            plugin_store::insert_plugin_row(
+                conn,
+                &PluginRow {
+                    id: "script-test-1".into(),
+                    name: "脚本加载策略测试".into(),
+                    description: String::new(),
+                    version: "1.0.0".into(),
+                    source: "script".into(),
+                    enabled: true,
+                    is_system: false,
+                    created_at: now,
+                    updated_at: now,
+                    server_name: Some("script_test_1".into()),
+                    tool_loading: "eager".into(),
+                    tool_timeout_ms: None,
+                    startup_timeout_ms: None,
+                },
+            )
+        })
+        .expect("插入脚本行失败");
+    let script_view = state
+        .plugins
+        .update_toolset_loading(&state, "script-test-1", ToolLoading::OnDemand)
+        .await
+        .expect("脚本修改加载策略失败");
+    assert_eq!(script_view.tool_loading, ToolLoading::OnDemand);
+
+    // 内置系统工具集不允许通过该接口修改。
+    assert!(matches!(
+        state
+            .plugins
+            .update_toolset_loading(&state, "builtin-tool_search", ToolLoading::Eager)
+            .await,
+        Err(AppError::InvalidInput(_))
+    ));
+}
+
+#[tokio::test]
 async fn builtin_plugin_testing_returns_internal_tool_catalog() {
     let state = test_state();
     let memory = state
@@ -444,89 +534,6 @@ async fn builtin_plugin_testing_returns_internal_tool_catalog() {
     assert!(echo.ok);
     assert_eq!(echo.tools.len(), 1);
     assert_eq!(echo.tools[0].name, "echo");
-}
-
-#[tokio::test]
-async fn invoke_tool_dispatches_internal_tools_with_blocks_and_checks_enabled() {
-    let state = test_state();
-    state
-        .plugins
-        .set_enabled(&state, "builtin-echo", true)
-        .await
-        .expect("启用 Echo 失败");
-
-    let echo = state
-        .plugins
-        .invoke_tool(
-            &state,
-            None,
-            "builtin-echo",
-            "echo",
-            json!({ "text": "hi" }),
-        )
-        .await
-        .expect("内置 Echo 应执行成功");
-    assert_eq!(echo.content, "hi");
-    assert!(echo.blocks.is_empty());
-
-    let ui = state
-        .plugins
-        .invoke_tool(
-            &state,
-            None,
-            "builtin-ui",
-            "show_cards",
-            json!({ "cardType": "schedule", "itemIds": ["s1"], "title": "今日待办" }),
-        )
-        .await
-        .expect("内置交互工具应执行成功");
-    assert_eq!(ui.blocks.len(), 1);
-    assert!(matches!(
-        &ui.blocks[0],
-        crate::store::models::MessageBlock::FeatureCard { card_type, item_ids, .. }
-            if card_type == "schedule" && item_ids == &vec!["s1".to_string()]
-    ));
-
-    // 内置记忆工具未提供会话上下文时给出可读错误。
-    let memory = state
-        .plugins
-        .invoke_tool(
-            &state,
-            None,
-            "builtin-memory",
-            "search_memory",
-            json!({ "query": "x" }),
-        )
-        .await
-        .expect_err("缺少会话上下文应失败");
-    assert!(matches!(memory, AppError::InvalidInput(_)));
-    assert!(memory.to_string().contains("会话上下文"));
-
-    // 停用后的插件拒绝执行；未知插件 NotFound。
-    state
-        .plugins
-        .set_enabled(&state, "builtin-echo", false)
-        .await
-        .expect("停用 Echo 失败");
-    let err = state
-        .plugins
-        .invoke_tool(
-            &state,
-            None,
-            "builtin-echo",
-            "echo",
-            json!({ "text": "hi" }),
-        )
-        .await
-        .expect_err("停用插件不可执行");
-    assert!(err.to_string().contains("已停用"));
-    assert!(matches!(
-        state
-            .plugins
-            .invoke_tool(&state, None, "missing", "x", json!({}))
-            .await,
-        Err(AppError::NotFound(_))
-    ));
 }
 
 #[tokio::test]

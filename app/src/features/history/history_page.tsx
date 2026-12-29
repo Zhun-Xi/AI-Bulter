@@ -113,6 +113,7 @@ function snapshotNodesWithPending(snapshot: ConversationSnapshot): ConversationN
     approvalSummary: pending.summary ?? null,
     approvalRequestedAt: Date.now(),
     approvalResolvedAt: null,
+    canAllowAlways: pending.canAllowAlways,
     startedAt: Date.now(),
     finishedAt: null,
   };

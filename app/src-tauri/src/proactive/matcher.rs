@@ -2161,7 +2161,7 @@ mod tests {
             )
             .expect("新增待办失败");
         }
-        // 重复逾期待办不进入逾期待办卡。
+        // 周期待办的逾期实例同样进入逾期待办卡。
         crate::schedule::service::create_schedule(
             &state.db,
             &ScheduleInput {
@@ -2204,14 +2204,17 @@ mod tests {
         assert_eq!(matched[1].props["todo"]["title"], "提交周报");
         assert_eq!(matched[1].props["todo"]["endAt"], deadline_at);
         assert_eq!(matched[1].props["todo"]["isRecurring"], false);
-        assert_eq!(matched[2].props["total"], 1);
+        assert_eq!(matched[2].props["total"], 4);
         assert_eq!(matched[2].props["items"][0]["title"], "旧待办");
+        assert_eq!(matched[2].props["items"][0]["endAt"], old_due_at);
+        assert_eq!(matched[2].props["items"][1]["title"], "每日重复");
+        assert_eq!(matched[2].props["items"][1]["isRecurring"], true);
         let ProactiveHomeState::Matched { next_evaluation_at, .. } = state_now else {
             unreachable!()
         };
         assert_eq!(next_evaluation_at, Some(reminder_at));
 
-        // 截止时刻之后：截止卡退出，两条一次性待办都进入逾期列表（最近逾期在前）。
+        // 截止时刻之后：截止卡退出，两条一次性待办与周期待办逾期实例都进入逾期列表（最近逾期在前）。
         let after_due = deadline_at + 1;
         let state_after = evaluate_home_at(&state, ProactiveTrigger::DataChange, after_due)
             .await
@@ -2223,8 +2226,10 @@ mod tests {
             .iter()
             .find(|widget| widget.instance_id == "builtin-schedule.home:overdue_todos")
             .expect("应命中逾期待办卡");
-        assert_eq!(overdue.props["total"], 2);
+        assert_eq!(overdue.props["total"], 5);
         assert_eq!(overdue.props["items"][0]["title"], "提交周报");
         assert_eq!(overdue.props["items"][1]["title"], "旧待办");
+        assert_eq!(overdue.props["items"][2]["title"], "每日重复");
+        assert_eq!(overdue.props["items"][2]["isRecurring"], true);
     }
 }

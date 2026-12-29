@@ -1,10 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useOutlet } from "react-router-dom";
 import { PanelLeft, SquarePen } from "lucide-react";
-import { listConversations } from "@/api/conversation_api";
 import type {
   ConversationAttachment,
-  ConversationSummary,
   ModelConfigView,
 } from "@/types/domain";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
@@ -16,10 +14,6 @@ import {
   resolveNewSessionModelSelection,
   writeLastUsedModel,
 } from "@/shared/lib/new_session_model_preference";
-import {
-  findContinuableTopicConversation,
-  isWithinTopicContinuityWindow,
-} from "@/shared/lib/topic_continuity";
 import { useAppStore } from "@/stores/app_store";
 import {
   stopGenerationForConversation,
@@ -31,7 +25,6 @@ import { useModelConfigStore } from "@/stores/model_config_store";
 import { useSessionStore } from "@/stores/session_store";
 import { useHistoryStore } from "@/features/history/history_store";
 import { ChatComposer } from "@/features/chat/chat_composer";
-import { cancel_message_flight } from "@/features/chat/message_flight";
 import type { ChatModelSelection } from "@/features/chat/model_selector";
 import { usePageChrome, type PageHeaderAction } from "@/app/shell/page_chrome";
 import { CircleButton } from "@/ui/primitives/button";
@@ -39,8 +32,9 @@ import { DURATION_QUICK, EASE_OUT } from "@/ui/motion/curves";
 import { plan_layer_transition } from "@/ui/motion/layer_transition";
 import { prefersReducedMotion } from "@/ui/motion/reduced_motion";
 import { HintTitle } from "./hint_title";
-import { enter_history_layer, exit_history_layer } from "./proactive_layer_nav";
+import { exit_history_layer } from "./proactive_layer_nav";
 import { useProactiveLayerStore } from "./proactive_layer_store";
+import { markConversationTarget, requestFreshNewSession } from "./chat_target_store";
 
 const NO_MODEL_MESSAGE = "尚未配置可用的模型，请先在设置中完成模型配置。";
 const EMPTY_MODEL_SELECTION: ChatModelSelection = {
@@ -302,6 +296,8 @@ export function ProactiveChatShell() {
     (state) => state.history_visible_fallback_title,
   );
   const session_conversations = useSessionStore((state) => state.conversations);
+  const is_home = location.pathname === HOME_PATH;
+  const has_home_conversation = is_home && chat_conversation_id !== null;
 
   const [model_selection, setModelSelection] = useState<ChatModelSelection>(
     EMPTY_MODEL_SELECTION,
@@ -413,53 +409,31 @@ export function ProactiveChatShell() {
     useProactiveLayerStore.getState().set_model_selection(model_selection);
   }, [model_selection]);
 
-  // 路由层联动：进入首页解除历史绑定并清空视图；进入未绑定历史清空视图以便发送时按防抖复用或新建。
-  // 有退场历史层正在淡出时，延迟到退场结束再清绑定与 chat_store，避免淡出第一帧列表内容跳变。
+  // 路由层联动：回到 /chat 时保留当前会话视图（不自动清空，也不强制解除绑定）；
+  // 显式「新建会话」由各入口的 requestFreshNewSession 主动清视图，不依赖路由 effect 猜测。
   useEffect(() => {
+    useProactiveLayerStore.getState().report_history_top(null);
     if (location.pathname === HOME_PATH) {
-      useProactiveLayerStore.getState().report_history_top(null);
-      const clear_bound_state = (): void => {
-        if (useHistoryStore.getState().bound_conversation_id !== null) {
-          useHistoryStore.getState().set_bound_conversation(null);
-        }
-        if (useChatStore.getState().conversation_id !== null) {
-          useChatStore.getState().clear();
-        }
-        useSessionStore.getState().select(null);
-      };
-      const delay_ms = has_leaving_ref.current ? transition_total_ms_ref.current : 0;
-      if (delay_ms <= 0) {
-        clear_bound_state();
-        return;
-      }
-      const timer = window.setTimeout(clear_bound_state, delay_ms);
-      return () => window.clearTimeout(timer);
-    } else if (location.pathname === HISTORY_PATH) {
-      useProactiveLayerStore.getState().report_history_top(null);
-      if (!useHistoryStore.getState().bound_conversation_id) {
-        if (useChatStore.getState().conversation_id !== null) {
-          useChatStore.getState().clear();
-        }
+      useProactiveLayerStore.getState().set_home_armed(false);
+      const current_id = useChatStore.getState().conversation_id;
+      useHistoryStore.getState().set_bound_conversation(current_id);
+      if (current_id) {
+        useSessionStore.getState().select(current_id);
       }
     }
   }, [location.pathname]);
 
-  // 首页/未绑定历史发送：新建会话后立即绑定并切到全部历史；复用已有会话在发送前已绑定。
+  // 新建会话拿到后端回填的 id 后：绑定该会话、同步侧栏高亮，并留在当前 /chat 页面展示。
   useEffect(() => {
-    if (!pending_send_ref.current) {
-      return;
-    }
-    if (!chat_conversation_id) {
+    if (!pending_send_ref.current || !chat_conversation_id) {
       return;
     }
     const new_id = chat_conversation_id;
     pending_send_ref.current = false;
     useHistoryStore.getState().set_bound_conversation(new_id);
     useHistoryStore.getState().request_scroll_to_bottom();
-    if (location.pathname !== "/chat/history") {
-      enter_history_layer(navigate);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useSessionStore.getState().select(new_id);
+    markConversationTarget(new_id);
   }, [chat_conversation_id]);
 
   // 层切换过渡：同轴视差 + 错峰交叉淡化，只动主内容层，标题栏、底栏、输入条原地不动。
@@ -484,7 +458,9 @@ export function ProactiveChatShell() {
       offset_px: request?.offset_px ?? 0,
       velocity_px_ms: request?.velocity_px_ms ?? 0,
       reduced_motion: prefersReducedMotion(),
+      push_up_to_history: layer_store.transition_push_up,
     });
+    layer_store.set_transition_push_up(false);
     transition_total_ms_ref.current = plan.total_duration_ms + 20;
 
     const entering_el = entering_pane_ref.current;
@@ -669,70 +645,7 @@ export function ProactiveChatShell() {
     };
   }
 
-  /** 载入会话快照；成功标准是快照已落到当前视图，而不只是 id 已切换。 */
-  async function loadConversationSnapshot(conversation_id: string): Promise<boolean> {
-    const chat = useChatStore.getState();
-    if (
-      chat.conversation_id === conversation_id &&
-      chat.conversation?.id === conversation_id
-    ) {
-      return true;
-    }
-    if (chat.conversation_id !== null) {
-      useChatStore.getState().clear();
-    }
-    await useChatStore.getState().loadConversation(conversation_id);
-    return useChatStore.getState().conversation?.id === conversation_id;
-  }
-
-  /** 取全量会话列表（不受侧栏搜索过滤影响），挑出 20 分钟内可沿用的最近普通会话。 */
-  async function resolveContinuableConversation(
-    now: number,
-  ): Promise<ConversationSummary | null> {
-    let summaries = useSessionStore.getState().conversations;
-    try {
-      summaries = await listConversations();
-    } catch {
-      // 列表读取失败时退回缓存，最坏情况退回新建会话。
-    }
-    return findContinuableTopicConversation(summaries, now);
-  }
-
-  /**
-   * 在既有会话继续发送：先载入快照、绑定并进入历史，再追加本轮消息。
-   * 返回 null 表示前置载入失败（调用方退回新建），false 表示当前会话仍在生成等发送失败。
-   */
-  async function sendInContinuableConversation(
-    conversation_id: string,
-    content: string,
-    send_options: SendMessageOptions,
-  ): Promise<boolean | null> {
-    const loaded = await loadConversationSnapshot(conversation_id);
-    if (!loaded) {
-      return null;
-    }
-    useHistoryStore.getState().set_bound_conversation(conversation_id);
-    useHistoryStore.getState().request_scroll_to_bottom();
-    if (location.pathname !== "/chat/history") {
-      enter_history_layer(navigate);
-    }
-    if (
-      useChatStore.getState().is_generating ||
-      useChatStore.getState().active_generation_ids.includes(conversation_id)
-    ) {
-      // 目标会话仍在生成：不阻断发送，直接转入「待发送」队列并请求当前 step 让位；
-      // 先取消普通发送飞行，避免「sent」幽灵等待尚未落库的节点。
-      cancel_message_flight();
-      const queued_id = useChatStore.getState().enqueueMessage(content, {
-        ...send_options,
-        conversationId: conversation_id,
-      });
-      return Boolean(queued_id);
-    }
-    return useChatStore.getState().sendMessage(content, send_options);
-  }
-
-  /** 新建非临时会话：清掉旧视图/绑定，发送首条消息并交给待绑定 effect 接管。 */
+  /** 新建非临时会话：清掉旧视图/绑定，发送首条消息并交给待绑定 effect 接管（留在 /chat）。 */
   async function sendInNewConversation(
     content: string,
     send_options: SendMessageOptions,
@@ -740,19 +653,13 @@ export function ProactiveChatShell() {
     if (useChatStore.getState().conversation_id !== null) {
       useChatStore.getState().clear();
     }
-    if (
-      location.pathname === "/chat/history" &&
-      useHistoryStore.getState().bound_conversation_id !== null
-    ) {
+    if (useHistoryStore.getState().bound_conversation_id !== null) {
       useHistoryStore.getState().set_bound_conversation(null);
     }
     pending_send_ref.current = true;
     useHistoryStore.getState().request_scroll_to_bottom();
     try {
       const succeeded = await useChatStore.getState().sendMessage(content, send_options);
-      // 极快响应时 started 的 state 更新可能晚于 sendMessage resolve：
-      // 只要已经拿到会话 id，就保留待绑定标记交给上面的 effect 完成绑定/切层；
-      // 只有确实没有创建会话时才清理，避免留在原页面。
       if (!useChatStore.getState().conversation_id) {
         pending_send_ref.current = false;
       }
@@ -787,56 +694,44 @@ export function ProactiveChatShell() {
       reasoningEffort: selection.reasoning_effort,
       attachments,
     };
-    const now = Date.now();
-    const bound = location.pathname === "/chat/history"
-      ? useHistoryStore.getState().bound_conversation_id
-      : null;
-    const force_new = useComposeDraftStore.getState().new_session_requested;
 
-    // 1. 历史层已绑定会话：20 分钟窗口内继续该会话；超过窗口才切新话题。
-    if (bound && !force_new) {
-      const loaded = await loadConversationSnapshot(bound);
-      if (!loaded) {
-        pushToast("无法加载当前会话，请稍后重试", "error");
-        return false;
-      }
-      const last_activity =
-        useChatStore.getState().conversation?.lastMessageAt ??
-        useSessionStore
-          .getState()
-          .conversations.find((item) => item.id === bound)?.lastMessageAt;
-      if (
-        last_activity === undefined ||
-        isWithinTopicContinuityWindow(last_activity, now)
-      ) {
-        useHistoryStore.getState().request_scroll_to_bottom();
-        return useChatStore.getState().sendMessage(content, send_options);
-      }
-      // 已超过 20 分钟：落到下面的新建分支。
-    } else if (!bound && !force_new) {
-      // 2. 首页 / 未绑定历史：20 分钟内沿用最近会话；没有可沿用的才新建普通会话。
-      const continuable = await resolveContinuableConversation(now);
-      if (continuable) {
-        const continued = await sendInContinuableConversation(
-          continuable.id,
-          content,
-          send_options,
-        );
-        if (continued !== null) {
-          return continued;
+    // 1. 当前已展示某个会话（当前会话视图 /chat 或历史页已绑定会话）且非显式新建：
+    //    始终发进当前正在看的这个会话，不跨会话、也不因超时换会话。
+    if (!force_new_check()) {
+      const active_target =
+        location.pathname === "/chat/history"
+          ? useHistoryStore.getState().bound_conversation_id
+          : useChatStore.getState().conversation_id;
+      if (active_target) {
+        const chat = useChatStore.getState();
+        if (
+          chat.conversation_id !== active_target ||
+          chat.conversation?.id !== active_target
+        ) {
+          await chat.loadConversation(active_target);
         }
+        useHistoryStore.getState().set_bound_conversation(active_target);
+        useHistoryStore.getState().request_scroll_to_bottom();
+        markConversationTarget(active_target);
+        return useChatStore.getState().sendMessage(content, send_options);
       }
     }
 
-    // 3. 超过防抖窗口、显式新建会话或没有可复用会话：新建非临时会话。
+    // 2. 空白新会话草稿页：显式新建会话，首句发出后留在 /chat 当前会话视图。
     return sendInNewConversation(content, send_options);
+  }
+
+  function force_new_check(): boolean {
+    return useComposeDraftStore.getState().new_session_requested;
   }
 
   function handleQueueSend(
     content: string,
     attachments: ConversationAttachment[],
   ): string | null {
-    const target_id = useHistoryStore.getState().bound_conversation_id;
+    const target_id =
+      useHistoryStore.getState().bound_conversation_id ??
+      useChatStore.getState().conversation_id;
     if (!target_id) {
       return null;
     }
@@ -863,24 +758,22 @@ export function ProactiveChatShell() {
   }
 
   async function handleStop(): Promise<void> {
-    const bound = useHistoryStore.getState().bound_conversation_id;
     const current = useChatStore.getState().conversation_id;
-    if (bound && current !== bound) {
-      await stopGenerationForConversation(bound);
+    const target_id = bound_conversation_id ?? current;
+    if (target_id && target_id !== current) {
+      await stopGenerationForConversation(target_id);
       await useChatStore.getState().syncActiveGenerations();
       return;
     }
     await useChatStore.getState().stopGeneration();
   }
 
-  const is_bound_current = Boolean(
-    bound_conversation_id && chat_conversation_id === bound_conversation_id,
-  );
+  const composer_target_id =
+    is_history || has_home_conversation ? bound_conversation_id ?? chat_conversation_id : null;
   const is_composer_generating = Boolean(
-    is_history &&
-      bound_conversation_id &&
-      ((is_bound_current && chat_is_generating) ||
-        active_generation_ids.includes(bound_conversation_id)),
+    composer_target_id &&
+      ((chat_conversation_id === composer_target_id && chat_is_generating) ||
+        active_generation_ids.includes(composer_target_id)),
   );
 
   const composer_binding: ComposerBindingProps = {
@@ -890,8 +783,7 @@ export function ProactiveChatShell() {
     selection: model_selection,
     on_selection_change: commitSelection,
     on_manage_configs: () => navigate("/settings/model"),
-    // 首页新会话为 null（首条消息创建会话后由目标节点认领）；历史页绑定当前会话。
-    conversation_id: is_history ? bound_conversation_id : null,
+    conversation_id: composer_target_id,
   };
 
   const history_title = history_visible_conversation_id
@@ -915,7 +807,7 @@ export function ProactiveChatShell() {
     : [];
 
   function handleHistoryNewSession(): void {
-    useComposeDraftStore.getState().requestNewSession();
+    requestFreshNewSession();
     exit_history_layer(navigate);
   }
 
@@ -950,7 +842,7 @@ export function ProactiveChatShell() {
       ),
     },
     tabBar: { visible: true, scrim: false },
-  });
+  }, !has_home_conversation);
 
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
@@ -987,7 +879,7 @@ export function ProactiveChatShell() {
             <ChatComposer
               {...composer_binding}
               on_send={handleSend}
-              queue_enabled={Boolean(is_history && bound_conversation_id)}
+              queue_enabled={Boolean(composer_target_id)}
               on_queue_send={handleQueueSend}
             />
           </div>

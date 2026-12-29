@@ -138,7 +138,11 @@ export function ScheduleDetailDialog({
                   {occurrence?.status === "overdue" ? "已逾期" : is_done ? "已完成" : "未完成"}
                 </span>
               ) : null}
-              {record.startAt !== null ? (
+              {occurrence ? (
+                <span className="text-[12.5px] text-muted">
+                  {describeTimeOfSpan(occurrence.startAt, occurrence.endAt)}
+                </span>
+              ) : record.startAt !== null ? (
                 <span className="text-[12.5px] text-muted">
                   {describeTimeOfSpan(record.startAt, record.endAt)}
                 </span>

@@ -189,6 +189,7 @@ mod tests {
             tool_name: "echo".to_string(),
             arguments_json: "{\"text\":\"hi\"}".to_string(),
             summary: None,
+            can_allow_always: true,
         }
     }
 

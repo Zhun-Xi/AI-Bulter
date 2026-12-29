@@ -106,7 +106,8 @@ impl OccurrenceStatus {
 /// 的 `rename_all = "camelCase"` 负责，所以这里只改 variant 取值，不影响 `dateKind` 字段名。
 ///
 /// `alias` 是存量兼容：早期版本错误地按 camelCase 序列化过 `extra_reminder_json`，
-/// 库里可能存着 `everyDay` 这类值，不认就会让整条附加提醒解析失败（store 侧会静默丢弃）。
+/// 库里可能存着 `everyDay` 这类值，别名保证旧数据仍能解析；无法解析的
+/// `repeat_rule_json` / `extra_reminder_json` 会返回明确错误而不是静默丢弃。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TriggerDateKind {

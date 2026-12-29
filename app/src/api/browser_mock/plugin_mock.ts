@@ -1,4 +1,5 @@
 import { generateId } from "@/shared/lib/id";
+import { isMobilePlatform } from "@/shared/lib/platform";
 import type {
   McpPluginInput,
   McpToolInfo,
@@ -15,6 +16,7 @@ import {
   createMockError,
   findBuiltinPluginManifest,
   loadMockDatabase,
+  readOptionalString,
   readString,
   saveMockDatabaseNow,
 } from "./mock_state";
@@ -46,6 +48,18 @@ const BUILTIN_TOOLS: Record<string, McpToolInfo[]> = {
     { name: "show_cards", description: "在对话中展示功能卡片" },
     { name: "send_message_to_user", description: "向用户发送一条主动消息" },
   ],
+  "builtin-time": [
+    {
+      name: "get_current_time",
+      description: "查询当前的本地日期与时间（精确到秒，含星期与时区偏移）",
+    },
+  ],
+  "builtin-tool_search": [
+    {
+      name: "tool_search",
+      description: "检索按需工具并加载其完整参数定义",
+    },
+  ],
 };
 
 export function toPluginView(record: MockPluginRecord): PluginView {
@@ -64,11 +78,7 @@ export function toPluginView(record: MockPluginRecord): PluginView {
   const data_providers = record.enabled ? [...(manifest?.dataProviders ?? [])] : [];
   const builtin_provider = manifest?.builtinProvider ?? null;
   const mcp_transport: McpTransport | null =
-    record.source === "mcp"
-      ? record.mcpTransport
-      : builtin_provider
-        ? { kind: "builtin", provider: builtin_provider }
-        : null;
+    record.source === "mcp" ? record.mcpTransport : null;
   return {
     id: record.id,
     name: manifest ? manifest.name : record.name,
@@ -151,14 +161,22 @@ function validateExternalTransport(transport: McpTransport | null | undefined): 
     throw createMockError("invalidInput", "缺少传输配置");
   }
   if (transport.kind === "stdio") {
+    if (isMobilePlatform()) {
+      throw createMockError(
+        "invalidInput",
+        "移动端不支持 stdio 本地 MCP（无法启动通用子进程），请改用 HTTP MCP 服务器",
+      );
+    }
     if (!transport.command.trim()) {
       throw createMockError("invalidInput", "stdio 传输的启动命令不能为空");
     }
+    const cwd = transport.cwd?.trim() || null;
     return {
       kind: "stdio",
       command: transport.command.trim(),
       args: Array.isArray(transport.args) ? transport.args : [],
       env: Array.isArray(transport.env) ? transport.env : [],
+      cwd,
     };
   }
   if (transport.kind === "http") {
@@ -231,8 +249,9 @@ export function saveMcpPlugin(input: McpPluginInput): PluginView {
       ? existing.serverName
       : deriveServerName(name, id, database.plugins, undefined),
     toolLoading: input.toolLoading ?? existing?.toolLoading ?? "eager",
-    toolTimeoutMs: input.toolTimeoutMs ?? existing?.toolTimeoutMs ?? null,
-    startupTimeoutMs: input.startupTimeoutMs ?? existing?.startupTimeoutMs ?? null,
+    // 与后端 save_mcp_plugin 一致：超时按全量快照保存，null 表示清空恢复默认。
+    toolTimeoutMs: input.toolTimeoutMs ?? null,
+    startupTimeoutMs: input.startupTimeoutMs ?? null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -259,17 +278,32 @@ export function deleteScriptPlugin(script_id: string): void {
   saveMockDatabaseNow();
 }
 
-function importScriptPlugin(source_path: string): PluginView {
+function importScriptPlugin(source_path: string, display_name?: string): PluginView {
   if (!source_path.trim()) {
     throw createMockError("invalidInput", "缺少脚本文件路径");
   }
   const database = loadMockDatabase();
-  const file_name = source_path.split(/[\\/]/).pop() || "script.js";
-  const name = file_name.replace(/\.js$/i, "");
-  if (database.plugins.some((item) => item.name.trim() === name)) {
-    throw createMockError("invalidInput", `插件名称「${name}」已存在`);
+  const raw_name = (display_name ?? "").trim() || (source_path.split(/[\\/]/).pop() || "script.js");
+  if (!raw_name.toLowerCase().endsWith(".js")) {
+    throw createMockError("invalidInput", "请选择 .js 脚本文件");
   }
+  const name = raw_name.slice(0, -3);
+  const existing_scripts = database.plugins
+    .filter((item) => item.source === "script" && item.name.trim() === name)
+    .sort((left, right) => left.createdAt - right.createdAt);
   const now = Date.now();
+
+  if (existing_scripts.length > 0) {
+    const [primary, ...duplicates] = existing_scripts;
+    const updated: MockPluginRecord = { ...primary, name, updatedAt: now };
+    const dup_ids = new Set(duplicates.map((item) => item.id));
+    database.plugins = database.plugins
+      .filter((item) => !dup_ids.has(item.id))
+      .map((item) => (item.id === primary.id ? updated : item));
+    saveMockDatabaseNow();
+    return toPluginView(updated);
+  }
+
   const id = `script-${generateId()}`;
   const record: MockPluginRecord = {
     id,
@@ -330,6 +364,36 @@ export function setPluginEnabled(plugin_id: string, enabled: boolean): PluginVie
   return toPluginView(updated);
 }
 
+export function updateToolsetLoading(
+  plugin_id: string,
+  tool_loading: unknown,
+): PluginView {
+  if (tool_loading !== "eager" && tool_loading !== "on-demand") {
+    throw createMockError("invalidInput", "工具加载策略必须为 eager 或 on-demand");
+  }
+  const database = loadMockDatabase();
+  const plugin = database.plugins.find((item) => item.id === plugin_id);
+  if (!plugin) {
+    throw createMockError("notFound", `插件 ${plugin_id} 不存在`);
+  }
+  if ((plugin.source !== "mcp" && plugin.source !== "script") || plugin.isSystem) {
+    throw createMockError(
+      "invalidInput",
+      "仅外部 MCP 或脚本工具集支持修改加载策略",
+    );
+  }
+  const updated: MockPluginRecord = {
+    ...plugin,
+    toolLoading: tool_loading,
+    updatedAt: Date.now(),
+  };
+  database.plugins = database.plugins.map((item) =>
+    item.id === plugin_id ? updated : item,
+  );
+  saveMockDatabaseNow();
+  return toPluginView(updated);
+}
+
 export async function testPlugin(plugin_id: string): Promise<PluginTestResult> {
   const plugin = findPluginRecord(plugin_id);
   const started_at = Date.now();
@@ -374,8 +438,14 @@ export const plugin_command_handlers: Record<string, MockHandler> = {
     deletePlugin(readString(args, "pluginId"));
     return undefined;
   },
+  update_toolset_loading: (args) =>
+    updateToolsetLoading(readString(args, "pluginId"), args.toolLoading),
   test_plugin: (args) => testPlugin(readString(args, "pluginId")),
-  import_script_plugin: (args) => importScriptPlugin(readString(args, "sourcePath")),
+  import_script_plugin: (args) =>
+    importScriptPlugin(
+      readString(args, "sourcePath"),
+      readOptionalString(args, "displayName"),
+    ),
   delete_script_plugin: (args) => {
     deleteScriptPlugin(readString(args, "scriptId"));
     return undefined;

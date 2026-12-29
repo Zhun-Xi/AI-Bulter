@@ -1,7 +1,8 @@
-//! 插件契约：清单、内部工具、数据提供者、主动服务贡献与对外 DTO。
+//! 插件契约：清单、数据提供者、主动服务贡献与对外 DTO。
 //!
-//! 插件是能力打包单元；外部 MCP 插件（`source=mcp`）只贡献工具，
-//! 应用内可信内置插件可额外贡献数据提供者与主动服务注册。
+//! 插件是能力打包单元；外部 MCP / 脚本插件贡献工具，工具定义与执行统一由
+//! `tools::builtin` / `tools::dispatch` 负责。应用内可信内置插件在此契约中只贡献
+//! 元信息、数据提供者与主动服务注册。
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -9,8 +10,6 @@ use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::mcp::config::{McpToolInfo, McpTransport, ToolLoading};
-use crate::memory::models::MemoryTurnContext;
-use crate::store::models::MessageBlock;
 
 // ---------------------------------------------------------------------------
 // 插件来源与清单
@@ -51,78 +50,8 @@ pub struct PluginManifest {
     pub description: String,
     pub version: String,
     pub source: PluginSource,
-    /// 内置 MCP 提供者（echo/memory/schedule）；纯内部工具插件为 None。
+    /// 内置能力标识（echo/memory/schedule）；仅用于展示，不代表 MCP 服务器。
     pub builtin_provider: Option<String>,
-}
-
-// ---------------------------------------------------------------------------
-// 工具贡献
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InternalToolSpec {
-    /// 原始工具名，如 `send_message_to_user`。
-    pub tool_name: String,
-    pub description: String,
-    pub parameters: Value,
-}
-
-impl From<McpToolInfo> for InternalToolSpec {
-    fn from(info: McpToolInfo) -> Self {
-        Self {
-            tool_name: info.name,
-            description: info.description,
-            parameters: info.parameters,
-        }
-    }
-}
-
-impl InternalToolSpec {
-    pub fn to_mcp_tool_info(&self) -> McpToolInfo {
-        McpToolInfo {
-            name: self.tool_name.clone(),
-            description: self.description.clone(),
-            parameters: self.parameters.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InternalToolOutput {
-    /// 回填给模型的文本。
-    pub content: String,
-    /// 可选：产生的消息块（如内置交互工具的卡片/正文气泡）。
-    #[serde(default)]
-    pub blocks: Vec<MessageBlock>,
-}
-
-impl InternalToolOutput {
-    pub fn text(content: impl Into<String>) -> Self {
-        Self {
-            content: content.into(),
-            blocks: Vec::new(),
-        }
-    }
-}
-
-/// 统一工具执行结果：内部工具可携带消息块，外部 MCP 只返回文本。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolExecution {
-    pub content: String,
-    #[serde(default)]
-    pub blocks: Vec<MessageBlock>,
-}
-
-impl From<InternalToolOutput> for ToolExecution {
-    fn from(output: InternalToolOutput) -> Self {
-        Self {
-            content: output.content,
-            blocks: output.blocks,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -282,11 +211,10 @@ pub struct ProactiveServiceRegistration {
 // 插件调用上下文与内置插件 trait
 // ---------------------------------------------------------------------------
 
-/// 内部工具/数据提供者执行上下文：包装应用状态与可选会话上下文。
+/// 数据提供者执行上下文：包装应用状态与统一时间种子。
 /// 插件契约不依赖 `agent` 模块，避免依赖成环。
 pub struct PluginInvokeContext<'a> {
     pub state: &'a crate::AppState,
-    pub memory_context: Option<&'a MemoryTurnContext>,
     /// 统一时间种子：内置数据提供者（如 `schedule.*`）据此计算本地日界与事件窗口，
     /// 生产默认当前时刻，测试/主动服务求值可注入固定 `now_ms`。
     pub now_ms: i64,
@@ -296,18 +224,6 @@ impl<'a> PluginInvokeContext<'a> {
     pub fn new(state: &'a crate::AppState) -> Self {
         Self {
             state,
-            memory_context: None,
-            now_ms: crate::session::now_millis(),
-        }
-    }
-
-    pub fn with_memory_context(
-        state: &'a crate::AppState,
-        memory_context: &'a MemoryTurnContext,
-    ) -> Self {
-        Self {
-            state,
-            memory_context: Some(memory_context),
             now_ms: crate::session::now_millis(),
         }
     }
@@ -316,37 +232,14 @@ impl<'a> PluginInvokeContext<'a> {
         self.now_ms = now_ms;
         self
     }
-
-    pub fn require_memory_context(&self) -> AppResult<&MemoryTurnContext> {
-        self.memory_context
-            .ok_or_else(|| AppError::InvalidInput("该内置工具需要会话上下文".into()))
-    }
 }
 
-/// 应用内可信插件契约。方法语义见落地方案 §3.3；数据/主动服务方法默认不支持，
-/// 供 WP-B1 在 `builtin-schedule` 中实现扩展。
+/// 应用内可信插件契约。工具定义与执行统一由 `tools::builtin` / `tools::dispatch` 负责，
+/// 本契约只声明数据提供者与主动服务注册。
 pub trait BuiltinPlugin: Send + Sync {
     fn manifest(&self) -> PluginManifest;
 
-    /// 是否作为内置 MCP 服务器出现在插件/工具目录中；有则返回 provider 名。
-    fn mcp_provider(&self) -> Option<&'static str> {
-        None
-    }
-
-    fn internal_tools(&self) -> Vec<InternalToolSpec> {
-        Vec::new()
-    }
-
-    /// 执行本插件内部工具（不建立 MCP 连接）。
-    fn call_internal_tool<'a>(
-        &'a self,
-        ctx: &'a PluginInvokeContext<'a>,
-        tool_name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, AppResult<InternalToolOutput>>;
-
     /// 声明的数据提供者 key 列表（如 `schedule.occurrences` / `schedule.next`）。
-    /// WP-B1 在内置日程插件上返回实际 provider。
     fn data_providers(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -371,7 +264,7 @@ pub trait BuiltinPlugin: Send + Sync {
         Vec::new()
     }
 
-    /// 内部工具是否随插件启停；系统插件需常开。
+    /// 是否为不可禁用/删除的系统插件。
     fn is_system(&self) -> bool {
         false
     }
@@ -379,11 +272,6 @@ pub trait BuiltinPlugin: Send + Sync {
     /// 首次出现在空库时的默认启用状态（保留旧迁移内置条目默认值）。
     fn default_enabled(&self) -> bool {
         true
-    }
-
-    /// 该内部工具是否始终自动放行（不触发审批流程，例如界面交互工具）。
-    fn auto_approve_internal_tools(&self, _tool_name: &str) -> bool {
-        false
     }
 }
 
@@ -396,7 +284,6 @@ pub trait BuiltinPlugin: Send + Sync {
 pub enum PluginCapabilityTag {
     McpServer,
     Tools,
-    InternalTools,
     DataProviders,
     ProactiveServices,
 }
@@ -437,8 +324,10 @@ pub struct McpPluginInput {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub tool_loading: Option<ToolLoading>,
+    /// 工具调用超时（毫秒）；编辑时 `None` 表示清空并恢复默认，不做部分合并。
     #[serde(default)]
     pub tool_timeout_ms: Option<i64>,
+    /// 启动握手超时（毫秒）；编辑时 `None` 表示清空并恢复默认。
     #[serde(default)]
     pub startup_timeout_ms: Option<i64>,
 }
@@ -473,8 +362,8 @@ mod tests {
             json!("mcpServer")
         );
         assert_eq!(
-            serde_json::to_value(PluginCapabilityTag::InternalTools).unwrap(),
-            json!("internalTools")
+            serde_json::to_value(PluginCapabilityTag::Tools).unwrap(),
+            json!("tools")
         );
     }
 
@@ -628,7 +517,7 @@ mod tests {
             source: PluginSource::Builtin,
             enabled: true,
             is_system: true,
-            capabilities: vec![PluginCapabilityTag::InternalTools],
+            capabilities: vec![PluginCapabilityTag::Tools],
             builtin_provider: None,
             mcp_transport: None,
             tool_count: 2,
@@ -648,6 +537,6 @@ mod tests {
         assert_eq!(value["toolCount"], 2);
         assert_eq!(value["proactiveServiceCount"], 0);
         assert_eq!(value["dataProviders"], json!([]));
-        assert_eq!(value["capabilities"], json!(["internalTools"]));
+        assert_eq!(value["capabilities"], json!(["tools"]));
     }
 }

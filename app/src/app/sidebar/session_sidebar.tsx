@@ -13,8 +13,8 @@ import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { useComposeDraftStore } from "@/stores/compose_draft_store";
-import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
+import { requestFreshNewSession } from "@/features/home/chat_target_store";
 import { Button, IconButton } from "@/ui/primitives/button";
 import { Collapse } from "@/ui/primitives/collapse";
 import { TextInput } from "@/ui/primitives/input";
@@ -129,8 +129,7 @@ function SessionSidebarImpl({
   function handleNewSession(): void {
     resetDraftMode();
     clearDraft();
-    useChatStore.getState().clear();
-    useComposeDraftStore.getState().requestNewSession();
+    requestFreshNewSession();
     on_navigate?.();
     navigate("/chat");
   }

@@ -122,11 +122,37 @@ impl ScheduleRow {
         let repeat_rule: Option<RepeatRule> = self
             .repeat_rule_json
             .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok());
+            .map(|raw| {
+                serde_json::from_str(raw).map_err(|err| {
+                    tracing::error!(
+                        schedule_id = %self.id,
+                        error = %err,
+                        "解析日程重复规则失败"
+                    );
+                    AppError::Internal(format!(
+                        "日程 {} 的重复规则数据损坏，无法解析: {err}",
+                        self.id
+                    ))
+                })
+            })
+            .transpose()?;
         let extra_reminder: Option<ExtraReminder> = self
             .extra_reminder_json
             .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok());
+            .map(|raw| {
+                serde_json::from_str(raw).map_err(|err| {
+                    tracing::error!(
+                        schedule_id = %self.id,
+                        error = %err,
+                        "解析日程附加提醒失败"
+                    );
+                    AppError::Internal(format!(
+                        "日程 {} 的附加提醒数据损坏，无法解析: {err}",
+                        self.id
+                    ))
+                })
+            })
+            .transpose()?;
 
         Ok(ScheduleRecord {
             id: self.id,
@@ -348,5 +374,48 @@ mod tests {
         assert_eq!(like_pattern("周会"), Some("%周会%".to_string()));
         assert_eq!(like_pattern("50%"), Some("%50\\%%".to_string()));
         assert_eq!(like_pattern("a_b"), Some("%a\\_b%".to_string()));
+    }
+
+    fn sample_row(repeat_rule_json: Option<&str>, extra_reminder_json: Option<&str>) -> ScheduleRow {
+        ScheduleRow {
+            id: "sched-broken".to_string(),
+            kind: "todo".to_string(),
+            title: "损坏数据".to_string(),
+            detail: String::new(),
+            start_at: Some(0),
+            end_at: Some(60_000),
+            trigger_kind: None,
+            trigger_value: None,
+            trigger_time: None,
+            repeat_rule_json: repeat_rule_json.map(str::to_string),
+            reminder_methods_json: "[]".to_string(),
+            status: "open".to_string(),
+            subtasks_json: "[]".to_string(),
+            occurrence_overrides_json: "{}".to_string(),
+            extra_reminder_json: extra_reminder_json.map(str::to_string),
+            attachments_json: "[]".to_string(),
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn corrupted_repeat_rule_json_returns_error_with_schedule_id() {
+        let err = sample_row(Some("{not json"), None)
+            .into_record()
+            .expect_err("损坏的重复规则不应静默降级为单次");
+        let message = err.to_string();
+        assert!(message.contains("sched-broken"), "{message}");
+        assert!(message.contains("重复规则"), "{message}");
+    }
+
+    #[test]
+    fn corrupted_extra_reminder_json_returns_error_with_schedule_id() {
+        let err = sample_row(None, Some("{\"trigger\":123}"))
+            .into_record()
+            .expect_err("损坏的附加提醒不应静默丢弃");
+        let message = err.to_string();
+        assert!(message.contains("sched-broken"), "{message}");
+        assert!(message.contains("附加提醒"), "{message}");
     }
 }

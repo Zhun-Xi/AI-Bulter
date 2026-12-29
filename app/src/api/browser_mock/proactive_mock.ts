@@ -19,7 +19,7 @@ import {
   saveMockDatabaseNow,
 } from "./mock_state";
 import type { MockArgs, MockHandler } from "./mock_state";
-import { expandMockScheduleOccurrences } from "./schedule_mock";
+import { expandMockScheduleOccurrences, expandMockScheduleRecord } from "./schedule_mock";
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -287,36 +287,47 @@ function resolveScheduleOverdue(
       ? Math.trunc(params.limit)
       : 5;
   const limit = Math.min(20, Math.max(1, raw_limit));
-  const records = loadMockDatabase()
-    .schedules.filter(
-      (record) =>
-        record.kind === "todo" &&
-        record.repeatRule === null &&
-        record.status === "open" &&
-        record.endAt !== null &&
-        record.endAt < now,
-    )
-    .sort((left, right) => {
-      const diff = (right.endAt as number) - (left.endAt as number);
-      return diff !== 0 ? diff : right.id.localeCompare(left.id);
-    });
-  const items: ProactiveScheduleItem[] = records.slice(0, limit).map((record) => {
-    const start_at = record.startAt ?? record.createdAt;
-    return {
-      occurrenceId: `${record.id}:${start_at}`,
-      scheduleId: record.id,
-      kind: "todo",
-      title: record.title,
-      detail: record.detail,
-      startAt: start_at,
-      endAt: record.endAt,
-      status: "overdue",
-      subtasksTotal: record.subtasks.length,
-      subtasksDone: record.subtasks.filter((subtask) => subtask.done).length,
-      isRecurring: false,
-    };
+  const max_range_span_ms = 366 * DAY_MS;
+  const past_start = now - max_range_span_ms;
+  const overdue: { occurrence: ReturnType<typeof expandMockScheduleRecord>[number]; detail: string }[] =
+    [];
+  for (const record of loadMockDatabase().schedules) {
+    if (record.kind !== "todo") {
+      continue;
+    }
+    const occurrences =
+      record.repeatRule === null
+        ? (() => {
+            // 一次性待办不限制时间跨度：直接以截止时刻为窗口起点展开。
+            const end_at = record.endAt ?? now;
+            return expandMockScheduleRecord(record, end_at, Math.max(now, end_at), now);
+          })()
+        : // 周期待办按实例逐一判定逾期（最多回看一年）。
+          expandMockScheduleRecord(record, past_start, now, now);
+    for (const occurrence of occurrences) {
+      if (occurrence.status === "overdue") {
+        overdue.push({ occurrence, detail: record.detail });
+      }
+    }
+  }
+  // 最近逾期在前，更早的通过「还有 N 项」提示。
+  overdue.sort((left, right) => {
+    const end_diff =
+      (right.occurrence.endAt ?? Number.MIN_SAFE_INTEGER) -
+      (left.occurrence.endAt ?? Number.MIN_SAFE_INTEGER);
+    if (end_diff !== 0) {
+      return end_diff;
+    }
+    const start_diff = right.occurrence.startAt - left.occurrence.startAt;
+    if (start_diff !== 0) {
+      return start_diff;
+    }
+    return right.occurrence.occurrenceId.localeCompare(left.occurrence.occurrenceId);
   });
-  return { now, total: records.length, items };
+  const items: ProactiveScheduleItem[] = overdue
+    .slice(0, limit)
+    .map(({ occurrence, detail }) => toProactiveItem(occurrence, detail));
+  return { now, total: overdue.length, items };
 }
 
 function resolveScheduleNext(now: number): ScheduleNextResult {

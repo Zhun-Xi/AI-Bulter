@@ -46,16 +46,16 @@ pub type BuiltinExecuteFn = for<'a, 'b, 'c> fn(
 /// provider 的开关形态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToggleMode {
-    /// 产品形态本身，恒在，不进 `mcp_servers` 表（UI、工具检索）。
+    /// 产品形态本身，恒在，系统插件不可关闭（UI、时间、工具检索）。
     AlwaysOn,
-    /// 在 `mcp_servers` 表里有预置条目，由用户开关（记忆、日程、echo）。
+    /// 在 `plugins` 表里有预置条目，由用户开关（记忆、日程、echo）。
     Toggleable,
 }
 
 /// 一条内置能力的完整登记：元信息 + 三个统一入口。
 pub struct BuiltinCapability {
     pub provider: BuiltinProvider,
-    /// `transport_json` 里的 `provider` 取值；也是该内置能力唯一的字符串名字。
+    /// 内置能力的稳定字符串标识（`plugins` 行 id 与能力登记共用）。
     pub provider_str: &'static str,
     pub toggle_mode: ToggleMode,
     pub tool_definitions: fn() -> Vec<ToolDefinition>,

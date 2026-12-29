@@ -28,6 +28,9 @@ export interface ProactiveLayerState {
   model_selection: ChatModelSelection;
   /** 下一次层切换的初速度/初始位移上下文（消费后立即清空）。 */
   transition_request: ProactiveLayerTransitionRequest | null;
+  /** 下一次进入历史是否为从当前会话视图向上推触发（用于连续同轴切层动画）。 */
+  transition_push_up: boolean;
+  set_transition_push_up: (push_up: boolean) => void;
   set_transition_request: (request: ProactiveLayerTransitionRequest | null) => void;
   set_home_armed: (armed: boolean) => void;
   report_history_top: (
@@ -44,6 +47,12 @@ export const useProactiveLayerStore = create<ProactiveLayerState>()((set, get) =
   history_visible_fallback_title: null,
   model_selection: EMPTY_MODEL_SELECTION,
   transition_request: null,
+  transition_push_up: false,
+  set_transition_push_up: (push_up) => {
+    if (get().transition_push_up !== push_up) {
+      set({ transition_push_up: push_up });
+    }
+  },
   set_transition_request: (request) => set({ transition_request: request }),
   set_home_armed: (armed) => {
     if (get().home_armed !== armed) {
@@ -83,5 +92,6 @@ export const useProactiveLayerStore = create<ProactiveLayerState>()((set, get) =
       history_visible_fallback_title: null,
       model_selection: EMPTY_MODEL_SELECTION,
       transition_request: null,
+      transition_push_up: false,
     }),
 }));

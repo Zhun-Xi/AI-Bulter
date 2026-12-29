@@ -1,7 +1,7 @@
 import { Navigate, type RouteObject } from "react-router-dom";
 import { ChatPage } from "@/features/chat/chat_page";
 import { ProactiveChatShell } from "@/features/home/proactive_chat_shell";
-import { ProactiveHomeView } from "@/features/home/proactive_home_view";
+import { HomeLayerView } from "@/features/home/home_layer_view";
 import { HistoryPage } from "@/features/history/history_page";
 import { MemoryPage } from "@/features/memory/memory_page";
 import { SchedulePage } from "@/features/schedule/schedule_page";
@@ -29,7 +29,7 @@ export const MAIN_ROUTE_OBJECTS: RouteObject[] = [
     path: "/chat",
     element: <ProactiveChatShell />,
     children: [
-      { index: true, element: <ProactiveHomeView /> },
+      { index: true, element: <HomeLayerView /> },
       { path: "history", element: <HistoryPage /> },
     ],
   },

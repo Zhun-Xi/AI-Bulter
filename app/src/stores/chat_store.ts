@@ -291,6 +291,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       approvalSummary: pending.summary ?? null,
       approvalRequestedAt: Date.now(),
       approvalResolvedAt: null,
+      canAllowAlways: pending.canAllowAlways,
       startedAt: Date.now(),
       finishedAt: null,
     };
@@ -767,6 +768,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             // 摘要随卡片一起保存，历史回放不再退化成裸 id。
             approvalSummary: event.summary ?? null,
             approvalRequestedAt: Date.now(),
+            canAllowAlways: event.canAllowAlways,
           });
         }
         const request_id = get().request_id;
@@ -781,6 +783,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
               toolName: event.toolName,
               argumentsJson: event.argumentsJson,
               summary: event.summary ?? null,
+              canAllowAlways: event.canAllowAlways,
             },
           });
         }

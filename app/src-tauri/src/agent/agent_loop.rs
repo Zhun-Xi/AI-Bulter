@@ -1534,6 +1534,7 @@ async fn run_tool_stage(
             item: summary_item.clone(),
         });
 
+        let can_allow_always = crate::tools::approval::can_persist_allow(approval_spec);
         let mut view = ToolCallView {
             id: call.id.clone(),
             server_id: server_id.clone(),
@@ -1550,6 +1551,7 @@ async fn run_tool_stage(
             // 强制逐次审批的声明随轨迹持久化：前端据此隐藏「始终允许」，
             // 不再靠 serverId 猜是哪个工具。
             always_ask: approval_spec.always_ask,
+            can_allow_always,
             started_at,
             finished_at: None,
         };
@@ -1561,16 +1563,21 @@ async fn run_tool_stage(
             crate::tools::approval::ApprovalOutcome::Deny => ToolApprovalDecision::Deny,
             crate::tools::approval::ApprovalOutcome::Ask => {
                 view.status = ToolCallStatus::AwaitingApproval;
-                let summary = state
-                    .memory
-                    .approval_summary(&state.db, &tool_name, &stripped_arguments)
-                    .or_else(|| {
-                        schedule::service::approval_summary(
-                            &state.db,
-                            &tool_name,
-                            &stripped_arguments,
-                        )
-                    });
+                // 只有内置记忆/日程工具才能查询本地业务库生成审批摘要：
+                // 外部 MCP / 脚本同名工具不得跨来源串台读取本地记录。
+                let summary = match server_id.as_str() {
+                    "builtin-memory" => {
+                        state
+                            .memory
+                            .approval_summary(&state.db, &tool_name, &stripped_arguments)
+                    }
+                    "builtin-schedule" => schedule::service::approval_summary(
+                        &state.db,
+                        &tool_name,
+                        &stripped_arguments,
+                    ),
+                    _ => None,
+                };
                 // 摘要写进工具轨迹并随节点持久化：历史回放时仍能显示删了什么。
                 view.approval_summary = summary.clone();
                 view.approval_requested_at = Some(now_millis());
@@ -1581,6 +1588,7 @@ async fn run_tool_stage(
                     tool_name: tool_name.clone(),
                     arguments_json: call.arguments.clone(),
                     summary: summary.clone(),
+                    can_allow_always,
                 });
                 let decision = state
                     .approvals
@@ -1593,6 +1601,7 @@ async fn run_tool_stage(
                             tool_name: tool_name.clone(),
                             arguments_json: call.arguments.clone(),
                             summary,
+                            can_allow_always,
                         },
                         call.name.clone(),
                         approval_spec,
@@ -3406,6 +3415,7 @@ mod tests {
             .find(|event| event["type"] == "toolApprovalRequired")
             .expect("应有审批事件");
         assert_eq!(approval["summary"], "删除记忆：用户不吃香菜");
+        assert_eq!(approval["canAllowAlways"], false);
         assert_eq!(outcome.status, NodeStatus::Complete);
         assert_eq!(outcome.content, "已取消删除");
         assert_eq!(outcome.tool_calls.len(), 1);
@@ -3415,6 +3425,77 @@ mod tests {
             state.memory.get(&state.db, &memory_id).is_ok(),
             "拒绝后记忆必须保留"
         );
+    }
+
+    #[tokio::test]
+    async fn external_same_named_tool_does_not_leak_builtin_approval_summary() {
+        let (state, _temp) = test_state_with_fake_memory();
+        let memory_id = create_test_memory(&state, "外部工具不应读到这条记忆").await;
+        let (conversation_id, _node) = conversation_with_streaming_node(&state);
+
+        let mut external_def = ToolDefinition::new(
+            "mcp-uuid-external".to_string(),
+            "delete_memory",
+            "",
+            json!({ "type": "object" }),
+            ToolOrigin::Mcp,
+        )
+        .with_approval(crate::tools::ToolApprovalSpec::ASK);
+        external_def.model_name = "mcp__external__delete_memory".to_string();
+
+        let arguments = format!("{{\"id\":\"{memory_id}\"}}");
+        let external_step = ScriptStep::Events(vec![
+            Ok(ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some("call_ext_del".to_string()),
+                name: Some("mcp__external__delete_memory".to_string()),
+                arguments_fragment: Some(arguments.clone()),
+            }),
+            Ok(ProviderEvent::Completed {
+                finish_reason: Some("tool_calls".to_string()),
+            }),
+        ]);
+        let provider = FakeProvider::new(vec![external_step, text_round("已处理外部工具")]);
+        let mut registry = ToolRegistry::new(vec![external_def]);
+        let sink = RecordingSink::default();
+        let model = test_agent_model();
+        let cancel = CancellationToken::new();
+
+        let (outcome, _) = tokio::join!(
+            drive_agent(
+                &state,
+                &provider,
+                &conversation_id,
+                "req-external",
+                &model,
+                &cancel,
+                &sink,
+                &mut registry,
+            ),
+            resolve_pending(
+                &state,
+                &conversation_id,
+                ToolApprovalDecision::Deny,
+                1,
+                false,
+            ),
+        );
+
+        assert_eq!(sink.count("toolApprovalRequired"), 1);
+        let approval = sink
+            .json_events()
+            .into_iter()
+            .find(|event| event["type"] == "toolApprovalRequired")
+            .expect("应有审批事件");
+        assert_eq!(
+            approval["summary"],
+            serde_json::Value::Null,
+            "外部同名工具不得查询本地记忆生成删除摘要"
+        );
+        assert_eq!(approval["canAllowAlways"], true);
+        assert_eq!(outcome.tool_calls.len(), 1);
+        assert_eq!(outcome.tool_calls[0].server_id, "mcp-uuid-external");
+        assert_eq!(outcome.tool_calls[0].approval_summary, None);
     }
 
     #[test]

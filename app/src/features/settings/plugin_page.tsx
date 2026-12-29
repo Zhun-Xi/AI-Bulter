@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
-import { Code2, Info, Loader2, Pencil, Plug, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Info,
+  Loader2,
+  Pencil,
+  Plug,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import type {
   McpKeyValue,
   McpPluginInput,
   McpToolInfo,
+  McpToolLoading,
   McpTransport,
   PluginCapabilityTag,
   PluginTestResult,
@@ -12,14 +23,15 @@ import type {
 } from "@/types/domain";
 import {
   deletePlugin,
+  importScriptPlugin,
   listPlugins,
   saveMcpPlugin,
   setPluginEnabled,
   testPlugin,
+  updateToolsetLoading,
 } from "@/api/plugin_api";
 import { listProactiveServices } from "@/api/proactive_api";
 import { pick_file_paths } from "@/api/document_api";
-import { importScriptPlugin } from "@/api/plugin_api";
 import { isMobilePlatform } from "@/shared/lib/platform";
 import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
@@ -27,6 +39,7 @@ import { useAppStore } from "@/stores/app_store";
 import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { Field, TextArea, TextInput } from "@/ui/primitives/input";
+import { SelectDropdown } from "@/ui/primitives/select";
 import { Switch } from "@/ui/primitives/switch";
 import { Alert } from "@/ui/primitives/alert";
 import {
@@ -43,11 +56,62 @@ const BUILTIN_ORDER = ["builtin-schedule", "builtin-memory", "builtin-echo", "bu
 
 const CAPABILITY_LABEL: Record<PluginCapabilityTag, string> = {
   mcpServer: "MCP 服务",
-  tools: "MCP 工具",
-  internalTools: "内部工具",
-  dataProviders: "日程数据",
+  tools: "工具",
+  dataProviders: "数据提供者",
   proactiveServices: "主动服务",
 };
+
+const TOOL_LOADING_OPTIONS = [
+  { value: "eager", label: "直接加载（eager）" },
+  { value: "on-demand", label: "按需加载（on-demand）" },
+];
+
+const PLUGIN_COLLAPSE_STORAGE_KEY = "ai-bulter:plugin-collapse:v1";
+
+interface PluginCollapseState {
+  collapsedTypes: string[];
+  collapsedCards: Record<string, boolean>;
+}
+
+function read_plugin_collapse_state(): PluginCollapseState {
+  const fallback: PluginCollapseState = { collapsedTypes: [], collapsedCards: {} };
+  try {
+    const raw = window.localStorage.getItem(PLUGIN_COLLAPSE_STORAGE_KEY);
+    if (!raw) {
+      return fallback;
+    }
+    const parsed = JSON.parse(raw) as Partial<PluginCollapseState>;
+    const cards: Record<string, boolean> = {};
+    if (parsed.collapsedCards && typeof parsed.collapsedCards === "object") {
+      for (const [key, value] of Object.entries(parsed.collapsedCards)) {
+        cards[key] = Boolean(value);
+      }
+    }
+    return {
+      collapsedTypes: Array.isArray(parsed.collapsedTypes)
+        ? parsed.collapsedTypes.filter((item): item is string => typeof item === "string")
+        : [],
+      collapsedCards: cards,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function describeSystemPlugin(plugin: PluginView): string {
+  if (plugin.id === "builtin-time") {
+    return "聊天流程常开的本地时间查询工具，不可禁用或删除。";
+  }
+  if (plugin.id === "builtin-tool_search") {
+    return "当存在按需加载的工具集时提供给模型检索工具参数；没有按需工具时模型侧自动隐藏。";
+  }
+  if (plugin.id === "builtin-ui") {
+    return "聊天流程必需的交互工具插件，不可禁用或删除。";
+  }
+  return plugin.isSystem
+    ? "系统内置工具插件，始终启用，不可禁用或删除。"
+    : "内置插件的名称与传输配置只读；启停后下一轮工具目录立即生效。";
+}
 
 function describeTransport(plugin: PluginView): string {
   if (plugin.source === "script") {
@@ -57,19 +121,15 @@ function describeTransport(plugin: PluginView): string {
     if (plugin.builtinProvider) {
       return `内置提供者 ${plugin.builtinProvider} · 进程内执行，不建立外部连接`;
     }
-    return "内部工具 · 进程内执行（系统插件，始终启用）";
+    return "内置工具 · 进程内执行（系统插件，始终启用）";
   }
   const transport = plugin.mcpTransport;
   if (!transport) {
     return "未配置传输方式";
   }
-  if (transport.kind === "stdio") {
-    return [transport.command, ...transport.args].join(" ").trim();
-  }
-  if (transport.kind === "http") {
-    return transport.url;
-  }
-  return "进程内执行，不建立外部连接";
+  return transport.kind === "stdio"
+    ? [transport.command, ...transport.args].join(" ").trim()
+    : transport.url;
 }
 
 function sortPlugins(plugins: PluginView[]): PluginView[] {
@@ -103,6 +163,16 @@ export function PluginPage() {
   const [is_form_open, setFormOpen] = useState(false);
   const [deleting, setDeleting] = useState<PluginView | null>(null);
   const [is_deleting, setIsDeleting] = useState(false);
+  const [loading_updating_id, setLoadingUpdatingId] = useState<string | null>(null);
+  const [collapse_state, setCollapseState] = useState<PluginCollapseState>(read_plugin_collapse_state);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PLUGIN_COLLAPSE_STORAGE_KEY, JSON.stringify(collapse_state));
+    } catch {
+      // 本地存储不可用时保留当前内存状态即可。
+    }
+  }, [collapse_state]);
 
   const refresh = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -114,6 +184,20 @@ export function PluginPage() {
       ]);
       setPlugins(sortPlugins(next_plugins));
       setServices(next_services);
+      // 顺手清掉已删除工具集残留的折叠记录。
+      const valid_ids = new Set(next_plugins.map((item) => item.id));
+      setCollapseState((prev) => {
+        const pruned: Record<string, boolean> = {};
+        let changed = false;
+        for (const [key, value] of Object.entries(prev.collapsedCards)) {
+          if (valid_ids.has(key)) {
+            pruned[key] = value;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? { ...prev, collapsedCards: pruned } : prev;
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "加载插件失败");
     } finally {
@@ -124,6 +208,25 @@ export function PluginPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  function toggleTypeCollapse(type_key: string): void {
+    setCollapseState((prev) => ({
+      ...prev,
+      collapsedTypes: prev.collapsedTypes.includes(type_key)
+        ? prev.collapsedTypes.filter((item) => item !== type_key)
+        : [...prev.collapsedTypes, type_key],
+    }));
+  }
+
+  function toggleCardCollapse(plugin_id: string): void {
+    setCollapseState((prev) => ({
+      ...prev,
+      collapsedCards: {
+        ...prev.collapsedCards,
+        [plugin_id]: !prev.collapsedCards[plugin_id],
+      },
+    }));
+  }
 
   async function handleToggle(plugin: PluginView, enabled: boolean): Promise<void> {
     if (plugin.isSystem && !enabled) {
@@ -161,6 +264,31 @@ export function PluginPage() {
     }
   }
 
+  async function handleToolLoadingChange(
+    plugin: PluginView,
+    tool_loading: McpToolLoading,
+  ): Promise<void> {
+    if (loading_updating_id || tool_loading === plugin.toolLoading) {
+      return;
+    }
+    setLoadingUpdatingId(plugin.id);
+    try {
+      const updated = await updateToolsetLoading(plugin.id, tool_loading);
+      setPlugins((previous) =>
+        previous.map((item) => (item.id === plugin.id ? updated : item)),
+      );
+      pushToast(
+        `已将「${plugin.name}」设为${
+          tool_loading === "on-demand" ? "按需加载" : "直接加载"
+        }`,
+      );
+    } catch (cause) {
+      pushToast(cause instanceof Error ? cause.message : "更新加载方式失败", "error");
+    } finally {
+      setLoadingUpdatingId(null);
+    }
+  }
+
   async function handleDelete(): Promise<void> {
     if (!deleting || is_deleting) {
       return;
@@ -182,16 +310,32 @@ export function PluginPage() {
 
   async function handleImportScript(): Promise<void> {
     try {
+      // Android 各文件管理器对 .js 的 MIME 标注不一，固定 MIME 会导致文件灰掉选不中；
+      // 原生桥收到 "*" 会传 */* 放行全部文件，选中后再按 .js 后缀严格校验。
       const files = await pick_file_paths({
-        extensions: ["js"],
+        extensions: ["*"],
         multiple: false,
-        filters: [{ name: "JavaScript 脚本", extensions: ["js"] }],
+        filters: [
+          { name: "JavaScript 脚本", extensions: ["js"] },
+          { name: "所有文件", extensions: ["*"] },
+        ],
       });
       if (files.length === 0) {
         return;
       }
-      const imported = await importScriptPlugin(files[0].path);
-      pushToast(`已导入脚本插件「${imported.name}」`);
+      const picked = files[0];
+      if (!picked.name.trim().toLowerCase().endsWith(".js")) {
+        pushToast("请选择 .js 脚本文件", "error");
+        return;
+      }
+      const base_name = picked.name.trim().slice(0, -3);
+      const will_overwrite = plugins.some(
+        (item) => item.source === "script" && item.name.trim() === base_name,
+      );
+      const imported = await importScriptPlugin(picked.path, picked.name);
+      pushToast(
+        `${will_overwrite ? "已覆盖更新" : "已导入"}脚本插件「${imported.name}」`,
+      );
       await refresh();
     } catch (cause) {
       pushToast(cause instanceof Error ? cause.message : "导入脚本失败", "error");
@@ -219,102 +363,130 @@ export function PluginPage() {
       ) : (
         <>
           <section className="flex flex-col gap-2">
-            <GroupLabel>内置插件</GroupLabel>
-            <div className="flex flex-col gap-2">
-              {builtin_plugins.map((plugin) => (
-                <PluginCard
-                  key={plugin.id}
-                  plugin={plugin}
-                  is_builtin
-                  test_result={test_results[plugin.id] ?? null}
-                  is_testing={testing_id === plugin.id}
-                  on_toggle={(enabled) => void handleToggle(plugin, enabled)}
-                  on_test={() => void handleTest(plugin)}
-                  on_edit={() => {
-                    setEditing(plugin);
-                    setFormOpen(true);
-                  }}
-                  on_delete={() => setDeleting(plugin)}
-                />
-              ))}
-            </div>
-          </section>
-
-          <section className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <GroupLabel>外部 MCP 插件</GroupLabel>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  setEditing(null);
-                  setFormOpen(true);
-                }}
-              >
-                <Plus size={14} />
-                新增 MCP 插件
-              </Button>
-            </div>
-            <div className="flex flex-col gap-2">
-              {external_plugins.map((plugin) => (
-                <PluginCard
-                  key={plugin.id}
-                  plugin={plugin}
-                  is_builtin={false}
-                  test_result={test_results[plugin.id] ?? null}
-                  is_testing={testing_id === plugin.id}
-                  on_toggle={(enabled) => void handleToggle(plugin, enabled)}
-                  on_test={() => void handleTest(plugin)}
-                  on_edit={() => {
-                    setEditing(plugin);
-                    setFormOpen(true);
-                  }}
-                  on_delete={() => setDeleting(plugin)}
-                />
-              ))}
-              {external_plugins.length === 0 ? (
-                <EmptyState
-                  icon={<Plug size={22} />}
-                  title="还没有外部 MCP 插件"
-                  description="添加 stdio 或 HTTP 服务器后，其工具会在下一次发送时提供给模型；外部 MCP 只贡献工具，不定义 UI 或主动服务。"
-                />
-              ) : null}
-            </div>
-          </section>
-
-          {mobile_platform ? (
-            <section className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <GroupLabel>脚本插件</GroupLabel>
-                <Button size="sm" variant="primary" onClick={() => void handleImportScript()}>
-                  <Plus size={14} />
-                  导入脚本文件
-                </Button>
-              </div>
+            <PluginTypeHeader
+              label="内置插件"
+              collapsed={collapse_state.collapsedTypes.includes("builtin")}
+              on_toggle={() => toggleTypeCollapse("builtin")}
+            />
+            {!collapse_state.collapsedTypes.includes("builtin") ? (
               <div className="flex flex-col gap-2">
-                {script_plugins.map((plugin) => (
+                {builtin_plugins.map((plugin) => (
                   <PluginCard
                     key={plugin.id}
                     plugin={plugin}
-                    is_builtin={false}
-                    kind_label="脚本"
+                    is_builtin
+                    collapsed={Boolean(collapse_state.collapsedCards[plugin.id])}
+                    on_collapse_toggle={() => toggleCardCollapse(plugin.id)}
                     test_result={test_results[plugin.id] ?? null}
                     is_testing={testing_id === plugin.id}
                     on_toggle={(enabled) => void handleToggle(plugin, enabled)}
                     on_test={() => void handleTest(plugin)}
-                    on_edit={() => undefined}
+                    on_edit={() => {
+                      setEditing(plugin);
+                      setFormOpen(true);
+                    }}
                     on_delete={() => setDeleting(plugin)}
-                    hide_edit
                   />
                 ))}
-                {script_plugins.length === 0 ? (
+              </div>
+            ) : null}
+          </section>
+
+          <section className="flex flex-col gap-2">
+            <PluginTypeHeader
+              label="外部 MCP 插件"
+              collapsed={collapse_state.collapsedTypes.includes("mcp")}
+              on_toggle={() => toggleTypeCollapse("mcp")}
+              action={
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setEditing(null);
+                    setFormOpen(true);
+                  }}
+                >
+                  <Plus size={14} />
+                  新增 MCP 插件
+                </Button>
+              }
+            />
+            {!collapse_state.collapsedTypes.includes("mcp") ? (
+              <div className="flex flex-col gap-2">
+                {external_plugins.map((plugin) => (
+                  <PluginCard
+                    key={plugin.id}
+                    plugin={plugin}
+                    is_builtin={false}
+                    collapsed={Boolean(collapse_state.collapsedCards[plugin.id])}
+                    on_collapse_toggle={() => toggleCardCollapse(plugin.id)}
+                    test_result={test_results[plugin.id] ?? null}
+                    is_testing={testing_id === plugin.id}
+                    on_toggle={(enabled) => void handleToggle(plugin, enabled)}
+                    on_test={() => void handleTest(plugin)}
+                    on_edit={() => {
+                      setEditing(plugin);
+                      setFormOpen(true);
+                    }}
+                    on_delete={() => setDeleting(plugin)}
+                  />
+                ))}
+                {external_plugins.length === 0 ? (
                   <EmptyState
-                    icon={<Code2 size={22} />}
-                    title="还没有脚本插件"
-                    description="导入一个 .js 脚本即可注册一组工具。脚本内用 ab.tool({...}) 声明工具、ab.prompt(...) 写使用提示词、ab.onInit(fn) 做首次调用前的初始化。"
+                    icon={<Plug size={22} />}
+                    title="还没有外部 MCP 插件"
+                    description="添加 stdio 或 HTTP 服务器后，其工具会在下一次发送时提供给模型；外部 MCP 只贡献工具，不定义 UI 或主动服务。"
                   />
                 ) : null}
               </div>
+            ) : null}
+          </section>
+
+          {mobile_platform ? (
+            <section className="flex flex-col gap-2">
+              <PluginTypeHeader
+                label="脚本插件"
+                collapsed={collapse_state.collapsedTypes.includes("script")}
+                on_toggle={() => toggleTypeCollapse("script")}
+                action={
+                  <Button size="sm" variant="primary" onClick={() => void handleImportScript()}>
+                    <Plus size={14} />
+                    导入脚本文件
+                  </Button>
+                }
+              />
+              {!collapse_state.collapsedTypes.includes("script") ? (
+                <div className="flex flex-col gap-2">
+                  {script_plugins.map((plugin) => (
+                    <PluginCard
+                      key={plugin.id}
+                      plugin={plugin}
+                      is_builtin={false}
+                      kind_label="脚本"
+                      collapsed={Boolean(collapse_state.collapsedCards[plugin.id])}
+                      on_collapse_toggle={() => toggleCardCollapse(plugin.id)}
+                      test_result={test_results[plugin.id] ?? null}
+                      is_testing={testing_id === plugin.id}
+                      on_toggle={(enabled) => void handleToggle(plugin, enabled)}
+                      on_test={() => void handleTest(plugin)}
+                      on_edit={() => undefined}
+                      on_delete={() => setDeleting(plugin)}
+                      is_tool_loading_updating={loading_updating_id === plugin.id}
+                      on_tool_loading_change={(next) =>
+                        void handleToolLoadingChange(plugin, next)
+                      }
+                      hide_edit
+                    />
+                  ))}
+                  {script_plugins.length === 0 ? (
+                    <EmptyState
+                      icon={<Code2 size={22} />}
+                      title="还没有脚本插件"
+                      description="导入一个 .js 脚本即可注册一组工具。脚本内用 ab.tool({...}) 声明工具、ab.prompt(...) 写使用提示词、ab.onInit(fn) 做首次调用前的初始化。"
+                    />
+                  ) : null}
+                </div>
+              ) : null}
             </section>
           ) : null}
 
@@ -398,43 +570,105 @@ export function PluginPage() {
   );
 }
 
+function PluginTypeHeader({
+  label,
+  collapsed,
+  on_toggle,
+  action,
+}: {
+  label: string;
+  collapsed: boolean;
+  on_toggle: () => void;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        onClick={on_toggle}
+        className="flex min-w-0 flex-1 items-center gap-1 self-stretch rounded-control px-1 text-left text-[13px] font-medium text-fg-soft transition-colors hover:text-fg"
+      >
+        {collapsed ? (
+          <ChevronRight size={14} className="shrink-0" />
+        ) : (
+          <ChevronDown size={14} className="shrink-0" />
+        )}
+        <span className="truncate">{label}</span>
+      </button>
+      {action}
+    </div>
+  );
+}
+
 function PluginCard({
   plugin,
   is_builtin,
   kind_label,
   hide_edit,
+  collapsed,
+  on_collapse_toggle,
   test_result,
   is_testing,
   on_toggle,
   on_test,
   on_edit,
   on_delete,
+  is_tool_loading_updating,
+  on_tool_loading_change,
 }: {
   plugin: PluginView;
   is_builtin: boolean;
   kind_label?: string;
   hide_edit?: boolean;
+  collapsed: boolean;
+  on_collapse_toggle: () => void;
   test_result: PluginTestResult | null;
   is_testing: boolean;
   on_toggle: (enabled: boolean) => void;
   on_test: () => void;
   on_edit: () => void;
   on_delete: () => void;
+  is_tool_loading_updating?: boolean;
+  on_tool_loading_change?: (tool_loading: McpToolLoading) => void;
 }) {
   return (
     <div className="flex flex-col gap-2 rounded-card bg-surface p-4 shadow-card">
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? `展开 ${plugin.name}` : `折叠 ${plugin.name}`}
+          title={collapsed ? "展开工具集详情" : "折叠工具集卡片"}
+          onClick={on_collapse_toggle}
+          className="-ml-1 flex size-6 shrink-0 items-center justify-center rounded-control text-muted transition-colors hover:bg-hover hover:text-fg"
+        >
+          {collapsed ? (
+            <ChevronRight size={15} />
+          ) : (
+            <ChevronDown size={15} />
+          )}
+        </button>
         <h3 className="min-w-0 flex-1 truncate text-[15px] font-medium text-fg">
           {plugin.name}
         </h3>
-        {plugin.isSystem ? (
-          <span className="shrink-0 rounded-pill bg-accent-soft px-2 py-0.5 text-[11px] text-accent">
-            系统插件
-          </span>
-        ) : null}
-        <span className="shrink-0 rounded-pill bg-hover px-2 py-0.5 text-[11px] text-fg-soft">
-          {kind_label ?? (plugin.source === "script" ? "脚本" : is_builtin ? "内置" : "MCP")}
-        </span>
+        {collapsed ? null : (
+          <>
+            {plugin.isSystem ? (
+              <span className="shrink-0 rounded-pill bg-accent-soft px-2 py-0.5 text-[11px] text-accent">
+                系统插件
+              </span>
+            ) : null}
+            {!plugin.isSystem && plugin.toolLoading === "on-demand" ? (
+              <span className="shrink-0 rounded-pill bg-hover px-2 py-0.5 text-[11px] text-fg-soft">
+                按需加载
+              </span>
+            ) : null}
+            <span className="shrink-0 rounded-pill bg-hover px-2 py-0.5 text-[11px] text-fg-soft">
+              {kind_label ?? (plugin.source === "script" ? "脚本" : is_builtin ? "内置" : "MCP")}
+            </span>
+          </>
+        )}
         <label className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-fg-soft">
           {plugin.isSystem ? "始终启用" : plugin.enabled ? "已启用" : "已停用"}
           <Switch
@@ -446,6 +680,8 @@ function PluginCard({
         </label>
       </div>
 
+      {collapsed ? null : (
+      <>
       {plugin.description ? (
         <p className="text-[12.5px] leading-relaxed text-fg-soft">{plugin.description}</p>
       ) : null}
@@ -464,12 +700,39 @@ function PluginCard({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-fg-soft">
         <span className="tabular-nums">工具 {plugin.toolCount}</span>
         <span className="tabular-nums">主动服务 {plugin.proactiveServiceCount}</span>
+        {plugin.serverName ? (
+          <span className="font-mono text-[11.5px] text-muted">
+            命名空间 {plugin.serverName}
+          </span>
+        ) : null}
+        {plugin.toolTimeoutMs ? (
+          <span className="tabular-nums text-muted">
+            调用超时 {plugin.toolTimeoutMs}ms
+          </span>
+        ) : null}
         {plugin.dataProviders.length > 0 ? (
           <span className="min-w-0 truncate font-mono text-[11.5px] text-muted">
             数据提供者：{plugin.dataProviders.join(" · ")}
           </span>
         ) : null}
       </div>
+
+      {plugin.source === "script" && on_tool_loading_change ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-fg-soft">
+          <span>工具加载方式</span>
+          <div className="w-52">
+            <SelectDropdown
+              value={plugin.toolLoading}
+              options={TOOL_LOADING_OPTIONS}
+              aria_label={`${plugin.name} 工具加载方式`}
+              disabled={is_tool_loading_updating}
+              onChange={(value) =>
+                on_tool_loading_change(value as McpToolLoading)
+              }
+            />
+          </div>
+        </div>
+      ) : null}
 
       <p
         title={describeTransport(plugin)}
@@ -481,9 +744,7 @@ function PluginCard({
       {is_builtin ? (
         <p className="flex items-start gap-1.5 text-[12px] leading-relaxed text-muted">
           <Info size={13} className="mt-0.5 shrink-0" />
-          {plugin.isSystem
-            ? "聊天流程必需的交互工具插件，不可禁用或删除。"
-            : "内置插件的名称与传输配置只读；启停后下一轮工具目录立即生效。"}
+          {describeSystemPlugin(plugin)}
         </p>
       ) : null}
 
@@ -543,6 +804,8 @@ function PluginCard({
           </>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -577,6 +840,18 @@ function toKeyValues(
     });
   }
   return { values, error: null };
+}
+
+function parseTimeoutInput(text: string): number | null | "invalid" {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return "invalid";
+  }
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) && value > 0 ? value : "invalid";
 }
 
 function McpPluginDialog({
@@ -622,6 +897,18 @@ function McpPluginDialog({
       ? initial_transport.headers.map((item) => `${item.name}: ${item.value}`).join("\n")
       : "",
   );
+  const [cwd, setCwd] = useState(
+    initial_transport?.kind === "stdio" ? (initial_transport.cwd ?? "") : "",
+  );
+  const [tool_loading, setToolLoading] = useState<McpToolLoading>(
+    initial?.toolLoading ?? "eager",
+  );
+  const [tool_timeout_text, setToolTimeoutText] = useState(
+    initial?.toolTimeoutMs ? String(initial.toolTimeoutMs) : "",
+  );
+  const [startup_timeout_text, setStartupTimeoutText] = useState(
+    initial?.startupTimeoutMs ? String(initial.startupTimeoutMs) : "",
+  );
   const [field_errors, setFieldErrors] = useState<Record<string, string>>({});
   const [is_saving, setSaving] = useState(false);
 
@@ -629,6 +916,14 @@ function McpPluginDialog({
     const errors: Record<string, string> = {};
     if (!name.trim()) {
       errors.name = "请填写插件名称";
+    }
+    const tool_timeout_ms = parseTimeoutInput(tool_timeout_text);
+    if (tool_timeout_ms === "invalid") {
+      errors.toolTimeout = "工具调用超时需为正整数毫秒（留空恢复默认 60000）";
+    }
+    const startup_timeout_ms = parseTimeoutInput(startup_timeout_text);
+    if (startup_timeout_ms === "invalid") {
+      errors.startupTimeout = "启动超时需为正整数毫秒（留空恢复默认 15000）";
     }
     let transport: McpTransport;
     if (kind === "stdio") {
@@ -648,6 +943,7 @@ function McpPluginDialog({
         command: command.trim(),
         args: parseLines(args_text),
         env: env.values,
+        cwd: cwd.trim() || null,
       };
     } else {
       if (!url.trim()) {
@@ -673,6 +969,9 @@ function McpPluginDialog({
       name: name.trim(),
       transport,
       enabled: initial?.enabled ?? true,
+      toolLoading: tool_loading,
+      toolTimeoutMs: tool_timeout_ms as number | null,
+      startupTimeoutMs: startup_timeout_ms as number | null,
     };
     try {
       await saveMcpPlugin(input);
@@ -699,6 +998,33 @@ function McpPluginDialog({
                 autoFocus={!is_narrow}
                 placeholder="例如：本地文件工具"
                 onChange={(event) => setName(event.target.value)}
+              />
+            </Field>
+
+            <Field
+              label="工具命名空间"
+              hint={
+                initial?.serverName
+                  ? `模型看到的工具名为 mcp__${initial.serverName}__<工具>；修改显示名不会改变它。`
+                  : "保存后自动生成稳定的工具命名空间（mcp__<命名空间>__<工具>），改名不影响已放行的审批规则。"
+              }
+            >
+              <TextInput
+                value={initial?.serverName ?? "保存后自动生成"}
+                readOnly
+                disabled
+              />
+            </Field>
+
+            <Field
+              label="工具加载方式"
+              hint="按需加载时，模型先通过「按需工具检索」找到并加载工具参数后再调用；工具较多时建议开启。"
+            >
+              <SelectDropdown
+                value={tool_loading}
+                options={TOOL_LOADING_OPTIONS}
+                aria_label="工具加载方式"
+                onChange={(value) => setToolLoading(value as McpToolLoading)}
               />
             </Field>
 
@@ -760,6 +1086,16 @@ function McpPluginDialog({
                     onChange={(event) => setEnvText(event.target.value)}
                   />
                 </Field>
+                <Field
+                  label="工作目录（cwd）"
+                  hint="子进程的工作目录（需为已存在的目录路径），可留空；留空继承应用当前目录。"
+                >
+                  <TextInput
+                    value={cwd}
+                    placeholder="例如 D:\\tools\\mcp-server"
+                    onChange={(event) => setCwd(event.target.value)}
+                  />
+                </Field>
               </>
             ) : (
               <>
@@ -788,6 +1124,33 @@ function McpPluginDialog({
                 </Field>
               </>
             )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field
+                label="工具调用超时（毫秒）"
+                error={field_errors.toolTimeout}
+                hint="留空恢复默认 60000（60 秒）。"
+              >
+                <TextInput
+                  value={tool_timeout_text}
+                  inputMode="numeric"
+                  placeholder="60000"
+                  onChange={(event) => setToolTimeoutText(event.target.value)}
+                />
+              </Field>
+              <Field
+                label="启动连接超时（毫秒）"
+                error={field_errors.startupTimeout}
+                hint="留空恢复默认 15000（15 秒）。"
+              >
+                <TextInput
+                  value={startup_timeout_text}
+                  inputMode="numeric"
+                  placeholder="15000"
+                  onChange={(event) => setStartupTimeoutText(event.target.value)}
+                />
+              </Field>
+            </div>
           </div>
         </DialogBody>
         <DialogFooter>

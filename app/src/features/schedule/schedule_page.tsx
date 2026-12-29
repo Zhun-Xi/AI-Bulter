@@ -12,7 +12,7 @@ import { ScheduleDetailDialog } from "./schedule_detail_dialog";
 import { ScheduleEditorDialog } from "./schedule_editor_dialog";
 import { ScheduleListView } from "./schedule_list_view";
 import { ScheduleTimelineView } from "./schedule_timeline_view";
-import { dayStartOf } from "./schedule_format";
+import { addLocalDays, dayStartOf } from "./schedule_format";
 
 type ScheduleView = "timeline" | "list";
 type KindFilter = ScheduleKind | "all";
@@ -28,8 +28,6 @@ const VIEW_OPTIONS: { value: ScheduleView; label: string; icon: typeof List }[] 
   { value: "timeline", label: "时间线", icon: List },
   { value: "list", label: "列表", icon: CalendarDays },
 ];
-
-const DAY_MS = 86_400_000;
 
 /**
  * 日程页：视图切换、日期导航、类型筛选。
@@ -52,18 +50,21 @@ export function SchedulePage() {
   });
   const [editor_open, setEditorOpen] = useState(false);
   const [editing_record, setEditingRecord] = useState<ScheduleRecord | null>(null);
-  const [detail_occurrence, setDetailOccurrence] = useState<ScheduleOccurrence | null>(null);
+  const [detail_occurrence_id, setDetailOccurrenceId] = useState<string | null>(null);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   // 列表视图固定「今天起 7 天」窗口；时间线按当天。
+  // 后端窗口是闭区间，右端取「次日零点 - 1ms」，避免次日零点同时落入两段窗口。
   useEffect(() => {
-    const from =
-      view === "list" ? dayStartOf(new Date()) : dayStartOf(timeline_date);
-    const span = view === "list" ? OCCURRENCE_WINDOW_DAYS * DAY_MS : DAY_MS;
-    void refreshOccurrences(from, from + span);
+    const from = view === "list" ? dayStartOf(new Date()) : dayStartOf(timeline_date);
+    const next_day =
+      view === "list"
+        ? addLocalDays(from, OCCURRENCE_WINDOW_DAYS)
+        : addLocalDays(from, 1);
+    void refreshOccurrences(from, next_day - 1);
   }, [view, timeline_date, refreshOccurrences]);
 
   const filtered_occurrences = useMemo(
@@ -72,6 +73,15 @@ export function SchedulePage() {
         (occurrence) => kind_filter === "all" || occurrence.kind === kind_filter,
       ),
     [occurrences, kind_filter],
+  );
+
+  // 详情只保存 occurrenceId，每次渲染从 store 实时取，状态切换后不会停留在旧快照。
+  const detail_occurrence = useMemo(
+    () =>
+      detail_occurrence_id === null
+        ? null
+        : (occurrences.find((item) => item.occurrenceId === detail_occurrence_id) ?? null),
+    [detail_occurrence_id, occurrences],
   );
 
   const detail_record = useMemo(() => {
@@ -84,6 +94,10 @@ export function SchedulePage() {
   const open_new = useCallback(() => {
     setEditingRecord(null);
     setEditorOpen(true);
+  }, []);
+
+  const open_detail = useCallback((occurrence: ScheduleOccurrence) => {
+    setDetailOccurrenceId(occurrence.occurrenceId);
   }, []);
 
   const open_edit = useCallback((record: ScheduleRecord) => {
@@ -219,13 +233,13 @@ export function SchedulePage() {
           <ScheduleTimelineView
             date={timeline_date}
             occurrences={filtered_occurrences}
-            on_open={setDetailOccurrence}
+            on_open={open_detail}
             on_toggle={toggle_occurrence}
           />
         ) : (
           <ScheduleListView
             occurrences={filtered_occurrences}
-            on_open={setDetailOccurrence}
+            on_open={open_detail}
             on_toggle={toggle_occurrence}
           />
         )}
@@ -241,10 +255,10 @@ export function SchedulePage() {
         }}
       />
       <ScheduleDetailDialog
-        open={detail_occurrence !== null}
+        open={detail_occurrence_id !== null}
         occurrence={detail_occurrence}
         record={detail_record}
-        on_close={() => setDetailOccurrence(null)}
+        on_close={() => setDetailOccurrenceId(null)}
         on_edit={open_edit}
       />
     </div>

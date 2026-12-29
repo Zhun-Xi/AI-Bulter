@@ -6,7 +6,9 @@ import { cn } from "@/shared/lib/cn";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { ElasticScrollView } from "@/ui/primitives/elastic_scroll";
 import {
+  addLocalDays,
   describeTimeOfSpan,
+  formatExtraReminderTimes,
   isOccurrenceOverdue,
   REMINDER_METHOD_LABELS,
   SCHEDULE_KIND_LABELS,
@@ -39,7 +41,7 @@ export function ScheduleTimelineView({
 }: ScheduleTimelineViewProps) {
   const is_narrow = useIsNarrow();
   const day_start = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const day_end = day_start + 86_400_000;
+  const day_end = addLocalDays(day_start, 1);
   const now = Date.now();
   const is_today = now >= day_start && now < day_end;
 
@@ -153,30 +155,72 @@ function DesktopBlocks({
   on_open: (occurrence: ScheduleOccurrence) => void;
   on_toggle: (occurrence: ScheduleOccurrence) => void;
 }) {
+  const effectiveEnd = (occurrence: ScheduleOccurrence): number =>
+    occurrence.endAt ?? occurrence.startAt + 3_600_000;
   const sorted = [...blocks].sort(
-    (left, right) => left.startAt - right.startAt || right.endAt! - left.endAt!,
+    (left, right) =>
+      left.startAt - right.startAt || effectiveEnd(left) - effectiveEnd(right),
   );
-  const columns_end: number[] = [];
-  const placements = sorted.map((occurrence) => {
-    const end_at = occurrence.endAt ?? occurrence.startAt + 3_600_000;
-    const visible_start = Math.max(occurrence.startAt, day_start);
-    const visible_end = Math.min(end_at, day_end);
-    let column = columns_end.findIndex((end) => end <= visible_start);
+
+  // 先按「重叠连通簇」分组：互不重叠的两簇各自占满整列宽度，只有簇内才分列。
+  const intervals = sorted.map((occurrence) => ({
+    occurrence,
+    visible_start: Math.max(occurrence.startAt, day_start),
+    visible_end: Math.min(effectiveEnd(occurrence), day_end),
+  }));
+  const placements: {
+    occurrence: ScheduleOccurrence;
+    column: number;
+    column_count: number;
+    visible_start: number;
+    visible_end: number;
+  }[] = [];
+  let cluster: typeof intervals = [];
+  let cluster_columns: number[] = [];
+  let cluster_end = -Infinity;
+  let columns_end: number[] = [];
+
+  const flush = (): void => {
+    if (cluster.length === 0) {
+      return;
+    }
+    const column_count = Math.max(1, columns_end.length);
+    cluster.forEach((item, index) => {
+      placements.push({
+        occurrence: item.occurrence,
+        column: cluster_columns[index],
+        column_count,
+        visible_start: item.visible_start,
+        visible_end: item.visible_end,
+      });
+    });
+    cluster = [];
+    cluster_columns = [];
+    columns_end = [];
+    cluster_end = -Infinity;
+  };
+
+  for (const item of intervals) {
+    if (cluster.length > 0 && item.visible_start >= cluster_end) {
+      flush();
+    }
+    let column = columns_end.findIndex((end) => end <= item.visible_start);
     if (column === -1) {
       column = columns_end.length;
-      columns_end.push(visible_end);
+      columns_end.push(item.visible_end);
     } else {
-      columns_end[column] = visible_end;
+      columns_end[column] = item.visible_end;
     }
-    return { occurrence, column, visible_start, visible_end };
-  });
-  const column_count = Math.max(1, columns_end.length);
+    cluster.push(item);
+    cluster_columns.push(column);
+    cluster_end = Math.max(cluster_end, item.visible_end);
+  }
+  flush();
 
   return (
     <>
-      {placements.map(({ occurrence, column, visible_start, visible_end }) => {
-        const top =
-          ((visible_start - day_start) / 3_600_000) * HOUR_HEIGHT_PX;
+      {placements.map(({ occurrence, column, column_count, visible_start, visible_end }) => {
+        const top = ((visible_start - day_start) / 3_600_000) * HOUR_HEIGHT_PX;
         const height = Math.max(
           MIN_BLOCK_HEIGHT_PX,
           ((visible_end - visible_start) / 3_600_000) * HOUR_HEIGHT_PX,
@@ -295,6 +339,7 @@ function NarrowTimeline({
   }, [day_start, is_today]);
 
   const current_hour = new Date(now).getHours();
+  const day_date = new Date(day_start);
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -308,8 +353,21 @@ function NarrowTimeline({
       >
         {Array.from({ length: END_HOUR - START_HOUR }, (_, index) => {
           const hour = START_HOUR + index;
-          const hour_start = day_start + hour * 3_600_000;
-          const hour_end = hour_start + 3_600_000;
+          const hour_start = new Date(
+            day_date.getFullYear(),
+            day_date.getMonth(),
+            day_date.getDate(),
+            hour,
+          ).getTime();
+          const hour_end =
+            hour + 1 >= END_HOUR
+              ? addLocalDays(day_start, 1)
+              : new Date(
+                  day_date.getFullYear(),
+                  day_date.getMonth(),
+                  day_date.getDate(),
+                  hour + 1,
+                ).getTime();
           const hour_blocks = blocks.filter(
             (occurrence) =>
               occurrence.startAt < hour_end && (occurrence.endAt ?? occurrence.startAt) >= hour_start,
@@ -440,7 +498,7 @@ function ScheduleBlockCard({
         {occurrence.extraReminderTimes.length > 0 ? (
           <span className="flex items-center gap-1 truncate text-[11px] text-[#a86a1c]">
             <Bell size={10} />
-            附加提醒 {occurrence.extraReminderTimes.map(formatClock).join("、")}
+            附加提醒 {formatExtraReminderTimes(occurrence.extraReminderTimes, formatClock)}
           </span>
         ) : null}
       </div>

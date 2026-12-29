@@ -6,6 +6,7 @@ import { LiquidGlassSurface } from "@/ui/primitives/liquid_glass";
 import { PillTrack } from "@/ui/primitives/pill_track";
 import { isNavEntryActive, SETTINGS_ENTRY, TAB_ENTRIES, type NavEntry } from "./nav_entries";
 import { usePageChromeStore } from "./page_chrome";
+import { navigateToChatTarget } from "@/features/home/chat_target_store";
 
 export interface MobileTabBarProps {
   /** 主胶囊页签项；默认使用 `TAB_ENTRIES`（聊天 / 记忆 / 日程）。 */
@@ -46,6 +47,10 @@ export function MobileTabBar({
   }));
 
   function handleNavigate(next: string): void {
+    if (next === "/chat") {
+      navigateToChatTarget(navigate);
+      return;
+    }
     void navigate(next, replaceHistory ? { replace: true } : undefined);
   }
 

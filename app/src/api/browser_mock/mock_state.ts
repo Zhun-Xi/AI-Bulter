@@ -5,7 +5,6 @@ import type {
   ConversationFolder,
   ConversationNode,
   ConversationSummary,
-  McpServerView,
   McpToolLoading,
   McpTransport,
   MemoryHistoryEntry,
@@ -135,7 +134,7 @@ export const BUILTIN_PLUGIN_MANIFESTS: MockBuiltinPluginManifest[] = [
     toolCount: 1,
     proactiveServiceCount: 0,
     dataProviders: [],
-    capabilities: ["mcpServer", "tools"],
+    capabilities: ["tools"],
   },
   {
     id: BUILTIN_MEMORY_SERVER_ID,
@@ -148,7 +147,7 @@ export const BUILTIN_PLUGIN_MANIFESTS: MockBuiltinPluginManifest[] = [
     toolCount: 6,
     proactiveServiceCount: 0,
     dataProviders: [],
-    capabilities: ["mcpServer", "tools"],
+    capabilities: ["tools"],
   },
   {
     id: BUILTIN_SCHEDULE_SERVER_ID,
@@ -160,8 +159,8 @@ export const BUILTIN_PLUGIN_MANIFESTS: MockBuiltinPluginManifest[] = [
     defaultEnabled: true,
     toolCount: 6,
     proactiveServiceCount: 1,
-    dataProviders: ["schedule.occurrences", "schedule.next"],
-    capabilities: ["mcpServer", "tools", "dataProviders", "proactiveServices"],
+    dataProviders: ["schedule.occurrences", "schedule.next", "schedule.overdue"],
+    capabilities: ["tools", "dataProviders", "proactiveServices"],
   },
   {
     id: BUILTIN_UI_PLUGIN_ID,
@@ -174,7 +173,33 @@ export const BUILTIN_PLUGIN_MANIFESTS: MockBuiltinPluginManifest[] = [
     toolCount: 2,
     proactiveServiceCount: 0,
     dataProviders: [],
-    capabilities: ["internalTools"],
+    capabilities: ["tools"],
+  },
+  {
+    id: "builtin-time",
+    name: "当前时间",
+    description: "查询当前本地日期与时间，属于聊天流程常开的内置工具。",
+    version: "1.0.0",
+    builtinProvider: null,
+    isSystem: true,
+    defaultEnabled: true,
+    toolCount: 1,
+    proactiveServiceCount: 0,
+    dataProviders: [],
+    capabilities: ["tools"],
+  },
+  {
+    id: "builtin-tool_search",
+    name: "按需工具检索",
+    description: "在存在按需工具时检索并加载其完整参数定义。",
+    version: "1.0.0",
+    builtinProvider: null,
+    isSystem: true,
+    defaultEnabled: true,
+    toolCount: 1,
+    proactiveServiceCount: 0,
+    dataProviders: [],
+    capabilities: ["tools"],
   },
 ];
 
@@ -293,13 +318,27 @@ export function shortenPreview(text: string): string {
   return `${chars.slice(0, 80).join("")}…`;
 }
 
+/** 旧版 mcp_servers 行（迁移输入，仅浏览器本地存储的旧数据会命中）。 */
+interface LegacyMcpServerRecord {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  enabled: boolean;
+  isBuiltin?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+  serverName?: string | null;
+  toolLoading?: McpToolLoading;
+  toolTimeoutMs?: number | null;
+  startupTimeoutMs?: number | null;
+}
+
 /** 旧版 mcp_servers 行迁移为插件行；保留 id/name/enabled/transport 与时间。 */
 function migrateLegacyMcpServer(
-  server: McpServerView,
+  server: LegacyMcpServerRecord,
   now: number,
 ): MockPluginRecord {
-  const is_builtin = server.isBuiltin || server.transport.kind === "builtin";
-  if (is_builtin) {
+  if (server.isBuiltin === true) {
     const manifest = findBuiltinPluginManifest(server.id);
     if (manifest) {
       return {
@@ -602,7 +641,7 @@ function normalizeMemoryRecord(record: MemoryRecord): MemoryRecord {
 }
 
 type LegacyMockDatabase = Partial<MockDatabase> & {
-  mcp_servers?: McpServerView[];
+  mcp_servers?: LegacyMcpServerRecord[];
 };
 
 /** 读取已存插件行；内置条目按 manifest 归一化，外部条目只接受 stdio/http。 */

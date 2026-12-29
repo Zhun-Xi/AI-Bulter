@@ -1,7 +1,7 @@
 //! 内置 UI provider：`show_cards` / `send_message_to_user` 两个交互工具。
 //!
 //! 这两个工具不读写业务数据，只驱动界面：插入功能卡片、发送独立正文气泡。
-//! 它们是产品形态本身，因此**不进 `mcp_servers` 表、不可关闭**，恒 `Direct`、
+//! 它们是产品形态本身，因此**作为系统插件不可关闭**，恒 `Direct`、
 //! 恒 `Skip` 审批（抄 ZCode 的 `needsApproval: false` 语义：进程内、无外部副作用）。
 
 use serde_json::{Value, json};

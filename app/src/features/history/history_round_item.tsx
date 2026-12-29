@@ -161,7 +161,11 @@ export function HistoryRoundItem({
   return (
     <>
       {segment_label ? (
-        <HistorySegmentDivider timestamp={segment_label.timestamp} title={segment_label.title} />
+        <HistorySegmentDivider
+          timestamp={segment_label.timestamp}
+          title={segment_label.title}
+          date_label={segment_label.date_label}
+        />
       ) : null}
       <MessageItem
         node={node}

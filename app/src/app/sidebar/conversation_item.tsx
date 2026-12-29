@@ -15,6 +15,11 @@ import { formatConversationTime } from "@/shared/lib/format_time";
 import { cn } from "@/shared/lib/cn";
 import { useChatStore } from "@/stores/chat_store";
 import { useSessionStore } from "@/stores/session_store";
+import {
+  markConversationTarget,
+  requestFreshNewSession,
+  useChatTargetStore,
+} from "@/features/home/chat_target_store";
 import { Button } from "@/ui/primitives/button";
 import { Badge } from "@/ui/primitives/badge";
 import { TextInput } from "@/ui/primitives/input";
@@ -71,19 +76,25 @@ export function ConversationItem({
 
   function openConversation(): void {
     select(conversation.id);
+    markConversationTarget(conversation.id);
     on_navigate?.();
     navigate(`/chat/${conversation.id}`);
   }
 
   function handleClick(event: MouseEvent<HTMLDivElement>): void {
-    // 菜单项、弹窗与「…」按钮在 JSX 上都嵌在这一行内部：
-    // portal 只改变 DOM 位置，React 事件仍按组件树冒泡到这里的 onClick。
-    if (
-      (event.target as HTMLElement | null)?.closest?.(
-        '[role="menu"], [role="dialog"], [role="alertdialog"], [data-row-action]',
-      )
-    ) {
-      return;
+    // 只排除行内控件（「…」按钮）和从本行 portal 出去的菜单/弹窗（React 事件仍按树冒泡到这里）。
+    // 注意不能用 closest 直接匹配后直接 return：桌面会话抽屉外层本身就是 role="dialog" 的
+    // DOM 祖先，会被 closest 命中导致整行点击失效。外层祖先容器必须放行。
+    const row = event.currentTarget;
+    const target = event.target as HTMLElement | null;
+    const excluded = target?.closest?.(
+      '[role="menu"], [role="dialog"], [role="alertdialog"], [data-row-action]',
+    );
+    if (excluded) {
+      const is_outer_ancestor = excluded !== row && excluded.contains(row);
+      if (!is_outer_ancestor) {
+        return;
+      }
     }
     if (suppress_click.current) {
       suppress_click.current = false;
@@ -125,11 +136,18 @@ export function ConversationItem({
   }
 
   async function handleDelete(): Promise<void> {
+    const was_target = useChatTargetStore.getState().target;
     if (!(await remove(conversation.id))) {
       return;
     }
+    if (was_target.type === "conversation" && was_target.id === conversation.id) {
+      requestFreshNewSession();
+    }
     setDeleteOpen(false);
-    if (location.pathname === `/chat/${conversation.id}`) {
+    if (
+      location.pathname === `/chat/${conversation.id}` ||
+      (location.pathname === "/chat" && was_target.type === "conversation" && was_target.id === conversation.id)
+    ) {
       navigate("/chat");
     }
   }

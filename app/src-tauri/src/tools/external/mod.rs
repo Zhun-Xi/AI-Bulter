@@ -68,7 +68,6 @@ mod tests {
             name: "GitHub".into(),
             transport_json: "{\"kind\":\"http\",\"url\":\"https://example.com/mcp\"}".into(),
             enabled: true,
-            is_builtin: false,
             created_at: 1,
             updated_at: 1,
             server_name: server_name.map(str::to_string),

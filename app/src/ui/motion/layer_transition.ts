@@ -55,6 +55,8 @@ export interface LayerTransitionInput {
   /** 朝切层运动方向的释放速度（非负 px/ms）。 */
   velocity_px_ms: number;
   reduced_motion: boolean;
+  /** 从当前会话视图「向上推」进入历史：退场层继续向上漂移，而非向下回缩。 */
+  push_up_to_history?: boolean;
 }
 
 export interface LayerMotionTrack {
@@ -158,7 +160,10 @@ export function plan_layer_transition(input: LayerTransitionInput): LayerTransit
     sign,
     enter: {
       // 进历史（sign=+1）从上方的 -64px 向下落；回首页（sign=-1）从下方 +64px 向上升。
-      from_y_px: -sign * LAYER_TRANSITION.enter_offset_px,
+      from_y_px:
+        input.push_up_to_history && input.direction === "to_history"
+          ? LAYER_TRANSITION.enter_offset_px
+          : -sign * LAYER_TRANSITION.enter_offset_px,
       to_y_px: 0,
       from_opacity: 0,
       to_opacity: 1,
@@ -172,7 +177,10 @@ export function plan_layer_transition(input: LayerTransitionInput): LayerTransit
       // 外层只提供增量位移（0 → ±96px）：提交时手指拉出的 offset_px 已由内层冻结保持，
       // 因此无论路由哪一帧提交，外层从 0 起步都不会让内容回缩。
       from_y_px: 0,
-      to_y_px: sign * LAYER_TRANSITION.exit_travel_px,
+      to_y_px:
+        input.push_up_to_history && input.direction === "to_history"
+          ? -LAYER_TRANSITION.exit_travel_px
+          : sign * LAYER_TRANSITION.exit_travel_px,
       from_opacity: 1,
       to_opacity: 0,
       transform_duration_ms,

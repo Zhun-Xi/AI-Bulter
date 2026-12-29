@@ -52,13 +52,21 @@ export interface LayerEdgeConfig {
   /** 松手 / 滚轮越过阈值后触发切换。 */
   on_commit: (detail: LayerCommitDetail) => void;
   disabled?: boolean;
+  /** 自定义提交距离阈值（阻尼后的渲染位移 px），缺省用 LAYER_PULL.commit_distance_px。 */
+  commit_distance_px?: number;
+  /** 禁用速度甩动捷径：必须拉到距离阈值才提交，轻轻一甩不触发。 */
+  disable_flick_commit?: boolean;
 }
 
 export interface ElasticScrollViewProps extends HTMLAttributes<HTMLDivElement> {
-  /** 指向负一层（顶部边缘继续下拉时触发）。 */
+  /** 指向负一层（顶部边缘继续下拉或上推时触发，由 top_edge_gesture 决定）。 */
   previous_layer?: LayerEdgeConfig;
   /** 指向正一层（底部边缘继续上拉时触发）。 */
   next_layer?: LayerEdgeConfig;
+  /**
+   * 顶部边缘的越界手势方向：默认 pull-down（下拉）；push-up 表示到达顶部后继续向上推查看更早内容。
+   */
+  top_edge_gesture?: "pull-down" | "push-up";
   /** 输出当前越界边 / 是否 armed，供宿主顶栏标题联动。 */
   on_overscroll?: (edge: "top" | "bottom" | null, armed: boolean) => void;
   /** 暴露滚动元素给现有逻辑（如贴底、scrollTop 控制）。 */
@@ -198,6 +206,7 @@ function read_translate_y(element: HTMLElement): number {
 export function ElasticScrollView({
   previous_layer,
   next_layer,
+  top_edge_gesture = "pull-down",
   on_overscroll,
   scroll_ref,
   content_class_name,
@@ -213,12 +222,14 @@ export function ElasticScrollView({
   const latest_ref = useRef({
     previous_layer,
     next_layer,
+    top_edge_gesture,
     on_overscroll,
     reduced_motion: resolved_reduced_motion,
   });
   latest_ref.current = {
     previous_layer,
     next_layer,
+    top_edge_gesture,
     on_overscroll,
     reduced_motion: resolved_reduced_motion,
   };
@@ -265,6 +276,29 @@ export function ElasticScrollView({
       return config && !config.disabled ? config : undefined;
     }
 
+    function is_top_push_up(): boolean {
+      return latest_ref.current.top_edge_gesture === "push-up";
+    }
+
+    function signed_offset_for(edge: OverscrollEdge, offset: number): number {
+      if (edge === "top") {
+        return is_top_push_up() ? -offset : offset;
+      }
+      return -offset;
+    }
+
+    /** 从锚点 clientY 出发，朝指定边缘越界方向的非负位移量。 */
+    function outward_raw_distance(
+      edge: OverscrollEdge,
+      client_y: number,
+      anchor_y: number,
+    ): number {
+      if (edge === "top") {
+        return is_top_push_up() ? anchor_y - client_y : client_y - anchor_y;
+      }
+      return -(client_y - anchor_y);
+    }
+
     function emit_if_changed(next_state: OverscrollState): void {
       const signature = overscroll_notify_signature(next_state);
       if (signature.edge === last_notify.edge && signature.armed === last_notify.armed) {
@@ -289,7 +323,7 @@ export function ElasticScrollView({
         reset_visual();
         return;
       }
-      const signed = edge === "top" ? offset : -offset;
+      const signed = signed_offset_for(edge, offset);
       content.style.transform = `translate3d(0, ${signed.toFixed(2)}px, 0)`;
       content.style.willChange = "transform";
     }
@@ -365,7 +399,7 @@ export function ElasticScrollView({
         reset_visual();
         return 0;
       }
-      const signed = edge === "top" ? magnitude : -magnitude;
+      const signed = signed_offset_for(edge, magnitude);
       content.style.transform = `translate3d(0, ${signed.toFixed(2)}px, 0)`;
       content.style.willChange = "transform";
       return magnitude;
@@ -402,8 +436,7 @@ export function ElasticScrollView({
         set_state(finish_overscroll_settle(state));
         return;
       }
-      const signed_from =
-        next_state.edge === "top" ? next_state.offset_px : -next_state.offset_px;
+      const signed_from = signed_offset_for(next_state.edge, next_state.offset_px);
       content.style.transform = `translate3d(0, ${signed_from.toFixed(2)}px, 0)`;
       content.style.willChange = "transform";
       let running: Animation;
@@ -475,10 +508,15 @@ export function ElasticScrollView({
       }
       tracker.record(session.last_y, now_ms);
       const velocity = tracker.velocity();
+      const config = layer_config_for(state.edge);
+      const push_up = state.edge === "top" && is_top_push_up();
       const result = release_overscroll_drag(state, {
         velocity_px_ms: velocity,
         availability: current_availability(),
         now_ms,
+        commit_distance_px: config?.commit_distance_px,
+        disable_flick_commit: config?.disable_flick_commit,
+        top_edge_push_up: push_up,
       });
       if (result.decision === "commit" && result.edge) {
         set_state(result.state);
@@ -487,7 +525,7 @@ export function ElasticScrollView({
           offset_px: result.state.offset_px,
           velocity_px_ms: Math.max(
             0,
-            edge_outward_velocity(result.edge, velocity),
+            edge_outward_velocity(result.edge, velocity, push_up),
           ),
           trigger: "gesture",
         });
@@ -574,12 +612,14 @@ export function ElasticScrollView({
         // 同一手势从内容中段滚到边缘后继续朝外拖，也能接管橡皮筋。
         const edge: OverscrollEdge | null =
           dy > 0
-            ? is_at_top_edge(outer)
+            ? !is_top_push_up() && is_at_top_edge(outer)
               ? "top"
               : null
-            : is_at_bottom_edge(outer)
-              ? "bottom"
-              : null;
+            : is_top_push_up() && is_at_top_edge(outer)
+              ? "top"
+              : is_at_bottom_edge(outer)
+                ? "bottom"
+                : null;
         if (!edge) {
           // 还没到边缘：继续交给原生滚动，不拒绝本次手势。
           return;
@@ -623,6 +663,7 @@ export function ElasticScrollView({
           initial_offset_px: initial_offset,
           availability: current_availability(),
           now_ms,
+          commit_distance_px: layer_config_for(edge)?.commit_distance_px,
         });
         state = began;
         session.accepted = true;
@@ -642,15 +683,13 @@ export function ElasticScrollView({
         return;
       }
       const anchor_y = active.edge_anchor_y ?? active.start_y;
-      const outward =
-        active.edge === "top"
-          ? client_y - anchor_y
-          : -(client_y - anchor_y);
+      const outward = outward_raw_distance(active.edge, client_y, anchor_y);
       const raw = Math.max(0, active.base_raw_px + outward);
       const moved = move_overscroll_drag(state, {
         raw_distance_px: raw,
         availability: current_availability(),
         now_ms,
+        commit_distance_px: layer_config_for(active.edge)?.commit_distance_px,
       });
       set_state(moved);
       active.last_y = client_y;
@@ -887,6 +926,7 @@ export function ElasticScrollView({
         availability: current_availability(),
         initial_offset_px: initial_offset,
         now_ms,
+        commit_distance_px: layer_config_for(edge)?.commit_distance_px,
       });
       if (result.state === state) {
         return;

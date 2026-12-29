@@ -40,7 +40,7 @@ pub struct AppState {
     pub approvals: ApprovalRegistry,
     pub mcp: McpManager,
     pub scripts: crate::script::ScriptManager,
-    /// 插件宿主：统一插件目录、上游工具注册与内部工具执行。
+    /// 插件宿主：统一插件目录、工具注册表组装与数据提供者/主动服务解析。
     pub plugins: PluginHost,
     /// 摘要压缩缓存：只存内存，进程重启自然丢失。
     pub compaction_cache: CompactionCache,
@@ -175,18 +175,13 @@ pub fn run() {
             commands::plugin::set_plugin_enabled,
             commands::plugin::save_mcp_plugin,
             commands::plugin::delete_plugin,
+            commands::plugin::update_toolset_loading,
             commands::plugin::test_plugin,
             commands::plugin::import_script_plugin,
             commands::plugin::delete_script_plugin,
             commands::plugin::list_script_plugins,
             commands::proactive::resolve_proactive_home,
             commands::proactive::list_proactive_services,
-            // 旧 MCP 命令保留为薄兼容包装，底层仅操作 plugins 单一权威。
-            commands::mcp::list_mcp_servers,
-            commands::mcp::save_mcp_server,
-            commands::mcp::delete_mcp_server,
-            commands::mcp::set_mcp_server_enabled,
-            commands::mcp::test_mcp_server,
             commands::model_config::list_model_configs,
             commands::model_config::list_available_models,
             commands::model_config::list_model_infos,
