@@ -8,10 +8,7 @@ import type {
 import { getMemoryEmbeddingStatus } from "@/api/memory_api";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { readModelEffort, writeModelEffort } from "@/shared/lib/model_effort_preference";
-import {
-  resolveNewSessionModelSelection,
-  writeLastUsedModel,
-} from "@/shared/lib/new_session_model_preference";
+import { resolveNewSessionModelSelection } from "@/shared/lib/new_session_model_preference";
 import { Button } from "@/ui/primitives/button";
 import { EmptyState } from "@/ui/primitives/feedback";
 import { TextInput } from "@/ui/primitives/input";
@@ -100,13 +97,6 @@ export function ChatPage() {
     conversation_model_selections.set(selection_key_ref.current, next);
     // 每个模型记自己的档位：换到别的模型时读回它自己的上次选择。
     writeModelEffort(next.config_id, next.model, next.reasoning_effort);
-    if (next.config_id && next.model) {
-      writeLastUsedModel({
-        config_id: next.config_id,
-        model: next.model,
-        reasoning_effort: next.reasoning_effort,
-      });
-    }
     setModelSelection(next);
   }
 

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bell, ExternalLink, Paperclip, Trash2 } from "lucide-react";
+import { Bell, Check, ExternalLink, Paperclip, Trash2 } from "lucide-react";
 import type { ScheduleOccurrence, ScheduleRecord } from "@/types/domain";
 import { openScheduleAttachment, pick_schedule_file } from "@/api/schedule_api";
 import { cn } from "@/shared/lib/cn";
@@ -173,14 +173,11 @@ export function ScheduleDetailDialog({
             ) : null}
 
             {record.kind === "todo" ? (
-              <div className="rounded-control bg-hover p-3">
-                <p className="text-[13px] text-fg-soft">
-                  子任务 {subtasks_done}/{record.subtasks.length}
-                </p>
+              <div className="flex items-center gap-3 text-[13px]">
+                <span className="w-16 shrink-0 text-muted">状态</span>
                 <Button
                   size="sm"
                   variant={is_done ? "secondary" : "primary"}
-                  className="mt-2"
                   onClick={() =>
                     void toggleStatus(
                       record.id,
@@ -197,31 +194,63 @@ export function ScheduleDetailDialog({
                       ? "标记未完成"
                       : "标记完成"}
                 </Button>
-                {record.subtasks.length > 0 ? (
-                  <div className="mt-3 flex flex-col gap-1">
-                    {record.subtasks.map((subtask) => (
-                      <label
-                        key={subtask.id}
-                        className="flex touch:min-h-11 touch:items-center gap-2 rounded-control px-2 py-1 text-[13.5px] text-fg"
+              </div>
+            ) : null}
+
+            {record.subtasks.length > 0 ? (
+              <div className="rounded-control bg-hover p-3">
+                <p className="text-[13px] font-medium text-fg-soft">
+                  子任务 {subtasks_done}/{record.subtasks.length}
+                </p>
+                <div className="mt-1.5 flex flex-col gap-0.5">
+                  {record.subtasks.map((subtask) => (
+                    <label
+                      key={subtask.id}
+                      className={cn(
+                        "group flex cursor-pointer items-start gap-2.5 rounded-control px-2 py-2",
+                        "transition-colors duration-[var(--duration-instant)] hover:bg-surface/70",
+                        "touch:min-h-11 fine:active:bg-surface/80",
+                      )}
+                    >
+                      {/* 原生 input 负责语义/键盘操作，视觉框跟随主题强调色 */}
+                      <input
+                        type="checkbox"
+                        checked={subtask.done}
+                        onChange={(event) =>
+                          void toggleSubtask(record.id, subtask.id, event.target.checked)
+                        }
+                        className="peer sr-only"
+                      />
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[6px] border-[1.5px]",
+                          "transition-[background-color,border-color,color] duration-[var(--duration-instant)]",
+                          "peer-focus-visible:ring-2 peer-focus-visible:ring-accent/35 peer-focus-visible:ring-offset-2",
+                          subtask.done
+                            ? "border-accent bg-accent text-accent-fg"
+                            : "border-line-strong bg-surface text-transparent group-hover:border-accent/60",
+                        )}
                       >
-                        <input
-                          type="checkbox"
-                          checked={subtask.done}
-                          onChange={(event) =>
-                            void toggleSubtask(record.id, subtask.id, event.target.checked)
-                          }
-                          className="size-4 accent-[var(--color-accent)]"
-                        />
-                        <span className={cn("min-w-0 flex-1", subtask.done && "line-through text-muted")}>
+                        {subtask.done ? <Check size={13} strokeWidth={2.75} /> : null}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span
+                          className={cn(
+                            "block break-words text-[13.5px] leading-5",
+                            subtask.done ? "text-muted line-through" : "text-fg",
+                          )}
+                        >
                           {subtask.title}
-                          {subtask.note ? (
-                            <span className="block text-[12px] text-muted">{subtask.note}</span>
-                          ) : null}
                         </span>
-                      </label>
-                    ))}
-                  </div>
-                ) : null}
+                        {subtask.note ? (
+                          <span className="mt-0.5 block break-words text-[12px] leading-4 text-muted">
+                            {subtask.note}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                  ))}
+                </div>
               </div>
             ) : null}
 

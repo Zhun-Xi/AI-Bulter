@@ -77,7 +77,7 @@ export function EmbeddingStatusBadge({
             在线记忆模型异常
             <button
               type="button"
-              onClick={() => navigate("/settings/model")}
+              onClick={() => navigate("/settings/model/selection")}
               className="touch-target ml-2 text-accent transition-opacity hover:opacity-80"
             >
               前往配置

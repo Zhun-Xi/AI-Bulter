@@ -90,9 +90,7 @@ export function SessionDrawer({
         // 收起时 visibility: hidden 本身就会把内容移出无障碍树。
         className={cn(
           "fixed bottom-0 left-0 top-[var(--safe-top)] z-40 flex flex-col overflow-hidden",
-          "rounded-r-panel bg-surface pb-[var(--safe-bottom)] shadow-float",
-          // 面板不参与布局测量，拖动时只改 transform。
-          "contain-[layout_paint]",
+          "rounded-r-[14px] bg-surface pb-[var(--safe-bottom)] shadow-float",
         )}
         style={{
           width,

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useOutlet } from "react-router-dom";
-import { PanelLeft, SquarePen } from "lucide-react";
+import { HatGlasses, PanelLeft, SquarePen } from "lucide-react";
 import type {
   ConversationAttachment,
   ModelConfigView,
@@ -296,6 +296,8 @@ export function ProactiveChatShell() {
     (state) => state.history_visible_fallback_title,
   );
   const session_conversations = useSessionStore((state) => state.conversations);
+  const draft_mode = useComposeDraftStore((state) => state.draft_mode);
+  const resetDraftMode = useComposeDraftStore((state) => state.resetDraftMode);
   const is_home = location.pathname === HOME_PATH;
   const has_home_conversation = is_home && chat_conversation_id !== null;
 
@@ -340,7 +342,14 @@ export function ProactiveChatShell() {
 
   function commitSelection(next: ChatModelSelection): void {
     writeModelEffort(next.config_id, next.model, next.reasoning_effort);
-    if (next.config_id && next.model) {
+    // 只在空白新会话草稿上选模型时计入「上次新会话模型」；
+    // 在已有会话里临时换模型不影响下一次新会话的默认选择。
+    if (
+      next.config_id &&
+      next.model &&
+      location.pathname === HOME_PATH &&
+      useChatStore.getState().conversation_id === null
+    ) {
       writeLastUsedModel({
         config_id: next.config_id,
         model: next.model,
@@ -422,6 +431,22 @@ export function ProactiveChatShell() {
       }
     }
   }, [location.pathname]);
+
+  // 从已有会话退回空白新会话草稿（如点了「新建会话」）时，
+  // 把模型选择同步为上次开启新会话时使用的模型。
+  const prev_has_home_conversation_ref = useRef(has_home_conversation);
+  useEffect(() => {
+    const had_conversation = prev_has_home_conversation_ref.current;
+    prev_has_home_conversation_ref.current = has_home_conversation;
+    if (!had_conversation || has_home_conversation) {
+      return;
+    }
+    const resolved = resolveNewSessionModelSelection(configs, effective_config_id);
+    if (resolved) {
+      syncSelection(resolved);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [has_home_conversation]);
 
   // 新建会话拿到后端回填的 id 后：绑定该会话、同步侧栏高亮，并留在当前 /chat 页面展示。
   useEffect(() => {
@@ -665,6 +690,16 @@ export function ProactiveChatShell() {
       }
       if (succeeded) {
         useComposeDraftStore.getState().clearNewSessionRequest();
+        // 临时/普通模式只作用于「新建的那一句」：会话建好后复位为普通，
+        // 后续追问仍发进当前已绑定的会话，下一次显式新建默认回到普通会话。
+        useComposeDraftStore.getState().resetDraftMode();
+        if (send_options.modelConfigId && send_options.model) {
+          writeLastUsedModel({
+            config_id: send_options.modelConfigId,
+            model: send_options.model,
+            reasoning_effort: send_options.reasoningEffort ?? null,
+          });
+        }
       }
       return succeeded;
     } catch (error) {
@@ -687,8 +722,9 @@ export function ProactiveChatShell() {
       pushToast(NO_MODEL_MESSAGE, "error");
       return false;
     }
+    const is_temp_draft = useComposeDraftStore.getState().draft_mode === "temp";
     const send_options: SendMessageOptions = {
-      isTemp: false,
+      isTemp: is_temp_draft,
       modelConfigId: selection.config_id,
       model: selection.model,
       reasoningEffort: selection.reasoning_effort,
@@ -697,7 +733,8 @@ export function ProactiveChatShell() {
 
     // 1. 当前已展示某个会话（当前会话视图 /chat 或历史页已绑定会话）且非显式新建：
     //    始终发进当前正在看的这个会话，不跨会话、也不因超时换会话。
-    if (!force_new_check()) {
+    //    临时模式下一句必须新建临时会话，绝不发进正在看的旧会话。
+    if (!force_new_check() && !is_temp_draft) {
       const active_target =
         location.pathname === "/chat/history"
           ? useHistoryStore.getState().bound_conversation_id
@@ -875,6 +912,19 @@ export function ProactiveChatShell() {
         className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
       >
         <div className="relative z-10 mx-auto w-full max-w-[780px] px-3 pb-[calc(12px+var(--mobile-tab-bar-offset))] md:px-6 md:pb-3">
+          {draft_mode === "temp" ? (
+            <div className="mb-2 flex justify-center">
+              <button
+                type="button"
+                onClick={() => resetDraftMode()}
+                className="pointer-events-auto inline-flex items-center gap-2 rounded-pill bg-accent-soft px-3 py-1 text-[12px] text-accent shadow-sm"
+              >
+                <HatGlasses size={13} aria-hidden="true" />
+                <span>临时会话模式 · 对话不会保存</span>
+                <span className="font-medium underline underline-offset-2">取消</span>
+              </button>
+            </div>
+          ) : null}
           <div className="pointer-events-auto">
             <ChatComposer
               {...composer_binding}

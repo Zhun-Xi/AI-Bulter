@@ -36,8 +36,8 @@ export const TIME_RANGE_LABELS: Record<MemoryTimeRange, string> = {
   older: "更早",
 };
 
-const CATEGORY_CHIPS: { value: MemoryCategory | "all"; label: string }[] = [
-  { value: "all", label: "全部" },
+const CATEGORY_OPTIONS: { value: string; label: string }[] = [
+  { value: "all", label: "全部分类" },
   { value: "fact", label: CATEGORY_LABELS.fact },
   { value: "preference", label: CATEGORY_LABELS.preference },
   { value: "plan", label: CATEGORY_LABELS.plan },
@@ -93,8 +93,8 @@ export interface MemoryFilterBarProps {
 /**
  * 记忆列表筛选栏：
  * - 主行：搜索框 + 状态分段（PillTrack）+ 更多筛选切换钮；
- * - 次行：分类胶囊条 + 计数与按需出现的重置钮；
- * - 折叠行：低频的「来源」与「时间段」筛选。
+ * - 次行：计数与按需出现的重置钮；
+ * - 折叠行：「分类」「来源」与「时间段」下拉筛选。
  */
 export function MemoryFilterBar({
   filters,
@@ -106,7 +106,9 @@ export function MemoryFilterBar({
   const [is_advanced_open, setAdvancedOpen] = useState(false);
   const has_filter = hasActiveMemoryFilter(filters);
   const advanced_active_count =
-    (filters.source !== "all" ? 1 : 0) + (filters.time_range !== "all" ? 1 : 0);
+    (filters.category !== "all" ? 1 : 0) +
+    (filters.source !== "all" ? 1 : 0) +
+    (filters.time_range !== "all" ? 1 : 0);
 
   return (
     <div className="flex flex-col gap-2.5 rounded-card bg-surface p-3 shadow-card">
@@ -134,7 +136,7 @@ export function MemoryFilterBar({
             type="button"
             aria-expanded={is_advanced_open}
             aria-label="更多筛选条件"
-            title="来源与时间段筛选"
+            title="分类、来源与时间段筛选"
             onClick={() => setAdvancedOpen((prev) => !prev)}
             className={cn(
               "relative inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-control px-3 text-[13px] transition-[background-color,color,transform] duration-[var(--duration-instant)] touch:min-h-11 fine:active:scale-[0.97]",
@@ -154,53 +156,32 @@ export function MemoryFilterBar({
         </div>
       </div>
 
-      {/* 次行：分类胶囊 + 统计与按需重置 */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="radiogroup"
-          aria-label="记忆分类筛选"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {CATEGORY_CHIPS.map((chip) => {
-            const selected = filters.category === chip.value;
-            return (
-              <button
-                key={chip.value}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                onClick={() => on_change({ ...filters, category: chip.value })}
-                className={cn(
-                  "inline-flex h-7 items-center rounded-pill px-2.5 text-[12.5px] transition-[background-color,color,transform] duration-[var(--duration-instant)] touch:min-h-11 fine:active:scale-[0.97]",
-                  selected
-                    ? "bg-accent-soft font-medium text-accent"
-                    : "bg-fg/[0.045] text-fg-soft hover:bg-fg/[0.075] hover:text-fg",
-                )}
-              >
-                {chip.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {has_filter ? (
-            <button
-              type="button"
-              onClick={on_reset}
-              className="inline-flex h-7 items-center gap-1 rounded-pill px-2 text-[12px] text-accent transition-colors duration-[var(--duration-instant)] hover:bg-accent-soft touch:min-h-11"
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-              重置
-            </button>
-          ) : null}
-          <span className="tabular-nums text-[12px] text-muted">{count_label}</span>
-        </div>
+      {/* 次行：统计与按需重置 */}
+      <div className="flex items-center justify-end gap-2">
+        {has_filter ? (
+          <button
+            type="button"
+            onClick={on_reset}
+            className="inline-flex h-7 items-center gap-1 rounded-pill px-2 text-[12px] text-accent transition-colors duration-[var(--duration-instant)] hover:bg-accent-soft touch:min-h-11"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            重置
+          </button>
+        ) : null}
+        <span className="tabular-nums text-[12px] text-muted">{count_label}</span>
       </div>
 
-      {/* 折叠区：来源与时间段 */}
+      {/* 折叠区：分类、来源与时间段 */}
       <Collapse open={is_advanced_open}>
-        <div className="grid grid-cols-2 gap-2 border-t border-line pt-2.5">
+        <div className="grid grid-cols-1 gap-2 border-t border-line pt-2.5 sm:grid-cols-3">
+          <SelectDropdown
+            aria_label="分类"
+            value={filters.category}
+            options={CATEGORY_OPTIONS}
+            onChange={(value) =>
+              on_change({ ...filters, category: value as MemoryFilters["category"] })
+            }
+          />
           <SelectDropdown
             aria_label="来源"
             value={filters.source}

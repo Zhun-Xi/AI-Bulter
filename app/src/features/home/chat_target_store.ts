@@ -33,17 +33,23 @@ export function markConversationTarget(id: string): void {
   useChatTargetStore.getState().setConversationTarget(id);
   useSessionStore.getState().select(id);
   useComposeDraftStore.getState().clearNewSessionRequest();
+  useComposeDraftStore.getState().resetDraftMode();
 }
 
 /**
  * 显式新建会话：清空聊天视图、设置 force_new，使下一次发送一定新建会话。
  * 同时让 chatTarget 指向 new，保证点其它页再回「聊天」仍是这个新会话草稿。
+ *
+ * 默认把草稿模式重置为普通；侧栏已选中「临时会话」时传 `preserveDraftMode: true`，
+ * 让用户点「新建会话」直接进入临时会话草稿而不是被取消勾选。
  */
-export function requestFreshNewSession(): void {
+export function requestFreshNewSession(options?: { preserveDraftMode?: boolean }): void {
   useChatStore.getState().clear();
   useHistoryStore.getState().set_bound_conversation(null);
   useSessionStore.getState().select(null);
-  useComposeDraftStore.getState().resetDraftMode();
+  if (!options?.preserveDraftMode) {
+    useComposeDraftStore.getState().resetDraftMode();
+  }
   useComposeDraftStore.getState().clearDraft();
   useComposeDraftStore.getState().requestNewSession();
   useChatTargetStore.getState().setNewTarget();

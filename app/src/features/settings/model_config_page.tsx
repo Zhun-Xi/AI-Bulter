@@ -26,14 +26,6 @@ import type {
 } from "@/types/domain";
 import { cn } from "@/shared/lib/cn";
 import { progressPercent } from "@/shared/lib/embedding_progress";
-import {
-  readNewSessionModelPreference,
-  writeFixedDefaultModel,
-  writeLastUsedModel,
-  writeNewSessionModelMode,
-  type NewSessionModelMode,
-  type NewSessionModelPreference,
-} from "@/shared/lib/new_session_model_preference";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { MODEL_SETTINGS_TAB_BAR_CONFIG, MODEL_SETTINGS_TAB_ENTRIES } from "@/app/shell/nav_entries";
 import { usePageChrome } from "@/app/shell/page_chrome";
@@ -68,11 +60,6 @@ import { isPresetProviderConfig } from "./provider_editor_page";
 import { useSettingsEmbedded } from "./settings_embedded";
 
 type SummaryModelMode = "follow" | "fixed";
-
-const NEW_SESSION_MODE_OPTIONS: { value: NewSessionModelMode; label: string }[] = [
-  { value: "last", label: "沿用上次" },
-  { value: "fixed", label: "固定默认" },
-];
 
 const SUMMARY_STRATEGY_OPTIONS: { value: ThinkingSummaryStrategy; label: string }[] = [
   { value: "none", label: "不摘要，仅显示正在思考" },
@@ -247,7 +234,7 @@ function StrategyHelpButton() {
   );
 }
 
-/** 页签 1：选用模型（新会话默认模型 + 思考摘要模型配置 + 记忆模型）。 */
+/** 页签 1：选用模型（思考摘要模型配置 + 记忆模型）。 */
 export function ModelConfigPage() {
   const pushToast = useAppStore((state) => state.pushToast);
   const configs = useModelConfigStore((state) => state.configs);
@@ -265,9 +252,6 @@ export function ModelConfigPage() {
   const saveEmbeddingConfig = useMemoryEmbeddingStore((state) => state.saveConfig);
   const rebuildEmbeddings = useMemoryEmbeddingStore((state) => state.rebuildEmbeddings);
 
-  const [session_pref, setSessionPref] = useState<NewSessionModelPreference>(() =>
-    readNewSessionModelPreference(),
-  );
   const [draft_settings, setDraftSettings] = useState(process_settings);
   const [wants_fixed_summary, setWantsFixedSummary] = useState(false);
   const [wants_remote_memory, setWantsRemoteMemory] = useState(false);
@@ -295,25 +279,6 @@ export function ModelConfigPage() {
     setDraftSettings(process_settings);
   }, [process_settings]);
 
-  const active_session_ref =
-    session_pref.mode === "last" ? session_pref.last : session_pref.fixed;
-  const session_resolved = resolveModelEntry(
-    configs,
-    active_session_ref?.config_id,
-    active_session_ref?.model,
-    effective_config_id,
-  );
-  const session_selection: ChatModelSelection = {
-    config_id: session_resolved.config?.id ?? null,
-    model: session_resolved.model,
-    reasoning_effort:
-      active_session_ref &&
-      active_session_ref.config_id === session_resolved.config?.id &&
-      active_session_ref.model === session_resolved.model
-        ? active_session_ref.reasoning_effort
-        : null,
-  };
-
   const has_saved_summary_model = Boolean(
     draft_settings.summaryModelConfigId && draft_settings.summaryModel,
   );
@@ -338,26 +303,6 @@ export function ModelConfigPage() {
     if (!ok) {
       setDraftSettings(previous);
     }
-  }
-
-  function handleSessionModeChange(mode: NewSessionModelMode): void {
-    setSessionPref(writeNewSessionModelMode(mode));
-  }
-
-  function handleSessionModelChange(selection: ChatModelSelection): void {
-    if (!selection.config_id || !selection.model) {
-      return;
-    }
-    const stored = {
-      config_id: selection.config_id,
-      model: selection.model,
-      reasoning_effort: selection.reasoning_effort,
-    };
-    setSessionPref(
-      session_pref.mode === "last"
-        ? writeLastUsedModel(stored)
-        : writeFixedDefaultModel(stored),
-    );
   }
 
   function handleStrategyChange(strategy: ThinkingSummaryStrategy): void {
@@ -463,37 +408,7 @@ export function ModelConfigPage() {
   const is_waiting_models = is_configs_loading && configs.length === 0;
 
   return (
-    <ModelSettingsLayout title="模型">
-      <section className="flex flex-col gap-2">
-        <GroupLabel>新会话默认模型</GroupLabel>
-        <Surface className="flex flex-col gap-3 p-3.5">
-          <SegmentedControl
-            aria_label="新会话默认模型模式"
-            options={NEW_SESSION_MODE_OPTIONS}
-            value={session_pref.mode}
-            onChange={handleSessionModeChange}
-          />
-          <ModelSelector
-            configs={configs}
-            selection={session_selection}
-            on_selection_change={handleSessionModelChange}
-            show_manage_configs={false}
-            render_trigger={({ open, on_click, on_long_press }) => (
-              <ModelPickerCard
-                config={session_resolved.config}
-                model={session_resolved.model}
-                is_loading={is_waiting_models}
-                aria_expanded={open}
-                empty_title="尚未配置模型"
-                empty_hint="可前往底部「新增来源」添加服务商"
-                on_click={on_click}
-                on_long_press={on_long_press}
-              />
-            )}
-          />
-        </Surface>
-      </section>
-
+    <ModelSettingsLayout title="选用模型">
       <section className="flex flex-col gap-2">
         <GroupLabel>思考摘要模型配置</GroupLabel>
         <Surface className="flex flex-col p-3.5">
@@ -1036,9 +951,9 @@ export function ModelProvidersPage() {
   }
 
   return (
-    <ModelSettingsLayout title="来源渠道">
+    <ModelSettingsLayout title="管理服务商">
       {is_loading && configs.length === 0 ? (
-        <p className="py-10 text-center text-[13px] text-fg-soft">正在加载来源渠道…</p>
+        <p className="py-10 text-center text-[13px] text-fg-soft">正在加载服务商…</p>
       ) : last_error && configs.length === 0 ? (
         <div className="flex flex-col items-start gap-2 rounded-card bg-danger-soft px-4 py-3">
           <p className="text-[13px] text-danger">{last_error}</p>

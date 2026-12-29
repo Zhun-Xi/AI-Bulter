@@ -114,7 +114,7 @@ export function DesktopShell({ page }: { page: ReactNode }) {
             role="dialog"
             aria-modal
             aria-label="会话列表"
-            className="fixed bottom-0 left-0 z-40 flex flex-col overflow-hidden rounded-r-panel bg-surface shadow-float"
+            className="fixed bottom-0 left-0 z-40 flex flex-col overflow-hidden rounded-r-[14px] bg-surface shadow-float"
             style={{ top: TITLEBAR_HEIGHT, width: sidebar_width }}
           >
             <div ref={overlay_content_ref} className="flex h-full min-h-0 flex-col">

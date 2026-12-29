@@ -9,7 +9,7 @@ import { useLocation, useNavigate, type NavigateFunction } from "react-router-do
  */
 export function resolveParentPath(pathname: string): string {
   if (/^\/settings\/model\/providers\/[^/]+$/.test(pathname)) {
-    return "/settings/model/providers";
+    return "/settings/model";
   }
   if (pathname === "/settings") {
     return "/chat";

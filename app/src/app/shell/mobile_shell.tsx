@@ -81,12 +81,10 @@ export function MobileShell({ page }: { page: ReactNode }) {
         } as React.CSSProperties
       }
     >
-      {/* 内容区：抽屉拉开时整体右移一点（对齐 DSH Go 的 _SideParallax，14%）。
-          只做 translate，不做 scale——缩放会让下层内容重新栅格化，反而更卡。 */}
-      <div
-        ref={drawer.content_ref}
-        className="relative flex min-h-0 flex-1 flex-col overflow-hidden will-change-transform"
-      >
+      {/* 内容区保持静止：抽屉直接盖在上面。
+          不再做 14% 视差右移——移动内容区会让顶栏 6 层 GradualBlur（backdrop-filter）
+          每帧重算背景采样，实测在打开动画中造成 50–83ms 的掉帧尖峰。 */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <PageHeaderHost />
         {page}
       </div>

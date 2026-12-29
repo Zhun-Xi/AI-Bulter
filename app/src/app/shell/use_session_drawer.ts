@@ -22,9 +22,6 @@ const EDGE_SLACK_PX = 24;
 /** 遮罩最深的不透明度；与 DSH Go 浅色主题的 `scrim @ 0.32` 一致。 */
 const SCRIM_MAX_OPACITY = 0.32;
 
-/** 下层内容跟随抽屉右移的比例；对齐 DSH Go `_SideParallax` 的 0.14。 */
-const PARALLAX_SHARE = 0.14;
-
 /**
  * 侧边抽屉的开合控制器。
  *
@@ -45,8 +42,6 @@ export interface SessionDrawerController {
   panel_ref: React.RefObject<HTMLDivElement | null>;
   /** 遮罩元素：不透明度写在它身上。 */
   mask_ref: React.RefObject<HTMLDivElement | null>;
-  /** 下层内容：抽屉拉开时右移一点，产生纵深感。 */
-  content_ref: React.RefObject<HTMLDivElement | null>;
   /** 当前进度 0–1；拖动跟手时读写它。 */
   progress_ref: React.MutableRefObject<number>;
   /** 面板内容是否该真正渲染（首次打开后置真并保持）。 */
@@ -70,7 +65,6 @@ export interface SessionDrawerController {
 export function useSessionDrawer(width: number): SessionDrawerController {
   const panel_ref = useRef<HTMLDivElement | null>(null);
   const mask_ref = useRef<HTMLDivElement | null>(null);
-  const content_ref = useRef<HTMLDivElement | null>(null);
   const is_open = useAppStore((state) => state.is_session_drawer_open);
   const [is_content_mounted, setContentMounted] = useState(false);
 
@@ -81,7 +75,6 @@ export function useSessionDrawer(width: number): SessionDrawerController {
   const animation_ref = useRef<{
     panel: Animation;
     mask: Animation | null;
-    content: Animation | null;
   } | null>(null);
   /** 手势起手时的进度，用于把像素位移换算成进度增量。 */
   const gesture_start_ref = useRef(0);
@@ -103,11 +96,6 @@ export function useSessionDrawer(width: number): SessionDrawerController {
     if (mask) {
       mask.style.opacity = String(progress * SCRIM_MAX_OPACITY);
       mask.style.visibility = progress <= 0 ? "hidden" : "visible";
-    }
-    const content = content_ref.current;
-    if (content) {
-      const shift = progress * PARALLAX_SHARE * width_ref.current;
-      content.style.transform = shift === 0 ? "" : `translate3d(${shift}px, 0, 0)`;
     }
   }, []);
 
@@ -144,8 +132,23 @@ export function useSessionDrawer(width: number): SessionDrawerController {
     paint(readLiveProgress());
     running.panel.cancel();
     running.mask?.cancel();
-    running.content?.cancel();
   }, [paint, readLiveProgress]);
+
+  // 空闲时预挂载会话列表：等用户第一次点按钮/右滑时，列表早已在屏外面板里挂好，
+  // 开合动画起步那一帧不再背负几十行会话（及各自菜单/弹窗组件）的挂载成本。
+  useEffect(() => {
+    if (is_content_mounted) {
+      return;
+    }
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(() => setContentMounted(true), {
+        timeout: 800,
+      });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = window.setTimeout(() => setContentMounted(true), 400);
+    return () => window.clearTimeout(timer);
+  }, [is_content_mounted]);
 
   /**
    * 播到目标进度。
@@ -171,6 +174,17 @@ export function useSessionDrawer(width: number): SessionDrawerController {
       if (prefersReducedMotion()) {
         paint(target);
         return;
+      }
+
+      // 从收起态起步时 paint(0) 把面板和遮罩设成了 visibility: hidden；
+      // 这里只播 transform/opacity 动画而不改内联 visibility 的话，
+      // 动画全程都在“隐身”滑行，直到 finished 里 paint(target) 才突然现身。
+      paint(from);
+      if (panel_ref.current) {
+        panel_ref.current.style.visibility = "visible";
+      }
+      if (mask_ref.current) {
+        mask_ref.current.style.visibility = "visible";
       }
 
       const width_px = width_ref.current || 1;
@@ -211,21 +225,6 @@ export function useSessionDrawer(width: number): SessionDrawerController {
       );
 
       const mask = mask_ref.current;
-      const content = content_ref.current;
-      const content_animation = content
-        ? content.animate(
-            frames.map((frame) => ({
-              offset: frame.offset,
-              transform: `translate3d(${
-                Math.max(0, Math.min(1, from + distance * frame.value)) *
-                PARALLAX_SHARE *
-                width_px
-              }px, 0, 0)`,
-            })),
-            { duration, easing, fill: "both" },
-          )
-        : null;
-
       const mask_animation = mask
         ? mask.animate(
             frames.map((frame) => ({
@@ -238,7 +237,7 @@ export function useSessionDrawer(width: number): SessionDrawerController {
           )
         : null;
 
-      const entry = { panel: animation, mask: mask_animation, content: content_animation };
+      const entry = { panel: animation, mask: mask_animation };
       animation_ref.current = entry;
       void animation.finished.then(
         () => {
@@ -252,16 +251,12 @@ export function useSessionDrawer(width: number): SessionDrawerController {
           paint(target);
           animation.cancel();
           mask_animation?.cancel();
-          content_animation?.cancel();
-          // 面板已停稳再挂列表：滑动过程完全不付渲染成本，
-          // 首次打开也不会在起步那一帧卡一下。
           if (target >= 1) {
             setContentMounted(true);
           }
         },
         () => {
           mask_animation?.cancel();
-          content_animation?.cancel();
         },
       );
     },
@@ -365,7 +360,6 @@ export function useSessionDrawer(width: number): SessionDrawerController {
       animation_ref.current = null;
       running?.panel.cancel();
       running?.mask?.cancel();
-      running?.content?.cancel();
     },
     [],
   );
@@ -373,7 +367,6 @@ export function useSessionDrawer(width: number): SessionDrawerController {
   return {
     panel_ref,
     mask_ref,
-    content_ref,
     progress_ref,
     is_content_mounted,
     begin,

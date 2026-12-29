@@ -231,7 +231,7 @@ export function EmbeddingDownloadPrompt({
 
   function handleOpenModelConfig(): void {
     on_close?.();
-    navigate("/settings/model");
+    navigate("/settings/model/selection");
   }
 
   return (

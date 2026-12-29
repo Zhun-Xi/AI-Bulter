@@ -43,8 +43,12 @@ export const MAIN_ROUTE_OBJECTS: RouteObject[] = [
 /** 设置页子路由表：移动端整页使用，桌面端装在设置弹层右栏里。 */
 export const SETTINGS_ROUTE_OBJECTS: RouteObject[] = [
   { path: "/settings", element: <SettingsPage /> },
-  { path: "/settings/model", element: <ModelConfigPage /> },
-  { path: "/settings/model/providers", element: <ModelProvidersPage /> },
+  { path: "/settings/model", element: <ModelProvidersPage /> },
+  { path: "/settings/model/selection", element: <ModelConfigPage /> },
+  {
+    path: "/settings/model/providers",
+    element: <Navigate to="/settings/model" replace />,
+  },
   { path: "/settings/model/providers/:configId", element: <ProviderEditorPage /> },
   {
     path: "/settings/model/add",

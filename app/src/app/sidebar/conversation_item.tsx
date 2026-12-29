@@ -5,6 +5,7 @@ import {
   Check,
   Folder,
   FolderInput,
+  ListChecks,
   Pencil,
   Pin,
   PinOff,
@@ -36,12 +37,20 @@ export interface ConversationItemProps {
   conversation: ConversationSummary;
   is_active: boolean;
   on_navigate?: () => void;
+  is_selecting?: boolean;
+  is_selected?: boolean;
+  on_toggle_select?: (conversation_id: string) => void;
+  on_enter_select?: (conversation_id: string) => void;
 }
 
 export function ConversationItem({
   conversation,
   is_active,
   on_navigate,
+  is_selecting = false,
+  is_selected = false,
+  on_toggle_select,
+  on_enter_select,
 }: ConversationItemProps) {
   const is_narrow = useIsNarrow();
   const navigate = useNavigate();
@@ -100,11 +109,15 @@ export function ConversationItem({
       suppress_click.current = false;
       return;
     }
+    if (is_selecting) {
+      on_toggle_select?.(conversation.id);
+      return;
+    }
     openConversation();
   }
 
   function handlePointerDown(event: PointerEvent<HTMLDivElement>): void {
-    if (event.pointerType === "mouse") {
+    if (is_selecting || event.pointerType === "mouse") {
       return;
     }
     suppress_click.current = false;
@@ -168,14 +181,19 @@ export function ConversationItem({
   return (
     <>
       <div
-        role="button"
+        role={is_selecting ? "checkbox" : "button"}
         tabIndex={0}
-        aria-current={is_active ? "page" : undefined}
+        aria-checked={is_selecting ? is_selected : undefined}
+        aria-current={!is_selecting && is_active ? "page" : undefined}
         onClick={handleClick}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            openConversation();
+            if (is_selecting) {
+              on_toggle_select?.(conversation.id);
+            } else {
+              openConversation();
+            }
           }
         }}
         onPointerDown={handlePointerDown}
@@ -184,16 +202,30 @@ export function ConversationItem({
         onPointerCancel={clearLongPress}
         onContextMenu={(event) => {
           event.preventDefault();
-          setMenuOpen(true);
+          if (!is_selecting) {
+            setMenuOpen(true);
+          }
         }}
         className={cn(
           "group relative grid min-h-10 touch:min-h-11 w-full min-w-0 cursor-pointer select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 rounded-control py-1.5",
           SIDEBAR_ROW_X,
           "text-[14px] text-fg-soft transition-colors duration-[var(--duration-instant)] hover:bg-hover hover:text-fg",
-          is_active && "bg-accent-soft font-medium text-accent hover:bg-accent-soft hover:text-accent",
+          !is_selecting && is_active && "bg-accent-soft font-medium text-accent hover:bg-accent-soft hover:text-accent",
+          is_selecting && is_selected && "bg-accent-soft text-accent hover:bg-accent-soft",
         )}
       >
         <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
+          {is_selecting ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "inline-flex size-[18px] shrink-0 items-center justify-center rounded-[5px] transition-colors",
+                is_selected ? "bg-accent text-accent-fg" : "border border-fg/20 bg-transparent",
+              )}
+            >
+              {is_selected ? <Check size={12} strokeWidth={3} /> : null}
+            </span>
+          ) : null}
           <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
           {is_generating ? (
             <span
@@ -221,6 +253,7 @@ export function ConversationItem({
           {formatConversationTime(conversation.lastMessageAt)}
         </span>
 
+        {!is_selecting ? (
         <Menu open={is_menu_open} onOpenChange={setMenuOpen}>
           <SidebarRowMenuTrigger
             label="会话操作"
@@ -260,6 +293,10 @@ export function ConversationItem({
                 移动到文件夹
               </MenuItem>
             ) : null}
+            <MenuItem onSelect={() => on_enter_select?.(conversation.id)}>
+              <ListChecks size={15} />
+              多选
+            </MenuItem>
             <MenuSeparator />
             <MenuItem tone="danger" onSelect={() => setDeleteOpen(true)}>
               <Trash size={15} />
@@ -267,6 +304,7 @@ export function ConversationItem({
             </MenuItem>
           </MenuContent>
         </Menu>
+        ) : null}
       </div>
 
       <SidebarFormSheet

@@ -84,7 +84,7 @@ export function MemoryStatusBanner({
             size="sm"
             variant="secondary"
             className="shrink-0"
-            onClick={() => navigate("/settings/model")}
+            onClick={() => navigate("/settings/model/selection")}
           >
             前往配置
           </Button>
@@ -125,7 +125,7 @@ export function MemoryStatusBanner({
             size="sm"
             variant="secondary"
             className="shrink-0"
-            onClick={() => navigate("/settings/model")}
+            onClick={() => navigate("/settings/model/selection")}
           >
             前往处理
           </Button>
@@ -203,7 +203,7 @@ export function MemorySettingsSheet({
           type="button"
           onClick={() => {
             onOpenChange(false);
-            navigate("/settings/model");
+            navigate("/settings/model/selection");
           }}
           className="flex w-full flex-col gap-2 rounded-control bg-fg/[0.045] px-3.5 py-3 text-left transition-colors duration-[var(--duration-instant)] hover:bg-fg/[0.075]"
         >

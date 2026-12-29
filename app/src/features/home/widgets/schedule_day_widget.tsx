@@ -1,5 +1,16 @@
-import type { ProactiveScheduleItem, WidgetSize } from "@/types/domain";
+import { useCallback, useEffect, useState } from "react";
+import type {
+  ProactiveScheduleItem,
+  ScheduleOccurrence,
+  ScheduleRecord,
+  WidgetSize,
+} from "@/types/domain";
+import { getSchedule } from "@/api/schedule_api";
+import { readErrorMessage, useAppStore } from "@/stores/app_store";
+import { useScheduleStore } from "@/stores/schedule_store";
 import { ScheduleEventRow } from "@/features/schedule/schedule_event_block";
+import { ScheduleDetailDialog } from "@/features/schedule/schedule_detail_dialog";
+import { ScheduleEditorDialog } from "@/features/schedule/schedule_editor_dialog";
 import { compactEventDetail, formatChineseRange } from "@/features/schedule/schedule_format";
 import { SCHEDULE_HOUR_MS, formatClock } from "./schedule_widget_format";
 
@@ -104,6 +115,18 @@ function resolveVisibleEvents(
 /** 今日/明日全日日程小组件：整块事件（左上开始 / 左下结束）+ 非事件紧凑列表。 */
 export function ScheduleDayWidget({ size, props }: ScheduleDayWidgetProps) {
   const data = readData(props);
+  const [detail_item, setDetailItem] = useState<ProactiveScheduleItem | null>(null);
+  const openDetail = useCallback((item: ProactiveScheduleItem) => {
+    setDetailItem(item);
+  }, []);
+  const closeDetail = useCallback(() => {
+    setDetailItem(null);
+  }, []);
+  // 详情打开期间若首页重新求值（勾选完成/编辑保存触发 data_change），优先用最新实例快照。
+  const active_detail_item = detail_item
+    ? (data.occurrences.find((entry) => entry.occurrenceId === detail_item.occurrenceId) ??
+      detail_item)
+    : null;
   const is_2x2 = size === "2x2";
   const formatted_date = formatMonthDay(data.date);
   const event_items = data.occurrences
@@ -134,6 +157,7 @@ export function ScheduleDayWidget({ size, props }: ScheduleDayWidgetProps) {
   const aria_label = `${data.dayLabel}${formatted_date ? ` ${formatted_date}` : ""}的日程`;
 
   return (
+    <>
     <section
       aria-label={aria_label}
       className="flex h-full w-full flex-col gap-2 overflow-hidden rounded-card bg-surface p-3.5 text-fg shadow-card"
@@ -173,6 +197,8 @@ export function ScheduleDayWidget({ size, props }: ScheduleDayWidgetProps) {
                   title_attr={`${item.title} · ${time_label}${
                     item.detail ? ` · ${item.detail}` : ""
                   }`}
+                  on_click={() => openDetail(item)}
+                  aria_label={`查看「${item.title}」详情`}
                 />
               );
             })}
@@ -195,9 +221,12 @@ export function ScheduleDayWidget({ size, props }: ScheduleDayWidgetProps) {
                   ? `截止 ${formatClock(item.endAt)}`
                   : "待办";
             return (
-              <div
+              <button
                 key={item.occurrenceId || `${item.scheduleId}-${item.startAt}`}
-                className="flex h-6 min-w-0 items-center gap-2"
+                type="button"
+                onClick={() => openDetail(item)}
+                aria-label={`查看「${item.title}」详情`}
+                className="flex h-6 w-full min-w-0 items-center gap-2 rounded-control text-left transition-colors hover:bg-hover"
               >
                 <span
                   aria-hidden="true"
@@ -213,7 +242,7 @@ export function ScheduleDayWidget({ size, props }: ScheduleDayWidgetProps) {
                 <span className="shrink-0 tabular-nums text-[11.5px] text-muted">
                   {time_label}
                 </span>
-              </div>
+              </button>
             );
           })}
           {hidden_compact_count > 0 ? (
@@ -228,5 +257,95 @@ export function ScheduleDayWidget({ size, props }: ScheduleDayWidgetProps) {
         </p>
       ) : null}
     </section>
+    <WidgetScheduleDetail item={active_detail_item} on_close={closeDetail} />
+    </>
+  );
+}
+
+/** 首页日程小组件的详情与编辑弹窗宿主：复用日程页的详情/编辑器组件。 */
+function WidgetScheduleDetail({
+  item,
+  on_close,
+}: {
+  item: ProactiveScheduleItem | null;
+  on_close: () => void;
+}) {
+  const store_records = useScheduleStore((state) => state.records);
+  const refresh = useScheduleStore((state) => state.refresh);
+  const push_toast = useAppStore((state) => state.pushToast);
+  const [fetched_record, setFetchedRecord] = useState<ScheduleRecord | null>(null);
+  const [editing_record, setEditingRecord] = useState<ScheduleRecord | null>(null);
+
+  const schedule_id = item?.scheduleId ?? null;
+  const occurrence_id = item?.occurrenceId ?? null;
+
+  useEffect(() => {
+    if (schedule_id === null) {
+      setFetchedRecord(null);
+      return;
+    }
+    let cancelled = false;
+    void getSchedule(schedule_id)
+      .then((record) => {
+        if (!cancelled) {
+          setFetchedRecord(record);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          push_toast(readErrorMessage(error, "这条日程可能已被删除"), "error");
+          on_close();
+        }
+      });
+    // 拉齐 store.records：详情内的子任务勾选、状态切换、附件增删都会刷新 store.records。
+    void refresh();
+    return () => {
+      cancelled = true;
+    };
+    // occurrence_id 仅用于实例切换；同实例下的快照刷新不重复请求。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schedule_id, occurrence_id, on_close, refresh, push_toast]);
+
+  const record =
+    (item && store_records.find((entry) => entry.id === item.scheduleId)) ||
+    (fetched_record && item && fetched_record.id === item.scheduleId ? fetched_record : null);
+
+  const occurrence: ScheduleOccurrence | null =
+    item && record
+      ? {
+          occurrenceId: item.occurrenceId,
+          scheduleId: item.scheduleId,
+          kind: item.kind,
+          title: record.title,
+          startAt: item.startAt,
+          endAt: item.endAt,
+          status: item.status,
+          subtasksTotal: record.subtasks.length,
+          subtasksDone: record.subtasks.filter((subtask) => subtask.done).length,
+          reminderMethods: record.reminderMethods,
+          extraReminderTimes: [],
+          isRecurring: record.repeatRule !== null,
+        }
+      : null;
+
+  return (
+    <>
+      <ScheduleDetailDialog
+        open={item !== null && record !== null}
+        occurrence={occurrence}
+        record={record}
+        on_close={on_close}
+        on_edit={(next_record) => {
+          on_close();
+          setEditingRecord(next_record);
+        }}
+      />
+      <ScheduleEditorDialog
+        open={editing_record !== null}
+        initial={editing_record}
+        default_kind="todo"
+        on_close={() => setEditingRecord(null)}
+      />
+    </>
   );
 }

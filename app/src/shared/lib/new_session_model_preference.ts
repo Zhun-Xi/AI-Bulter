@@ -1,28 +1,17 @@
 import type { ModelConfigView, ModelReasoningEffort } from "@/types/domain";
 import { readModelEffort } from "@/shared/lib/model_effort_preference";
 
-/** 新会话默认模型策略：沿用上次 / 固定默认。 */
-export type NewSessionModelMode = "last" | "fixed";
-
 export interface StoredModelSelection {
   config_id: string;
   model: string;
   reasoning_effort: ModelReasoningEffort | null;
 }
 
-export interface NewSessionModelPreference {
-  mode: NewSessionModelMode;
-  fixed: StoredModelSelection | null;
+interface StoredLastUsedModel {
   last: StoredModelSelection | null;
 }
 
 const STORAGE_KEY = "ai-bulter:new-session-model-preference";
-
-const DEFAULT_PREFERENCE: NewSessionModelPreference = {
-  mode: "fixed",
-  fixed: null,
-  last: null,
-};
 
 function normalizeSelection(raw: unknown): StoredModelSelection | null {
   if (!raw || typeof raw !== "object") {
@@ -41,53 +30,26 @@ function normalizeSelection(raw: unknown): StoredModelSelection | null {
   return { config_id, model, reasoning_effort };
 }
 
-export function readNewSessionModelPreference(): NewSessionModelPreference {
+export function readLastUsedModel(): StoredModelSelection | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return { ...DEFAULT_PREFERENCE };
+      return null;
     }
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const mode: NewSessionModelMode = parsed?.mode === "last" ? "last" : "fixed";
-    return {
-      mode,
-      fixed: normalizeSelection(parsed?.fixed),
-      last: normalizeSelection(parsed?.last),
-    };
+    const parsed = JSON.parse(raw) as StoredLastUsedModel | null;
+    return normalizeSelection(parsed?.last);
   } catch {
-    return { ...DEFAULT_PREFERENCE };
+    return null;
   }
 }
 
-function writePreference(next: NewSessionModelPreference): void {
+/** 记录上次开启新会话时使用的模型（含思考档位），供下次新会话默认沿用。 */
+export function writeLastUsedModel(selection: StoredModelSelection): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ last: selection }));
   } catch {
     // 隐私模式下忽略写入异常，不影响当前会话。
   }
-}
-
-export function writeNewSessionModelMode(mode: NewSessionModelMode): NewSessionModelPreference {
-  const current = readNewSessionModelPreference();
-  const next: NewSessionModelPreference = { ...current, mode };
-  writePreference(next);
-  return next;
-}
-
-export function writeFixedDefaultModel(
-  selection: StoredModelSelection | null,
-): NewSessionModelPreference {
-  const current = readNewSessionModelPreference();
-  const next: NewSessionModelPreference = { ...current, fixed: selection };
-  writePreference(next);
-  return next;
-}
-
-export function writeLastUsedModel(selection: StoredModelSelection): NewSessionModelPreference {
-  const current = readNewSessionModelPreference();
-  const next: NewSessionModelPreference = { ...current, last: selection };
-  writePreference(next);
-  return next;
 }
 
 function isSelectionAvailable(
@@ -103,20 +65,19 @@ function isSelectionAvailable(
 
 /**
  * 解析新会话应使用的初始模型选择：
- * 优先按当前模式取 `last` 或 `fixed`，若不可用或未指定则回落到后端默认配置。
+ * 优先沿用上次开启新会话时的模型（仍可用时），否则回落到后端默认配置。
  */
 export function resolveNewSessionModelSelection(
   configs: ModelConfigView[],
   effective_config_id: string | null,
-  preference: NewSessionModelPreference = readNewSessionModelPreference(),
 ): StoredModelSelection | null {
-  const preferred = preference.mode === "last" ? preference.last : preference.fixed;
-  if (isSelectionAvailable(configs, preferred)) {
+  const last = readLastUsedModel();
+  if (isSelectionAvailable(configs, last)) {
     return {
-      config_id: preferred.config_id,
-      model: preferred.model,
+      config_id: last.config_id,
+      model: last.model,
       reasoning_effort:
-        preferred.reasoning_effort ?? readModelEffort(preferred.config_id, preferred.model),
+        last.reasoning_effort ?? readModelEffort(last.config_id, last.model),
     };
   }
   const fallback =

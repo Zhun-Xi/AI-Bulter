@@ -19,6 +19,9 @@ const START_HOUR = 0;
 const END_HOUR = 24;
 /** 桌面网格每小时的高度；窄屏按行排，不用这个值。 */
 const HOUR_HEIGHT_PX = 56;
+/** 窄屏连续时间轴每小时的高度与卡片最小高度（保证标题与时间两行不被裁切）。 */
+const NARROW_HOUR_HEIGHT_PX = 64;
+const NARROW_MIN_BLOCK_HEIGHT_PX = 48;
 const MIN_BLOCK_HEIGHT_PX = 30;
 /** 「现在」线滚进视野时上方留白：窄屏留出顶栏，桌面留出页头。 */
 const NOW_SCROLL_MARGIN_PX = { narrow: 64, wide: 160 };
@@ -32,7 +35,7 @@ export interface ScheduleTimelineViewProps {
   on_toggle: (occurrence: ScheduleOccurrence) => void;
 }
 
-/** 时间线视图：桌面是 0–24 点网格，窄屏退化为按小时分行。 */
+/** 时间线视图：桌面与窄屏共用 0–24 点连续网格，事件按真实起止时刻定位一次。 */
 export function ScheduleTimelineView({
   date,
   occurrences,
@@ -62,6 +65,7 @@ export function ScheduleTimelineView({
     return (
       <NarrowTimeline
         day_start={day_start}
+        day_end={day_end}
         blocks={blocks}
         reminders={reminders}
         cross_day_todos={cross_day_todos}
@@ -107,7 +111,7 @@ export function ScheduleTimelineView({
                   style={{ top: index * HOUR_HEIGHT_PX }}
                 />
               ))}
-              <DesktopBlocks
+              <TimelineBlocks
                 day_start={day_start}
                 day_end={day_end}
                 blocks={blocks}
@@ -139,14 +143,17 @@ export function ScheduleTimelineView({
   );
 }
 
-/** 桌面网格：贪心分列避免重叠。 */
-function DesktopBlocks({
+/** 连续网格日程块：贪心分列避免重叠，窄屏与桌面共用。 */
+function TimelineBlocks({
   day_start,
   day_end,
   blocks,
   now,
   on_open,
   on_toggle,
+  hour_height = HOUR_HEIGHT_PX,
+  min_block_height = MIN_BLOCK_HEIGHT_PX,
+  fill_height = false,
 }: {
   day_start: number;
   day_end: number;
@@ -154,6 +161,9 @@ function DesktopBlocks({
   now: number;
   on_open: (occurrence: ScheduleOccurrence) => void;
   on_toggle: (occurrence: ScheduleOccurrence) => void;
+  hour_height?: number;
+  min_block_height?: number;
+  fill_height?: boolean;
 }) {
   const effectiveEnd = (occurrence: ScheduleOccurrence): number =>
     occurrence.endAt ?? occurrence.startAt + 3_600_000;
@@ -220,10 +230,10 @@ function DesktopBlocks({
   return (
     <>
       {placements.map(({ occurrence, column, column_count, visible_start, visible_end }) => {
-        const top = ((visible_start - day_start) / 3_600_000) * HOUR_HEIGHT_PX;
+        const top = ((visible_start - day_start) / 3_600_000) * hour_height;
         const height = Math.max(
-          MIN_BLOCK_HEIGHT_PX,
-          ((visible_end - visible_start) / 3_600_000) * HOUR_HEIGHT_PX,
+          min_block_height,
+          ((visible_end - visible_start) / 3_600_000) * hour_height,
         );
         const width_percent = 100 / column_count;
         return (
@@ -242,6 +252,7 @@ function DesktopBlocks({
               is_overdue={isOccurrenceOverdue(occurrence, now)}
               on_open={() => on_open(occurrence)}
               on_toggle={() => on_toggle(occurrence)}
+              class_name={fill_height ? "h-full" : undefined}
             />
           </div>
         );
@@ -254,10 +265,12 @@ function ReminderMarkers({
   day_start,
   reminders,
   on_open,
+  hour_height = HOUR_HEIGHT_PX,
 }: {
   day_start: number;
   reminders: ScheduleOccurrence[];
   on_open: (occurrence: ScheduleOccurrence) => void;
+  hour_height?: number;
 }) {
   // 相邻 15 分钟内的提醒错开 24px 叠放，避免互相遮住。
   const sorted = [...reminders].sort((left, right) => left.startAt - right.startAt);
@@ -273,12 +286,12 @@ function ReminderMarkers({
         }
         last_time = occurrence.startAt;
         const top =
-          ((occurrence.startAt - day_start) / 3_600_000) * HOUR_HEIGHT_PX +
+          ((occurrence.startAt - day_start) / 3_600_000) * hour_height +
           stack_index * 24;
         return (
           <div
             key={occurrence.occurrenceId}
-            className="absolute left-2 right-2"
+            className="absolute left-2 right-2 z-[1]"
             style={{ top }}
           >
             <ReminderMarker occurrence={occurrence} on_open={() => on_open(occurrence)} />
@@ -289,8 +302,16 @@ function ReminderMarkers({
   );
 }
 
-function NowLine({ day_start, now }: { day_start: number; now: number }) {
-  const top = ((now - day_start) / 3_600_000) * HOUR_HEIGHT_PX;
+function NowLine({
+  day_start,
+  now,
+  hour_height = HOUR_HEIGHT_PX,
+}: {
+  day_start: number;
+  now: number;
+  hour_height?: number;
+}) {
+  const top = ((now - day_start) / 3_600_000) * hour_height;
   return (
     <div
       className="pointer-events-none absolute inset-x-0 z-10 flex items-center"
@@ -306,9 +327,10 @@ function NowLine({ day_start, now }: { day_start: number; now: number }) {
   );
 }
 
-/** 窄屏：24 个小时行，行内堆叠该小时的块与提醒。 */
+/** 窄屏：与桌面一致的连续时间轴，事件只画一次，纵向位置与高度按时长比例计算。 */
 function NarrowTimeline({
   day_start,
+  day_end,
   blocks,
   reminders,
   cross_day_todos,
@@ -318,6 +340,7 @@ function NarrowTimeline({
   on_toggle,
 }: {
   day_start: number;
+  day_end: number;
   blocks: ScheduleOccurrence[];
   reminders: ScheduleOccurrence[];
   cross_day_todos: ScheduleOccurrence[];
@@ -327,94 +350,91 @@ function NarrowTimeline({
   on_toggle: (occurrence: ScheduleOccurrence) => void;
 }) {
   const scroll_ref = useRef<HTMLDivElement | null>(null);
-  const now_row_ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const container = scroll_ref.current;
-    const row = now_row_ref.current;
-    if (!container || !row || !is_today) {
+    if (!container) {
       return;
     }
-    container.scrollTop = Math.max(0, row.offsetTop - NOW_SCROLL_MARGIN_PX.narrow);
+    const to_px = (timestamp: number): number =>
+      ((timestamp - day_start) / 3_600_000) * NARROW_HOUR_HEIGHT_PX;
+    if (is_today) {
+      container.scrollTop = Math.max(0, to_px(now) - NOW_SCROLL_MARGIN_PX.narrow);
+      return;
+    }
+    const first_start = blocks.reduce(
+      (min, item) => Math.min(min, Math.max(item.startAt, day_start)),
+      Infinity,
+    );
+    container.scrollTop =
+      Number.isFinite(first_start) ? Math.max(0, to_px(first_start) - 24) : 7 * NARROW_HOUR_HEIGHT_PX;
+    // 只在切换日期时定位滚动位置；now 分钟级变化不抢用户手动滚动。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [day_start, is_today]);
 
-  const current_hour = new Date(now).getHours();
-  const day_date = new Date(day_start);
+  const hour_grid = Array.from({ length: END_HOUR - START_HOUR }, (_, index) => ({
+    hour: START_HOUR + index,
+    top: index * NARROW_HOUR_HEIGHT_PX,
+  }));
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <header className="flex shrink-0 items-baseline gap-2 pb-2">
         <h3 className="text-[15px] font-medium text-fg">{formatDayWithWeekday(day_start)}</h3>
-        <span className="text-[12px] text-muted">按小时排列</span>
+        <span className="text-[12px] text-muted">00:00–24:00 连续时间轴</span>
       </header>
       <ElasticScrollView
         scroll_ref={scroll_ref}
         className="min-h-0 flex-1 rounded-card bg-surface shadow-card"
       >
-        {Array.from({ length: END_HOUR - START_HOUR }, (_, index) => {
-          const hour = START_HOUR + index;
-          const hour_start = new Date(
-            day_date.getFullYear(),
-            day_date.getMonth(),
-            day_date.getDate(),
-            hour,
-          ).getTime();
-          const hour_end =
-            hour + 1 >= END_HOUR
-              ? addLocalDays(day_start, 1)
-              : new Date(
-                  day_date.getFullYear(),
-                  day_date.getMonth(),
-                  day_date.getDate(),
-                  hour + 1,
-                ).getTime();
-          const hour_blocks = blocks.filter(
-            (occurrence) =>
-              occurrence.startAt < hour_end && (occurrence.endAt ?? occurrence.startAt) >= hour_start,
-          );
-          const hour_reminders = reminders.filter(
-            (occurrence) => occurrence.startAt >= hour_start && occurrence.startAt < hour_end,
-          );
-          const is_current_hour = is_today && hour === current_hour;
-          return (
-            <div
-              key={hour}
-              ref={is_current_hour ? now_row_ref : undefined}
-              className="flex min-h-8 gap-2 border-b border-line px-2 py-1 last:border-b-0"
-            >
-              <span className="mt-1 w-12 shrink-0 rounded-pill bg-hover px-1.5 text-center text-[11px] tabular-nums text-muted">
+        <div
+          className="relative grid"
+          style={{
+            gridTemplateColumns: "52px minmax(0, 1fr)",
+            height: (END_HOUR - START_HOUR) * NARROW_HOUR_HEIGHT_PX,
+          }}
+        >
+          <div className="relative border-r border-line/70">
+            {hour_grid.map(({ hour, top }) => (
+              <span
+                key={hour}
+                className="absolute left-2 -translate-y-1/2 rounded-pill bg-hover px-1.5 text-[11px] tabular-nums text-muted"
+                style={{ top }}
+              >
                 {String(hour).padStart(2, "0")}:00
               </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                {is_current_hour ? (
-                  <div className="flex items-center gap-2">
-                    <span className="size-2 rounded-full bg-accent" />
-                    <span className="h-px flex-1 bg-accent/40" />
-                    <span className="rounded-pill bg-accent px-1.5 text-[10.5px] text-accent-fg">
-                      现在 {formatClock(now)}
-                    </span>
-                  </div>
-                ) : null}
-                {hour_blocks.map((occurrence) => (
-                  <ScheduleBlockCard
-                    key={occurrence.occurrenceId}
-                    occurrence={occurrence}
-                    is_overdue={isOccurrenceOverdue(occurrence, now)}
-                    on_open={() => on_open(occurrence)}
-                    on_toggle={() => on_toggle(occurrence)}
-                  />
-                ))}
-                {hour_reminders.map((occurrence) => (
-                  <ReminderMarker
-                    key={occurrence.occurrenceId}
-                    occurrence={occurrence}
-                    on_open={() => on_open(occurrence)}
-                  />
-                ))}
-              </div>
-            </div>
-          );
-        })}
+            ))}
+          </div>
+          <div className="relative">
+            {hour_grid.map(({ hour, top }) => (
+              <div
+                key={hour}
+                className="absolute inset-x-0 border-t border-line/60"
+                style={{ top }}
+              />
+            ))}
+            <TimelineBlocks
+              day_start={day_start}
+              day_end={day_end}
+              blocks={blocks}
+              now={now}
+              hour_height={NARROW_HOUR_HEIGHT_PX}
+              min_block_height={NARROW_MIN_BLOCK_HEIGHT_PX}
+              fill_height
+              on_open={on_open}
+              on_toggle={on_toggle}
+            />
+            <ReminderMarkers
+              day_start={day_start}
+              reminders={reminders}
+              hour_height={NARROW_HOUR_HEIGHT_PX}
+              on_open={on_open}
+            />
+            {is_today ? (
+              <NowLine day_start={day_start} now={now} hour_height={NARROW_HOUR_HEIGHT_PX} />
+            ) : null}
+          </div>
+        </div>
         {cross_day_todos.length > 0 ? (
           <CrossDayTodoList
             occurrences={cross_day_todos}
@@ -433,11 +453,13 @@ function ScheduleBlockCard({
   is_overdue,
   on_open,
   on_toggle,
+  class_name,
 }: {
   occurrence: ScheduleOccurrence;
   is_overdue: boolean;
   on_open: () => void;
   on_toggle: () => void;
+  class_name?: string;
 }) {
   const is_done = occurrence.status === "done";
   const style = SCHEDULE_KIND_STYLES[occurrence.kind];
@@ -453,10 +475,11 @@ function ScheduleBlockCard({
         }
       }}
       className={cn(
-        "flex min-w-0 items-start gap-2 overflow-hidden rounded-control bg-hover/70 px-2 py-1.5 text-left",
+        "flex min-w-0 items-start gap-2 overflow-hidden rounded-control bg-hover px-2 py-1.5 text-left shadow-[0_1px_2px_rgba(16,24,40,0.04)]",
         "transition-colors hover:bg-hover",
         is_overdue && "ring-1 ring-danger/40",
         is_done && "opacity-60",
+        class_name,
       )}
     >
       <span className={cn("w-1 self-stretch shrink-0 rounded-pill", style.bar_class)} />

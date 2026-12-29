@@ -108,25 +108,26 @@ export const GENERAL_SETTINGS_ENTRIES = SETTINGS_NAV_ENTRIES.filter(
   (entry) => entry.to !== "/settings/model" && entry.to !== "/settings/plugins",
 );
 
-/** 模型配置区底栏的三个页面：选用模型、管理服务商、新增来源。 */
+/** 模型配置区底栏的三个页面：管理服务商（默认首页）、新增来源、选用模型（末位）。 */
 export const MODEL_SETTINGS_TAB_ENTRIES: NavEntry[] = [
   {
     to: "/settings/model",
-    label: "选用模型",
-    icon: Cpu,
-    matchPath: (pathname) => pathname === "/settings/model",
-  },
-  {
-    to: "/settings/model/providers",
     label: "管理服务商",
     icon: Server,
-    matchPath: (pathname) => pathname === "/settings/model/providers",
+    matchPath: (pathname) =>
+      pathname === "/settings/model" || pathname.startsWith("/settings/model/providers"),
   },
   {
     to: "/settings/model/add",
     label: "新增来源",
     icon: PlusCircle,
     matchPath: (pathname) => pathname === "/settings/model/add",
+  },
+  {
+    to: "/settings/model/selection",
+    label: "选用模型",
+    icon: Cpu,
+    matchPath: (pathname) => pathname === "/settings/model/selection",
   },
 ];
 

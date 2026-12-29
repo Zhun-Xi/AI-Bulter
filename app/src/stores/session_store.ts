@@ -17,6 +17,11 @@ import { isTauriEnv } from "@/api/transport";
 import type { ConversationFolder, ConversationSummary } from "@/types/domain";
 import { useAppStore, readErrorMessage } from "@/stores/app_store";
 
+export interface BatchResult {
+  succeeded: number;
+  failed: number;
+}
+
 interface SessionState {
   conversations: ConversationSummary[];
   folders: ConversationFolder[];
@@ -29,6 +34,8 @@ interface SessionState {
   /** 以下操作返回是否成功，调用方据此决定是否提示成功或跳转。 */
   rename: (conversation_id: string, title: string) => Promise<boolean>;
   remove: (conversation_id: string) => Promise<boolean>;
+  removeMany: (conversation_ids: string[]) => Promise<BatchResult>;
+  moveManyToFolder: (conversation_ids: string[], folder_id: string | null) => Promise<BatchResult>;
   togglePin: (conversation_id: string) => Promise<boolean>;
   createFolder: (name: string) => Promise<boolean>;
   renameFolder: (folder_id: string, name: string) => Promise<boolean>;
@@ -129,6 +136,44 @@ export const useSessionStore = create<SessionState>()((set, get) => {
         reportError(error, "删除会话失败");
         return false;
       }
+    },
+    removeMany: async (conversation_ids) => {
+      if (conversation_ids.length === 0) {
+        return { succeeded: 0, failed: 0 };
+      }
+      // 先并发停止所有生成并等收尾（避免多条流式会话串行各等 3 秒），再逐个删除。
+      await Promise.all(conversation_ids.map((id) => stopGenerationAndWait(id)));
+      let succeeded = 0;
+      let failed = 0;
+      const deleted_ids = new Set<string>();
+      for (const id of conversation_ids) {
+        try {
+          await deleteConversation(id);
+          deleted_ids.add(id);
+          succeeded += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (get().current_conversation_id && deleted_ids.has(get().current_conversation_id!)) {
+        set({ current_conversation_id: null });
+      }
+      await get().refresh();
+      return { succeeded, failed };
+    },
+    moveManyToFolder: async (conversation_ids, folder_id) => {
+      let succeeded = 0;
+      let failed = 0;
+      for (const id of conversation_ids) {
+        try {
+          await moveConversationToFolder(id, folder_id);
+          succeeded += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      await get().refresh();
+      return { succeeded, failed };
     },
     togglePin: async (conversation_id) => {
       try {

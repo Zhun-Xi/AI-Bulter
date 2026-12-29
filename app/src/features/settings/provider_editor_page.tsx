@@ -41,7 +41,7 @@ import {
 import { MODEL_SETTINGS_TAB_BAR_CONFIG } from "@/app/shell/nav_entries";
 import { useIsNarrow } from "@/shared/lib/use_breakpoint";
 import { usePageChrome } from "@/app/shell/page_chrome";
-import { navigateBack, useRouteBack } from "@/app/navigation";
+import { useRouteBack } from "@/app/navigation";
 import { useAppStore } from "@/stores/app_store";
 import { useModelConfigStore } from "@/stores/model_config_store";
 import { ModelCardContent } from "@/features/chat/model_selector";
@@ -267,8 +267,9 @@ export function ProviderEditorPage({
     });
     if (saved) {
       pushToast(is_create ? `已创建「${saved.name}」` : `已保存「${saved.name}」`);
-      // 保存后回到来源渠道：来源页若已在历史里就退回去，避免层叠；否则替换到列表页。
-      navigateBack(navigate, "/settings/model/providers");
+      // 保存后固定进入「管理服务商」首页，不 navigate(-1)：
+      // 底栏切页使用 replaceHistory，栈里上一页往往还是设置导航页，退栈会跳错地方。
+      navigate("/settings/model", { replace: true });
     }
   }
 
@@ -546,9 +547,9 @@ export function ProviderEditorPage({
         <p className="text-[14px] text-fg-soft">未找到该供应商配置</p>
         <Button
           variant="secondary"
-          onClick={() => navigateBack(navigate, "/settings/model/providers")}
+          onClick={() => navigate("/settings/model", { replace: true })}
         >
-          返回来源渠道
+          返回管理服务商
         </Button>
       </div>
     );
