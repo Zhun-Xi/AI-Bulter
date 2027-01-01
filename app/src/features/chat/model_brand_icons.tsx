@@ -22,6 +22,8 @@ export function resolveLobeProviderKey(
         return "bailian";
       case "siliconflow":
         return "siliconcloud";
+      case "amr_link":
+        return "newapi";
       default:
         return preset.id;
     }
@@ -52,6 +54,9 @@ export function resolveLobeProviderKey(
   }
   if (combined.includes("siliconflow") || combined.includes("siliconcloud") || combined.includes("硅基")) {
     return "siliconcloud";
+  }
+  if (combined.includes("amr-link") || combined.includes("open-design.ai")) {
+    return "newapi";
   }
   if (combined.includes("openrouter")) return "openrouter";
   if (combined.includes("generativelanguage.googleapis") || combined.includes("gemini")) {

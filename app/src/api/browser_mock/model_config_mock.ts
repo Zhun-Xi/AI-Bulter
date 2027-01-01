@@ -472,6 +472,31 @@ async function listAvailableModels(args: MockArgs): Promise<string[]> {
     ];
   } else if (base_url.includes("siliconflow.cn")) {
     demo = ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"];
+  } else if (base_url.includes("amr-link.open-design.ai")) {
+    // 与 AMR Link 的 /v1/models 实际返回保持同源，避免预览与桌面端数量不一致。
+    demo = [
+      "claude-haiku-5.5",
+      "deepseek-v4-flash",
+      "deepseek-v4-flash-vision-exp",
+      "deepseek-v4-pro",
+      "deepseek-v4.1-flash",
+      "deepseek-v4.1-flash-1214",
+      "deepseek-v4.1-flash-eco",
+      "deepseek-v4.1-flash-eco-1214",
+      "glm-5.3-flash",
+      "glm-5.3-flashx",
+      "glm-5.4",
+      "gpt-6-luna",
+      "kimi-k2.7-code",
+      "kimi-k3.2-flash",
+      "kimi-k3.2-flash-eco",
+      "magi-2",
+      "mimo-v2.6-flash",
+      "mimo-v2.6-pro",
+      "minimax-m3.1-flash",
+      "minimax-m4",
+      "muse-ember-1.1",
+    ];
   } else {
     demo = ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"];
   }
@@ -521,6 +546,7 @@ const DEMO_MODEL_INFOS: Record<string, { contextWindow: number; maxOutputTokens:
   "claude-haiku-5-5": { contextWindow: 200_000, maxOutputTokens: null },
   "glm-5.3": { contextWindow: 200_000, maxOutputTokens: null },
   "kimi-k3": { contextWindow: 256_000, maxOutputTokens: null },
+  "kimi-k3.2-flash-eco": { contextWindow: 1_048_000, maxOutputTokens: 32_000 },
   "deepseek-chat": { contextWindow: 65_536, maxOutputTokens: 8_192 },
   "deepseek-reasoner": { contextWindow: 65_536, maxOutputTokens: 8_192 },
   "qwen-plus": { contextWindow: 131_072, maxOutputTokens: null },

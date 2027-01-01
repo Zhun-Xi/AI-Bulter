@@ -80,6 +80,15 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     reasoning_effort: "off",
   },
   {
+    id: "amr_link",
+    label: "AMR Link",
+    base_url: "https://amr-link.open-design.ai/v1",
+    model: "kimi-k3.2-flash-eco",
+    context_window: 1048000,
+    reasoning_dialect: "none",
+    reasoning_effort: "off",
+  },
+  {
     id: CUSTOM_PROVIDER_ID,
     label: "自定义",
     base_url: "",
